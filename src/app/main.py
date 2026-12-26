@@ -62,8 +62,9 @@ async def homepage_v8():
     """Serve the SKV homepage (home.html)."""
     try:
         _home_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "home.html")
+        from app.site_config import render_site_html
         with open(_home_path, "r", encoding="utf-8") as _f:
-            return HTMLResponse(_f.read())
+            return HTMLResponse(render_site_html(_f.read()))
     except:
         pass
     html = """<!DOCTYPE html>
