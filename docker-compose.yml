@@ -1,0 +1,46 @@
+services:
+  skv:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: skv-network
+    restart: unless-stopped
+    ports:
+      - "${SKV_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data/skv
+    environment:
+      # Public URL used in verification links and Quick Connect snippets
+      SKV_PUBLIC_BASE_URL: "${SKV_PUBLIC_BASE_URL:-http://localhost:8000}"
+      # Dev/self-hosted default: allow inline email confirmation when no mailer is configured.
+      # Set to 0 in production once RESEND_API_KEY is configured.
+      SKV_ALLOW_INLINE_CONFIRM: "${SKV_ALLOW_INLINE_CONFIRM:-1}"
+      # Keep legacy v4 background graph loops off by default for lightweight SQLite setups
+      SKV_V4_LOOPS_ENABLED: "${SKV_V4_LOOPS_ENABLED:-0}"
+      TZ: "${TZ:-UTC}"
+
+      # --- Optional: Email delivery (Resend) for confirmation + 1-click Magic Links ---
+      # RESEND_API_KEY: "re_..."
+
+      # --- Optional: 1-Click GitHub OAuth ("Continue with GitHub" on /profile) ---
+      # SKV_GITHUB_OAUTH_CLIENT_ID: ""
+      # SKV_GITHUB_OAUTH_CLIENT_SECRET: ""
+      # SKV_GITHUB_OAUTH_REDIRECT_URI: "http://localhost:8000/api/v7/auth/github/callback"
+
+      # --- Optional: MCP tool profile (full=16 | core=7 | secure=8 | team=8) ---
+      # SKV_MCP_PROFILE: "full"
+
+      # --- Optional: LLM aggregator key for summaries & Second Look verification ---
+      # POLZA_API_KEY: ""
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v7/health', timeout=5)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s

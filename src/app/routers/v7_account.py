@@ -484,6 +484,83 @@ async def verify_magic_link(req: MagicVerifyRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get("/auth/github/status")
+async def github_oauth_status():
+    """Report whether 1-Click GitHub OAuth is enabled on this instance."""
+    from app.auth_funnel import is_github_oauth_enabled
+    return {"enabled": is_github_oauth_enabled()}
+
+
+@router.get("/auth/github")
+async def github_oauth_start(request: Request):
+    """Start 1-Click GitHub OAuth with single-use CSRF state + HttpOnly cookie."""
+    from fastapi.responses import RedirectResponse
+    from app.auth_funnel import (
+        GITHUB_OAUTH_COOKIE_NAME,
+        GITHUB_OAUTH_STATE_TTL_SEC,
+        build_github_authorize_url,
+        create_github_oauth_state,
+        get_github_oauth_config,
+    )
+    cfg = get_github_oauth_config()
+    if not cfg["enabled"]:
+        raise HTTPException(status_code=503, detail="GitHub OAuth is not enabled")
+    state = create_github_oauth_state()
+    auth_url = build_github_authorize_url(state, cfg=cfg)
+    resp = RedirectResponse(url=auth_url, status_code=302)
+    resp.set_cookie(
+        key=GITHUB_OAUTH_COOKIE_NAME,
+        value=state,
+        max_age=GITHUB_OAUTH_STATE_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=True,
+        path="/api/v7/auth/github",
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@router.get("/auth/github/callback")
+async def github_oauth_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+):
+    """Validate CSRF state, exchange GitHub code, provision account, and redirect via URL fragment."""
+    import sqlite3
+    from fastapi.responses import JSONResponse as _JSONResponse, RedirectResponse
+    from app.auth_funnel import (
+        GITHUB_OAUTH_COOKIE_NAME,
+        complete_github_oauth_callback,
+    )
+
+    cookie_state = request.cookies.get(GITHUB_OAUTH_COOKIE_NAME, "")
+    conn = sqlite3.connect(SHARED_DB)
+    try:
+        result, err = complete_github_oauth_callback(
+            conn,
+            code=code,
+            state=state,
+            cookie_state=cookie_state,
+            error=error,
+        )
+    finally:
+        conn.close()
+
+    if err is not None:
+        if "content" in err:
+            return _JSONResponse(status_code=err["status"], content=err["content"])
+        raise HTTPException(status_code=err["status"], detail=err["detail"])
+
+    resp = RedirectResponse(url=result["redirect_url"], status_code=302)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.delete_cookie(key=GITHUB_OAUTH_COOKIE_NAME, path="/api/v7/auth/github")
+    return resp
+
 @router.get("/profile")
 async def get_profile(authorization: str = Header(None)):
     """Get user profile with API keys and stats."""

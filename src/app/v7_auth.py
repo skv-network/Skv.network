@@ -19,6 +19,7 @@ PUBLIC_EXACT = {
     "/start", "/skills", "/agent/start",
     "/auth/register", "/auth/confirm", "/auth/login",
     "/auth/resend", "/auth/magic-link", "/auth/magic-verify",
+    "/auth/github/status", "/auth/github", "/auth/github/callback",
     # these check the key themselves (header or body + password)
     "/profile", "/profile/keys", "/profile/delete",
 }

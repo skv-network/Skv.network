@@ -23,12 +23,19 @@ MAGIC_IP_LIMIT = 5
 MAGIC_IP_WINDOW_SEC = 600  # 10 minutes
 RESEND_COOLDOWN_SEC = 60
 
+DEFAULT_GITHUB_REDIRECT_URI = "https://skv.network/api/v7/auth/github/callback"
+GITHUB_OAUTH_STATE_TTL_SEC = 600  # 10 minutes
+GITHUB_OAUTH_COOKIE_NAME = "skv_gh_oauth_state"
+
 _EMAIL_RX = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 
 _RL_LOCK = threading.Lock()
 _MAGIC_EMAIL_LAST: dict[str, float] = {}
 _MAGIC_IP_HITS: dict[str, list[float]] = defaultdict(list)
 _RESEND_EMAIL_LAST: dict[str, float] = {}
+
+_GH_STATE_LOCK = threading.Lock()
+_GH_OAUTH_STATES: dict[str, float] = {}
 
 
 def get_base_url() -> str:
@@ -196,6 +203,13 @@ def reset_rate_limits() -> None:
         _MAGIC_EMAIL_LAST.clear()
         _MAGIC_IP_HITS.clear()
         _RESEND_EMAIL_LAST.clear()
+    reset_github_oauth_states()
+
+
+def reset_github_oauth_states() -> None:
+    """Test helper to clear in-memory GitHub OAuth CSRF states."""
+    with _GH_STATE_LOCK:
+        _GH_OAUTH_STATES.clear()
 
 
 def check_magic_rate_limit(
@@ -390,6 +404,82 @@ def complete_magic_verify(
     return out, None
 
 
+def build_github_callback_redirect(result: dict) -> str:
+    """Build the /profile#... fragment redirect URL (never query string)."""
+    frag_params = {
+        "gh_key": result["api_key"],
+        "gh_email": result["user_id"],
+    }
+    if result.get("agent_key"):
+        frag_params["gh_agent_key"] = result["agent_key"]
+    if result.get("url_token"):
+        frag_params["gh_url_token"] = result["url_token"]
+    return f"/profile#{urlencode(frag_params)}"
+
+
+def complete_github_oauth_callback(
+    conn: sqlite3.Connection,
+    *,
+    code: str,
+    state: str,
+    cookie_state: str,
+    error: str = "",
+    now: float | None = None,
+    metadata_dir: str = "/data/skv/metadata_store",
+    check_quota: bool = True,
+) -> tuple[dict | None, dict | None]:
+    """End-to-end GitHub OAuth callback orchestration.
+
+    Returns (success_dict_with_redirect_url, error_dict).
+    """
+    cfg = get_github_oauth_config()
+    if not cfg["enabled"]:
+        return None, {"status": 503, "detail": "GitHub OAuth is not enabled"}
+    if error:
+        return None, {"status": 400, "detail": f"GitHub OAuth error: {error}"}
+    if not (code or "").strip() or not (state or "").strip():
+        return None, {"status": 400, "detail": "Missing OAuth code or state"}
+
+    ok, state_err = consume_github_oauth_state(state, cookie_state, now=now)
+    if not ok:
+        return None, {"status": 400, "detail": state_err or "Invalid or expired OAuth state"}
+
+    try:
+        access_token = exchange_github_code(
+            code.strip(),
+            client_id=cfg["client_id"],
+            client_secret=cfg["client_secret"],
+            redirect_uri=cfg["redirect_uri"],
+            timeout=10.0,
+        )
+    except Exception as e:
+        return None, {"status": 400, "detail": f"GitHub token exchange failed: {e}"}
+
+    try:
+        user_data, emails_data = fetch_github_user_and_emails(access_token, timeout=10.0)
+    except Exception as e:
+        return None, {"status": 502, "detail": f"Failed to fetch GitHub profile: {e}"}
+
+    email = select_verified_github_email(emails_data, user_data)
+    if not email:
+        return None, {
+            "status": 400,
+            "detail": "No verified email address found on your GitHub account.",
+        }
+
+    result, err = provision_github_account(
+        conn,
+        email,
+        metadata_dir=metadata_dir,
+        check_quota=check_quota,
+    )
+    if err is not None:
+        return None, err
+
+    result["redirect_url"] = build_github_callback_redirect(result)
+    return result, None
+
+
 def prepare_resend_confirmation(
     conn: sqlite3.Connection,
     email: str,
@@ -420,3 +510,347 @@ def prepare_resend_confirmation(
     conn.execute("UPDATE users SET confirmation_code = ? WHERE email = ? AND confirmed = 0", (code, norm))
     conn.commit()
     return code, None, 0
+
+
+# ---------------------------------------------------------------------------
+# FIX #4: 1-Click GitHub OAuth helpers
+# ---------------------------------------------------------------------------
+
+def get_github_oauth_config() -> dict:
+    """Read GitHub OAuth configuration from environment variables."""
+    def _env_or_vault(key: str) -> str:
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val
+        for vp in ("/run/skv_vault/github_oauth.env",):
+            if os.path.isfile(vp):
+                try:
+                    with open(vp, "r", encoding="utf-8") as vf:
+                        for ln in vf:
+                            ln = ln.strip()
+                            if ln.startswith(key + "="):
+                                return ln.split("=", 1)[1].strip()
+                except Exception:
+                    pass
+        return ""
+
+    client_id = _env_or_vault("SKV_GITHUB_OAUTH_CLIENT_ID")
+    client_secret = _env_or_vault("SKV_GITHUB_OAUTH_CLIENT_SECRET")
+    redirect_uri = (
+        (os.environ.get("SKV_GITHUB_OAUTH_REDIRECT_URI") or "").strip()
+        or DEFAULT_GITHUB_REDIRECT_URI
+    )
+    return {
+        "enabled": bool(client_id and client_secret),
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+    }
+
+
+def is_github_oauth_enabled() -> bool:
+    return get_github_oauth_config()["enabled"]
+
+
+def create_github_oauth_state(
+    now: float | None = None,
+    ttl_sec: int = GITHUB_OAUTH_STATE_TTL_SEC,
+) -> str:
+    """Generate and store a single-use CSRF state token with bounded memory."""
+    ts = now if now is not None else time.time()
+    state = secrets.token_urlsafe(32)
+    with _GH_STATE_LOCK:
+        if len(_GH_OAUTH_STATES) > 5000:
+            expired = [k for k, exp in _GH_OAUTH_STATES.items() if exp <= ts]
+            for k in expired:
+                _GH_OAUTH_STATES.pop(k, None)
+            if len(_GH_OAUTH_STATES) > 5000:
+                oldest = sorted(_GH_OAUTH_STATES.items(), key=lambda kv: kv[1])
+                for k, _ in oldest[: len(_GH_OAUTH_STATES) - 4000]:
+                    _GH_OAUTH_STATES.pop(k, None)
+        _GH_OAUTH_STATES[state] = ts + ttl_sec
+    return state
+
+
+def consume_github_oauth_state(
+    state: str,
+    cookie_state: str,
+    now: float | None = None,
+) -> tuple[bool, str]:
+    """Validate and atomically consume a GitHub OAuth CSRF state token.
+
+    Requires BOTH a matching cookie_state AND a valid unexpired server-side state.
+    """
+    st = (state or "").strip()
+    ck = (cookie_state or "").strip()
+    if not st or not ck:
+        return False, "Missing OAuth state"
+    if not secrets.compare_digest(st, ck):
+        return False, "Mismatched OAuth state"
+    ts = now if now is not None else time.time()
+    with _GH_STATE_LOCK:
+        exp = _GH_OAUTH_STATES.pop(st, None)
+    if exp is None or exp <= ts:
+        return False, "Invalid or expired OAuth state"
+    return True, ""
+
+
+def build_github_authorize_url(state: str, cfg: dict | None = None) -> str:
+    """Build the GitHub OAuth authorize redirect URL."""
+    c = cfg or get_github_oauth_config()
+    qs = urlencode(
+        {
+            "client_id": c["client_id"],
+            "redirect_uri": c["redirect_uri"],
+            "scope": "read:user user:email",
+            "state": state,
+        }
+    )
+    return f"https://github.com/login/oauth/authorize?{qs}"
+
+
+def exchange_github_code(
+    code: str,
+    *,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    timeout: float = 10.0,
+) -> str:
+    """Exchange a GitHub OAuth authorization code for an access token."""
+    import httpx
+
+    resp = httpx.post(
+        "https://github.com/login/oauth/access_token",
+        headers={"Accept": "application/json", "User-Agent": "SKV-Network"},
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    token = (payload.get("access_token") or "").strip()
+    if not token:
+        err_desc = payload.get("error_description") or payload.get("error") or "Missing access_token"
+        raise ValueError(f"GitHub token exchange failed: {err_desc}")
+    return token
+
+
+def fetch_github_user_and_emails(
+    access_token: str,
+    *,
+    timeout: float = 10.0,
+) -> tuple[dict, list[dict]]:
+    """Fetch authenticated GitHub user profile and verified email list."""
+    import httpx
+
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SKV-Network",
+    }
+    with httpx.Client(timeout=timeout) as client:
+        u_resp = client.get("https://api.github.com/user", headers=headers)
+        u_resp.raise_for_status()
+        user_data = u_resp.json()
+
+        e_resp = client.get("https://api.github.com/user/emails", headers=headers)
+        e_resp.raise_for_status()
+        emails_data = e_resp.json()
+
+    if not isinstance(user_data, dict):
+        user_data = {}
+    if not isinstance(emails_data, list):
+        emails_data = []
+    return user_data, emails_data
+
+
+def select_verified_github_email(emails: list[dict], user: dict | None = None) -> str | None:
+    """Pick primary verified email, falling back to any verified email.
+
+    Never trusts unverified emails.
+    """
+    verified: list[dict] = []
+    for entry in emails or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("verified") is True and is_valid_email(entry.get("email") or ""):
+            verified.append(entry)
+    for entry in verified:
+        if entry.get("primary") is True:
+            return entry["email"].strip().lower()
+    if verified:
+        return verified[0]["email"].strip().lower()
+    return None
+
+
+def provision_github_account(
+    conn: sqlite3.Connection,
+    email: str,
+    *,
+    metadata_dir: str = "/data/skv/metadata_store",
+    check_quota: bool = True,
+) -> tuple[dict | None, dict | None]:
+    """Provision or sign into an SKV account for a verified GitHub email.
+
+    Prevents pre-hijacking of unconfirmed accounts by overwriting password_hash
+    with a random secret and deactivating any pre-existing unconfirmed API keys.
+    """
+    from app import api_keys as _ak
+    from app.security import hash_password as _hp
+
+    norm_email = (email or "").strip().lower()
+    if not is_valid_email(norm_email):
+        return None, {"status": 400, "detail": "Valid verified email required"}
+
+    ensure_users_table(conn)
+    cur = conn.cursor()
+    row = cur.execute(
+        "SELECT email, confirmed FROM users WHERE lower(email) = lower(?)",
+        (norm_email,),
+    ).fetchone()
+
+    is_new = False
+    issued_agent = None
+    issued_url_tok = None
+    db_email = row[0] if row else norm_email
+
+    if not row:
+        from app.account_ids import conflicting_accounts as _conf, registered_emails as _regs
+        if _conf(db_email, _regs(cur)):
+            return None, {"status": 409, "detail": "This address cannot be used (its storage name is taken). Use another address."}
+        if check_quota:
+            from app.viral_safeguards import check_daily_signup_quota
+            q_err = check_daily_signup_quota(cur)
+            if q_err is not None:
+                return None, {"status": 429, "content": q_err, "detail": q_err.get("detail", "Daily signup limit reached")}
+        is_new = True
+        pw_hash = _hp(secrets.token_urlsafe(32))
+        cur.execute(
+            "INSERT INTO users (email, password_hash, confirmed, confirmation_code, confirm_via) "
+            "VALUES (?, ?, 1, NULL, 'github_oauth')",
+            (db_email, pw_hash),
+        )
+        issued_agent = _ak.issue_named(db_email, _ak.PRIMARY_NAME, conn=conn)
+        issued_url_tok = _ak.issue_url_token(db_email, issued_agent["chain_id"], label="quick-connect", conn=conn)
+        session_key = _ak.issue_session(db_email, conn=conn)
+        conn.commit()
+        ensure_personal_user_db(db_email, metadata_dir=metadata_dir)
+    elif not row[1]:
+        # Unconfirmed account pre-hijack protection: overwrite password hash,
+        # deactivate any pre-existing unconfirmed keys, then issue fresh keys.
+        is_new = True
+        pw_hash = _hp(secrets.token_urlsafe(32))
+        cur.execute(
+            "UPDATE users SET confirmed = 1, confirmation_code = NULL, confirm_via = 'github_oauth', "
+            "password_hash = ? WHERE email = ?",
+            (pw_hash, db_email),
+        )
+        _ak.ensure_schema(conn)
+        cur.execute("UPDATE user_api_keys SET is_active = 0 WHERE user_id = ?", (db_email,))
+        issued_agent = _ak.issue_named(db_email, _ak.PRIMARY_NAME, conn=conn)
+        issued_url_tok = _ak.issue_url_token(db_email, issued_agent["chain_id"], label="quick-connect", conn=conn)
+        session_key = _ak.issue_session(db_email, conn=conn)
+        conn.commit()
+        ensure_personal_user_db(db_email, metadata_dir=metadata_dir)
+    else:
+        existing_keys = [k for k in _ak.list_keys(db_email, conn=conn, include_session=False) if k.get("active")]
+        if not existing_keys:
+            issued_agent = _ak.issue_named(db_email, _ak.PRIMARY_NAME, conn=conn)
+            issued_url_tok = _ak.issue_url_token(db_email, issued_agent["chain_id"], label="quick-connect", conn=conn)
+        session_key = _ak.issue_session(db_email, conn=conn)
+        conn.commit()
+
+    out = {
+        "status": "ok",
+        "is_new": is_new,
+        "user_id": db_email,
+        "api_key": session_key,
+    }
+    if issued_agent:
+        out["agent_key"] = issued_agent["api_key"]
+        out["agent_name"] = issued_agent["name"]
+        out["chain_id"] = issued_agent["chain_id"]
+    if issued_url_tok:
+        out["url_token"] = issued_url_tok["token"]
+    return out, None
+
+
+def build_github_callback_redirect(result: dict) -> str:
+    """Build the /profile#... fragment redirect URL (never query string)."""
+    frag_params = {
+        "gh_key": result["api_key"],
+        "gh_email": result["user_id"],
+    }
+    if result.get("agent_key"):
+        frag_params["gh_agent_key"] = result["agent_key"]
+    if result.get("url_token"):
+        frag_params["gh_url_token"] = result["url_token"]
+    return f"/profile#{urlencode(frag_params)}"
+
+
+def complete_github_oauth_callback(
+    conn: sqlite3.Connection,
+    *,
+    code: str,
+    state: str,
+    cookie_state: str,
+    error: str = "",
+    now: float | None = None,
+    metadata_dir: str = "/data/skv/metadata_store",
+    check_quota: bool = True,
+) -> tuple[dict | None, dict | None]:
+    """End-to-end GitHub OAuth callback orchestration.
+
+    Returns (success_dict_with_redirect_url, error_dict).
+    """
+    cfg = get_github_oauth_config()
+    if not cfg["enabled"]:
+        return None, {"status": 503, "detail": "GitHub OAuth is not enabled"}
+    if error:
+        return None, {"status": 400, "detail": f"GitHub OAuth error: {error}"}
+    if not (code or "").strip() or not (state or "").strip():
+        return None, {"status": 400, "detail": "Missing OAuth code or state"}
+
+    ok, state_err = consume_github_oauth_state(state, cookie_state, now=now)
+    if not ok:
+        return None, {"status": 400, "detail": state_err or "Invalid or expired OAuth state"}
+
+    try:
+        access_token = exchange_github_code(
+            code.strip(),
+            client_id=cfg["client_id"],
+            client_secret=cfg["client_secret"],
+            redirect_uri=cfg["redirect_uri"],
+            timeout=10.0,
+        )
+    except Exception as e:
+        return None, {"status": 400, "detail": f"GitHub token exchange failed: {e}"}
+
+    try:
+        user_data, emails_data = fetch_github_user_and_emails(access_token, timeout=10.0)
+    except Exception as e:
+        return None, {"status": 502, "detail": f"Failed to fetch GitHub profile: {e}"}
+
+    email = select_verified_github_email(emails_data, user_data)
+    if not email:
+        return None, {
+            "status": 400,
+            "detail": "No verified email address found on your GitHub account.",
+        }
+
+    result, err = provision_github_account(
+        conn,
+        email,
+        metadata_dir=metadata_dir,
+        check_quota=check_quota,
+    )
+    if err is not None:
+        return None, err
+
+    result["redirect_url"] = build_github_callback_redirect(result)
+    return result, None

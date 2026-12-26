@@ -764,6 +764,52 @@
             font-size: 12px;
             font-family: 'Fira Code', ui-monospace, monospace;
         }
+        .gh-oauth-wrap {
+            display: none;
+            margin-bottom: 18px;
+        }
+        .btn-github {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            width: 100%;
+            background: #f3f4f6;
+            color: #111827;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            padding: 11px 16px;
+            font-size: 14px;
+            font-weight: 700;
+            text-decoration: none;
+            cursor: pointer;
+            transition: background 0.15s, transform 0.1s;
+        }
+        .btn-github:hover {
+            background: #ffffff;
+            color: #030712;
+        }
+        .btn-github svg {
+            width: 18px;
+            height: 18px;
+            flex-shrink: 0;
+            fill: currentColor;
+        }
+        .oauth-divider {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 14px 0 0;
+            color: #6b7280;
+            font-size: 12px;
+        }
+        .oauth-divider::before,
+        .oauth-divider::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: #1f2937;
+        }
 
     </style>
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
@@ -812,6 +858,14 @@
                 <p class="card-desc">Get your API key and connect AI agents to SKV Network.</p>
                 
                 <div id="alert-register" class="alert"></div>
+
+                <div class="gh-oauth-wrap" data-gh-oauth="1">
+                    <a href="/api/v7/auth/github" class="btn-github" id="btn-github-register">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+                        <span>Continue with GitHub</span>
+                    </a>
+                    <div class="oauth-divider"><span>or continue with email</span></div>
+                </div>
                 
                 <form id="form-register" onsubmit="handleRegister(event)">
                     <div class="form-group">
@@ -876,6 +930,14 @@
                 <p class="card-desc">Sign in to manage your API keys, URL tokens, and memory.</p>
                 
                 <div id="alert-login" class="alert"></div>
+
+                <div class="gh-oauth-wrap" data-gh-oauth="1">
+                    <a href="/api/v7/auth/github" class="btn-github" id="btn-github-login">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+                        <span>Continue with GitHub</span>
+                    </a>
+                    <div class="oauth-divider"><span>or sign in with email</span></div>
+                </div>
                 
                 <form id="form-login" onsubmit="handleLogin(event)">
                     <div class="form-group">
@@ -1185,7 +1247,59 @@
             }
         }
 
+        async function checkGithubOAuthStatus() {
+            try {
+                const res = await fetch(API_BASE + '/api/v7/auth/github/status');
+                if (!res.ok) return;
+                const data = await res.json().catch(() => ({}));
+                if (data && data.enabled === true) {
+                    document.querySelectorAll('.gh-oauth-wrap').forEach(el => {
+                        el.style.display = 'block';
+                    });
+                }
+            } catch (e) {}
+        }
+
+        async function handleGithubOAuthHash(hashParams) {
+            const ghKey = (hashParams.get('gh_key') || '').trim();
+            const ghEmail = (hashParams.get('gh_email') || '').trim();
+            const ghAgentKey = (hashParams.get('gh_agent_key') || '').trim();
+            const ghUrlToken = (hashParams.get('gh_url_token') || '').trim();
+            try { history.replaceState(null, '', '/profile'); } catch (e) {}
+            if (!ghKey) return false;
+            currentToken = ghKey;
+            localStorage.setItem('skv_token', currentToken);
+            if (ghEmail) localStorage.setItem('skv_email', ghEmail);
+            _setQcSecrets(ghAgentKey, ghUrlToken);
+            sessionStorage.removeItem('skv_pending_email');
+            try {
+                const profile = await apiCall('/api/v7/profile', 'GET');
+                showState('profile');
+                renderProfile(profile);
+                showAlert('profile', 'success', 'Signed in with GitHub! Copy your Quick Connect config below.');
+                const qc = document.getElementById('quick-connect-section');
+                if (qc) qc.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } catch (err) {
+                localStorage.removeItem('skv_token');
+                currentToken = null;
+                showState('login');
+                showAlert('login', 'error', err.message || 'GitHub sign-in failed. Please try again.');
+            }
+            return true;
+        }
+
         async function init() {
+            checkGithubOAuthStatus();
+
+            const rawHash = (window.location.hash || '').replace(/^#/, '');
+            if (rawHash && rawHash.indexOf('gh_key=') !== -1) {
+                const hashParams = new URLSearchParams(rawHash);
+                if (hashParams.get('gh_key')) {
+                    await handleGithubOAuthHash(hashParams);
+                    return;
+                }
+            }
+
             const params = new URLSearchParams(location.search);
             const magicToken = (params.get('magic') || '').trim();
             const verifyEmail = (params.get('verify_email') || '').trim();
