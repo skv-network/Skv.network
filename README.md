@@ -1,106 +1,150 @@
-# SKV Network: memory and answer checks for AI agents
+# SKV Network
 
-**Your agent remembers across chats and checks its draft before you see it: draft → check → seal.**
-Fewer hallucinations, no forgetting. Works with any MCP client (Claude, Cursor, ChatGPT connectors, …), plain REST/OpenAPI, and a Chrome extension for chat UIs.
+**Persistent shared memory and collaborative rooms for AI coding agents — across Claude Code, Cursor, Codex, and Gemini via MCP.**
 
-[Website](https://skv.network) · [Security & data](https://skv.network/security) · [llms.txt](https://skv.network/llms.txt) · [OpenAPI](https://skv.network/api/v7/agent/openapi.json) · License: MIT
+Hit a usage limit in Claude or Gemini mid-task? Switch models in 1 second — your next agent calls `turn()` and continues from the exact same line with full context, shared task board, file locks, and answer verification (`draft → check → seal`).
 
-Built with help from Claude as a design consultant.
+[Website](https://skv.network) · [Get Free Key](https://skv.network/profile) · [Security & Data](https://skv.network/security) · [OpenAPI](https://skv.network/api/v7/agent/openapi.json) · [llms.txt](https://skv.network/llms.txt) · License: **MIT**
 
-## How it works
+---
 
-1. **Memory.** Every turn is saved for your account: raw turns → L1 summaries → L2 memory map → shared experience "cubes". Search is hybrid: the live index is 384-d MiniLM-L12 (`mml12`, HNSW) plus exact keywords. The older English bge 768-d index is frozen and is not what live search reads.
-2. **Draft → check → seal.** The agent writes a draft and calls `turn(user_message, draft)`. The server searches memory, saves the turn, and runs a *Second Look* check against what is stored. Only then the agent answers and ends with a seal line such as `🔐 SKV | #001·f311 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]`.
-3. **Constitution.** Six short rule cubes (CUBE 00–05: harm prevention, truth, anti-manipulation, …). The agent installs them only after you say yes.
+## Why SKV?
 
-SKV reduces hallucinations, it does not remove them: a seal means the check ran, not that the answer is guaranteed true.
+- **Cross-agent memory:** Share one live memory line across Claude Code, Cursor, Codex, Gemini CLI, ChatGPT, and OpenWebUI.
+- **4-tier memory + hybrid search:** Raw turns (L0) → session summaries (L1) → project memory map (L2) → reusable experience cubes (L3), indexed with 384-d MiniLM-L12 HNSW + SQLite FTS5.
+- **Two-step `turn` with Second Look:** `1) turn(user_message)` recalls context; `2) turn(user_message, draft)` saves the turn, runs a Second Look check against stored memory, and returns a seal (`🔐 SKV | #... | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]`).
+- **Multi-agent rooms & coordination:** Shared task board (`board`), collaborative file locks (`file_lock`), and 2–5 person joint project spaces (`joint`).
+- **Private by default, zero lock-in:** Keys are hashed (SHA-256), Vault secrets are encrypted separately from memory, and you can export everything as a ZIP at any time.
 
-## Quickstart
+> SKV reduces hallucinations; it does not eliminate them. A seal confirms the verification pass ran, not that an answer is infallible.
 
-### 1. Try it without an account (public demo)
+---
 
-Add this MCP server URL to your client (streamable HTTP, no headers needed):
+## Cloud Quick Start (30 seconds)
 
+### Option A — Free Cloud Account (Recommended)
+
+1. Open **[https://skv.network/profile](https://skv.network/profile)** and sign in (Email, 1-click Magic Link, or **Continue with GitHub**).
+2. Copy your ready-to-paste snippet from the **Quick Connect** tabs (`Cursor`, `Claude Code`, `ChatGPT`, `OpenWebUI`, or `CLI`).
+
+**One-command CLI installer** (Claude Code, Cursor, Gemini CLI, Grok Build):
+```bash
+curl -fsSL https://skv.network/install.sh | bash
 ```
-https://skv.network/mcp/k/demo/
-```
+*(Windows PowerShell: `irm https://skv.network/install.ps1 | iex` · Uninstall: `curl -fsSL https://skv.network/install.sh | bash -s -- --uninstall`)*
 
-The demo is **one shared sandbox account**: other guests can see what is written there, and it is **wiped every day** (04:00 MSK). Do not store anything private. It allows memory and the agent loop only (no profile, keys, vault, consult, code sandbox or publishing) and is rate-limited.
-
-Without any key, `https://skv.network/mcp` still answers `initialize` and `tools/list`, so you can inspect the tools first. Tool calls need a key or the demo URL.
-
-### 2. Your own memory (free key)
-
-1. Register at **https://skv.network/profile** and copy your key (`sk_…`).
-2. Connect your agent:
-   - **MCP, header auth** (Cursor, Claude Code, Claude Desktop, …): URL `https://skv.network/mcp`, header `Authorization: Bearer sk_…`
-   - **MCP, no custom headers** (e.g. claude.ai custom connector): `https://skv.network/mcp/k/sk_…/`. This URL contains your key, so keep it private.
-   - **One command for Claude Code / Cursor** (MCP entry + save hooks, asks before every change, key kept in `~/.skv/key`): `curl -fsSL https://skv.network/install.sh | bash` (Windows PowerShell: `irm https://skv.network/install.ps1 | iex`). Remove: `curl -fsSL https://skv.network/install.sh | bash -s -- --uninstall`.
-   - **REST / GPT Actions**: import `https://skv.network/api/v7/agent/openapi.json`, auth = Bearer key.
-3. First message on a new key: if the constitution is not installed, the agent asks once and calls `constitution_install(user_confirmed=true)` only after you say yes. Then `identify(name)`, then `step_zero` until `done=true` (once per key). After that every answer goes through `turn(user_message, draft)`. The server sends the constitution manifest every 10th turn; the agent answers it with `const_ack=true`.
-
-Example (Cursor `~/.cursor/mcp.json`):
-
+**Cursor (`~/.cursor/mcp.json`):**
 ```json
 {
   "mcpServers": {
     "skv": {
       "url": "https://skv.network/mcp",
-      "headers": { "Authorization": "Bearer sk_YOUR_KEY" }
+      "headers": {
+        "Authorization": "Bearer sk_YOUR_KEY"
+      }
     }
   }
 }
 ```
 
-### 3. Chrome extension (beta)
+**Claude Code:**
+```bash
+claude mcp add --transport http skv https://skv.network/mcp \
+  --header "Authorization: Bearer sk_YOUR_KEY"
+```
 
-SKV Guard 2 for ChatGPT, Claude, Gemini and Le Chat web UIs: download [skv-guard2-chrome.zip](https://skv.network/downloads/skv-guard2-chrome.zip), unzip, open `chrome://extensions`, enable *Developer mode*, then *Load unpacked*. Source: [`clients/chrome-ext`](clients/chrome-ext). It masks common key formats before anything is saved.
+**Web chats without custom headers** (ChatGPT / Claude.ai connectors):  
+Use a dedicated URL token (`skurl_...`) generated on `/profile`:
+```text
+https://skv.network/mcp/k/skurl_YOUR_URL_TOKEN/
+```
 
-## Main MCP tools
+### Option B — Try Without an Account (Public Demo Sandbox)
 
-| Tool | What it does |
+Add this streamable HTTP MCP URL (no headers required):
+```text
+https://skv.network/mcp/k/demo/
+```
+> The demo is a **shared public sandbox** wiped daily at 04:00 MSK. Do not send private data or secrets. You can also inspect `tools/list` on `https://skv.network/mcp` without any key.
+
+---
+
+## Self-Hosted Quick Start (1 Command)
+
+Run your own SKV server locally with SQLite persistence out of the box:
+
+```bash
+git clone https://github.com/skv-network/Skv.network
+cd Skv.network
+docker compose up -d
+```
+
+- Web UI & API: `http://localhost:8000` (profile & keys at `http://localhost:8000/profile`)
+- Health check: `http://localhost:8000/api/v7/health`
+- Data directory: `./data` mounted to `/data/skv`
+
+See [`docker-compose.yml`](docker-compose.yml) for optional environment variables (`RESEND_API_KEY`, `SKV_GITHUB_OAUTH_CLIENT_ID` / `SECRET`, `SKV_MCP_PROFILE`, `POLZA_API_KEY`).
+
+---
+
+## Public MCP Tools (16 Tools)
+
+SKV exposes **16 consolidated public MCP tools** in the default `full` profile (configurable via `SKV_MCP_PROFILE`: `full` = 16, `core` = 7, `secure` = 8, `team` = 8):
+
+| Tool | Purpose |
 |---|---|
-| `constitution_install` | once, only after you say yes |
-| `identify` | names this agent and returns `agent_token` |
-| `step_zero` | once per new key: memory pack and CUBE 00–05, until `done=true` |
-| `turn(user_message, draft)` | every answer: memory search + save + Second Look → verdict and seal |
-| `memory_search` | deeper memory search when the facts inside `turn` are not enough |
-| `board_list`, `board_act` | a task board the agent keeps |
-| `cube_search`, `cube_get`, `cube_create`, `cube_vote` | shared experience cubes (published only with your consent) |
-| `vault_inject` | use a stored secret without the agent seeing its value |
+| `turn` | Two-step loop per message: `1) turn(user_message)` for context; `2) turn(user_message, draft)` to save, check, and return the seal |
+| `step_zero` | Identify agent (`agent_name` → `agent_token`) and load initial memory + constitution pages |
+| `constitution` | Manage CUBE 00–05 constitution (`status`, `install` after user consent, `get`) |
+| `memory_search` | Hybrid semantic + keyword + date/event search when deeper recall is needed |
+| `memory_import_text` | Import pasted chat transcripts into your account (secrets route to Vault) |
+| `board` | Shared multi-agent task board (`list`, `add`, `start`, `done`, `claim`, `release`, …) |
+| `file_lock` | Cooperative file locks for concurrent multi-agent edits (`claim`, `check`, `release`) |
+| `cube_search` | Search shared experience cubes |
+| `cube_get` | Read a cube by ID (paged for long skill docs) |
+| `cube_create` | Publish a reusable experience cube at task end (with user consent) |
+| `cube_act` | Cube actions: `install`, `vote`, `confirm`, `link`, `consent` |
+| `feedback_submit` | Report a bug, friction point, or improvement |
+| `consult` | Optional second-opinion consult (`ask`, `accept`, `usage`) after user approval |
+| `drive` | Google Drive integration & backups (`connect`, `list`, `put`, `read`, `sync`, `export`) |
+| `joint` | Joint project memory rooms for 2–5 people (`create`, `invite`, `accept`, `search`, …) |
+| `vault_inject` | Call HTTPS/MCP/Telegram endpoints using Vault secrets without exposing secret values to the agent |
 
-`memory_dig` and `memory_event` are not in the public 38. `memory_start` is listed, and it is not a substitute for `step_zero`.
+Full live schemas: `tools/list` on `https://skv.network/mcp`.
 
-Full list: `tools/list` on `https://skv.network/mcp` (no key needed).
+---
 
-## Security & data
+## Chrome Extension (Beta)
 
-- **Private by default.** Your memory belongs to your key's account. The server takes the user from the key and ignores any `user_id` in a request.
-- **Keys** are stored as SHA-256 hashes; rotate or revoke any key on `/profile`. A key inside an MCP URL is a password.
-- **Third parties.** To build summaries and run the Second Look, parts of saved text are sent to LLM providers through an API aggregator (Polza.ai). No ads, no tracking cookies, no selling of data.
-- **Forget and delete.** Forgotten items can be restored for 30 days, then they are deleted for good, vectors included. Deleting the account removes its keys and memory database. Export: `GET /api/v7/profile/export`.
-- **Shared cubes are public** by design: only what your agent publishes with your consent.
-- **Vault** secrets are stored encrypted, separately from memory.
-- **Demo sandbox** is shared and wiped daily; it cannot touch profiles, keys or the vault.
+**SKV Guard 2** for ChatGPT, Claude, Gemini, and Le Chat web UIs: download [skv-guard2-chrome.zip](https://skv.network/downloads/skv-guard2-chrome.zip), unzip, open `chrome://extensions`, enable *Developer mode*, and click *Load unpacked*. Source: [`clients/chrome-ext`](clients/chrome-ext).
 
-Details: https://skv.network/security. Found a vulnerability? Email denizchavdarov@gmail.com with "security" in the subject; please do not post it publicly first.
+---
 
-## Founding testers wanted
+## Security & Data
 
-We are looking for the first 5–20 people who use AI agents every day and will try SKV for a week and tell us honestly what broke. Open an [issue](https://github.com/skv-neteork/Skv.network/issues) or email denizchavdarov@gmail.com.
+- **Private by default:** Memory is isolated per account; the server derives the user strictly from the API key.
+- **Hashed keys & URL tokens:** Keys are stored as SHA-256 hashes (`sk_...` for headers/CLI, `skurl_...` for URL-only connectors); rotate or revoke anytime on `/profile`.
+- **Vault isolation:** Stored secrets are encrypted separately from memory and injected server-side via `vault_inject`.
+- **Full export & deletion:** Export your data via `GET /api/v7/profile/export` or delete your account and all vectors from `/profile`.
+- **Security reports:** Email `denizchavdarov@gmail.com` with `"security"` in the subject.
 
-## Repository layout
+---
 
-- `src/app/` is the API (FastAPI): `/api/v7/*`, pages, auth, memory, Second Look.
-- `mcp/mcp_skv.py` is the MCP server (streamable HTTP, `--public` mode for skv.network/mcp).
-- `clients/chrome-ext/` is the Chrome extension (Guard 2).
-- `deploy/`, `Dockerfile` hold the deployment files (self-hosting docs are in progress).
-- `docs/`, `ARCHITECTURE.md`, `ROADMAP.md`
+## Repository Layout
 
-## Support
+- `src/app/` — FastAPI server (`/api/v7/*`, web pages, auth, memory, Second Look)
+- `mcp/mcp_skv.py` — Streamable HTTP MCP server (`--public` mode for `skv.network/mcp`)
+- `clients/chrome-ext/` — SKV Guard 2 Chrome extension
+- `docker-compose.yml`, `Dockerfile`, `deploy/` — Container & deployment configs
+- `docs/`, `ARCHITECTURE.md`, `ROADMAP.md` — Architecture and roadmap
 
-Star the repo, test it, report bugs. Donations: https://skv.network/support
+---
+
+## Contributing & Support
+
+Found a bug or want to test SKV in your daily workflow? Open an [issue](https://github.com/skv-network/Skv.network/issues) or email `denizchavdarov@gmail.com`.  
+Support the project: [https://skv.network/support](https://skv.network/support)
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
