@@ -1144,6 +1144,9 @@ def _turn_main(*a, **kw):
                          {"search_as": g.get("search_as"), "note": g.get("note"), "used_ids": g.get("used_ids"),
                           "duty": (g.get("duty") or "") + (g.get("duty_reason") or ""), "profile": g.get("profile")},
                          res, len(g.get("answer") or g.get("draft") or ""))
+        if isinstance(res, dict) and not res.get("error"):
+            from app import funnel_metrics as _fm
+            _fm.record_mcp_turn(_user)
     except Exception:
         pass
     return res

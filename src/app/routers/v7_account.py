@@ -436,6 +436,11 @@ async def request_magic_link(req: MagicLinkRequest, request: Request):
         magic_url = build_magic_url(ml["token"])
         sent = bool(send_magic_link_email(email, magic_url, ttl_sec=ml["expires_in"]))
         if sent:
+            try:
+                from app import funnel_metrics as _fm
+                _fm.record("magic_link_request")
+            except Exception:
+                pass
             return {
                 "status": "ok",
                 "email_sent": True,
@@ -443,6 +448,11 @@ async def request_magic_link(req: MagicLinkRequest, request: Request):
                 "message": "Magic link sent! Open it on your desktop to connect in 1 click.",
             }
         if _allow_inline_confirm() and _inline_allowed(ip):
+            try:
+                from app import funnel_metrics as _fm
+                _fm.record("magic_link_request")
+            except Exception:
+                pass
             return {
                 "status": "ok",
                 "email_sent": False,
@@ -478,6 +488,12 @@ async def verify_magic_link(req: MagicVerifyRequest):
             if "content" in err:
                 return _JSONResponse(status_code=err["status"], content=err["content"])
             raise HTTPException(status_code=err["status"], detail=err["detail"])
+        if isinstance(result, dict) and result.get("is_new"):
+            try:
+                from app import funnel_metrics as _fm
+                _fm.record("signup_complete")
+            except Exception:
+                pass
         return result
     except HTTPException:
         raise
@@ -519,6 +535,11 @@ async def github_oauth_start(request: Request):
         path="/api/v7/auth/github",
     )
     resp.headers["Cache-Control"] = "no-store"
+    try:
+        from app import funnel_metrics as _fm
+        _fm.record("oauth_github_start")
+    except Exception:
+        pass
     return resp
 
 
@@ -559,6 +580,13 @@ async def github_oauth_callback(
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.delete_cookie(key=GITHUB_OAUTH_COOKIE_NAME, path="/api/v7/auth/github")
+    try:
+        from app import funnel_metrics as _fm
+        _fm.record("oauth_github_complete")
+        if isinstance(result, dict) and result.get("is_new"):
+            _fm.record("signup_complete")
+    except Exception:
+        pass
     return resp
 
 @router.get("/profile")
@@ -819,3 +847,12 @@ async def delete_account(req: DeleteAccountRequest):
         rep = {"errors": [str(e)[:200]]}
     _REG_RESEND.pop(user_id, None)
     return {"status": "deleted", "user": user_id, "removed": rep}
+
+
+@router.get("/admin/funnel")
+async def admin_funnel_stats(request: Request, days: int = 7):
+    """Owner-only read-only conversion funnel summary (zero PII)."""
+    if not _is_owner(_request_user(request)):
+        raise HTTPException(status_code=403, detail="Owner only")
+    from app import funnel_metrics as _fm
+    return _fm.summary(days=days, read_only=True)

@@ -14,6 +14,13 @@ PROFILE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "profile.html"
 
 from app.site_config import render_site_html
 
+def _funnel_record(event: str):
+    try:
+        from app import funnel_metrics as _fm
+        _fm.record(event)
+    except Exception:
+        pass
+
 def _read_html(path):
     if os.path.exists(path):
         with open(path, "r") as f:
@@ -22,6 +29,7 @@ def _read_html(path):
 
 @router.get("/")
 async def home():
+    _funnel_record("landing_view")
     return HTMLResponse(_read_html(HOME_HTML_PATH))
 
 @router.get("/guardian")
@@ -44,6 +52,7 @@ async def chat_page():
 
 @router.get("/guide")
 async def guide_page():
+    _funnel_record("guide_view")
     return HTMLResponse(_read_html(GUIDE_HTML_PATH))
 
 @router.get("/security")
@@ -438,6 +447,7 @@ async def get_project_memory(user_id: str, project_name: str):
 
 @router.get("/profile")
 async def profile_page():
+    _funnel_record("profile_view")
     return HTMLResponse(_read_html(PROFILE_HTML_PATH), headers={"Referrer-Policy": "no-referrer"})
 
 @router.get("/guardian")

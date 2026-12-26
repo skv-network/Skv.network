@@ -453,6 +453,10 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
                          {"search_as": search_as, "note": note, "used_ids": used_ids,
                           "duty": (duty or "") + (duty_reason or ""), "profile": profile},
                          _res_t93, len(answer or draft or ""))
+        _ok_turn = not (isinstance(_res_t93, dict) and _res_t93.get("error"))
+        if _ok_turn:
+            from app import funnel_metrics as _fm
+            _fm.record_mcp_turn(_caller_id())
     except Exception:
         pass
     return _res_t93
