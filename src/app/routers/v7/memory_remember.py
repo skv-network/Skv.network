@@ -49,6 +49,7 @@ async def remember(req: RememberRequest, request: Request = None):
     saved = []
     _l1_cover = None
     _l1_error = None
+    _ot_tail_res = None
     name = account_db_name(req.user_id)
     _vaulted = []
     _prof_on, _prof_note = False, None
@@ -277,6 +278,11 @@ async def remember(req: RememberRequest, request: Request = None):
             if _l2_overwrite:
                 cur.execute("INSERT OR REPLACE INTO summary_l2 (user_id, map_json, themes_json, timeline_json, session_count) VALUES (?,?,?,?,?)",
                             (req.user_id, req.l2_map, "[]", "[]", 1))
+            try:
+                from app.summary_package import clear_summary_lease as _clear_lease
+                _clear_lease(conn, _req_chain_early or "", "l2")
+            except Exception:
+                pass
             saved.append("l2")
         conn.commit(); conn.close()
         try:
@@ -375,6 +381,12 @@ async def remember(req: RememberRequest, request: Request = None):
                     from app.turn_pack import apply_l1_cover
                     _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
                     _l1_accepted = bool((_l1_cover or {}).get("ok"))
+                    if _l1_accepted:
+                        try:
+                            from app.summary_package import clear_summary_lease as _clear_lease
+                            _clear_lease(_sc, _req_chain_early or "", "l1")
+                        except Exception:
+                            pass
                     if _l1_accepted and _pack:
                         try:
                             _l1_freeze_save(_pack, req.user_id, _freeze_sess, [])
@@ -407,7 +419,7 @@ async def remember(req: RememberRequest, request: Request = None):
                         is_l1=True,
                     )
                 if _l2_text:
-                    _ot.ingest_from_summary(
+                    _ot_l2 = _ot.ingest_from_summary(
                         req.user_id,
                         req.l2_map or "",
                         source_ref="l2",
@@ -415,6 +427,8 @@ async def remember(req: RememberRequest, request: Request = None):
                         chain_id=_req_chain_early or "",
                         is_l1=False,
                     )
+                    if isinstance(_ot_l2, dict) and (_ot_l2.get("warning") or _ot_l2.get("promoted") or _ot_l2.get("closed")):
+                        _ot_tail_res = _ot_l2
             except Exception:
                 pass
     _cube_info = None
@@ -562,6 +576,8 @@ async def remember(req: RememberRequest, request: Request = None):
         _out["l1_error"] = _l1_error
     if _l2_error:
         _out["l2_error"] = _l2_error
+    if _ot_tail_res:
+        _out["tail_result"] = _ot_tail_res
     if _prof_note:
         _out["profile_note"] = _prof_note
     for _pk, _pv in _prof_extra.items():
@@ -617,7 +633,9 @@ async def remember(req: RememberRequest, request: Request = None):
             _uncov_rows = find_uncovered_l1_rows(_sc, chain_id=_req_chain or None, user_id=req.user_id)
             _l1_pending = len(_uncov_rows)
             if _l1_pending >= L1_MIN_TURNS:
-                _l1_pkg = build_l1_package(_sc, chain_id=_req_chain or None, user_id=req.user_id)
+                _l1_pkg = build_l1_package(
+                    _sc, chain_id=_req_chain or None, user_id=req.user_id, agent_id=_actor_scope,
+                )
                 _pkg_ids = list((_l1_pkg or {}).get("source_event_ids") or [])
                 # When caught up, skip re-emitting on the same turn L1 was just saved;
                 # when a FIFO backlog still has >= L1_MIN_TURNS uncovered, emit the next oldest batch immediately.
@@ -626,12 +644,6 @@ async def remember(req: RememberRequest, request: Request = None):
                     _due["l1_package"] = _l1_pkg
                     _due["l1_source_event_ids"] = ",".join(_pkg_ids)
                     _due["l1_pending"] = _l1_pending
-                elif not _l1_just_ok:
-                    _ids = [r[1].split("::")[-1] for r in _uncov_rows[:15] if r[1] and str(r[1]).split("::")[-1].strip()]
-                    if _ids:
-                        _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
-                        _due["l1_source_event_ids"] = ",".join(_ids)
-                        _due["l1_pending"] = _l1_pending
             _due_scope = None
             if _req_chain and _req_chain != "session":
                 try:
@@ -661,14 +673,18 @@ async def remember(req: RememberRequest, request: Request = None):
                 if _due_scope is not None and not _due_scope["summary_visible"]("l1", _sid1, _fr1, _to1, _ch1):
                     continue
                 _nl1 += 1
-            _dr_ctx.update(l1_pending=_l1_pending, nl1=_nl1)
+            _eff_nl1 = 0
             if _nl1 >= L2_MIN_L1 and not _l1_just_ok:
-                _due["l2"] = l2_due_line(_nl1)
-                _due["l2_pending"] = _nl1
-                _l2_pkg = build_l2_package(_sc, chain_id=_req_chain or None, user_id=req.user_id)
+                _l2_pkg = build_l2_package(
+                    _sc, chain_id=_req_chain or None, user_id=req.user_id, agent_id=_actor_scope,
+                )
                 if _l2_pkg:
+                    _due["l2"] = l2_due_line(_nl1)
+                    _due["l2_pending"] = _nl1
                     _due["l2_package"] = _l2_pkg
                     _due["l2_source_l1_ids"] = ",".join(_l2_pkg.get("source_l1_ids") or [])
+                    _eff_nl1 = _nl1
+            _dr_ctx.update(l1_pending=int(_due.get("l1_pending") or 0), nl1=_eff_nl1)
             _sc.close()
             if _due:
                 _out["summary_due"] = _due

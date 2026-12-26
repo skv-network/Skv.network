@@ -1157,6 +1157,12 @@ def rank(hits, topic, echo_ids, multi, limit=5):
         rest.append(kept)
     tw = content_words(topic)
     ev_mx = max([float(h.get("score") or 0) for h in rest if h["layer"] not in _DURABLE] or [0]) or 0.0
+    _u_stats = {}
+    try:
+        from app.used_ev import item_utility_factor as _u_fac, load_utility_stats as _load_u_stats
+        _u_stats = _load_u_stats()
+    except Exception:
+        _u_stats = {}
     for h in rest:
         if h["layer"] in _DURABLE:
             if tw:
@@ -1168,6 +1174,16 @@ def rank(hits, topic, echo_ids, multi, limit=5):
             h["_key"] = rel + bonus
         else:
             h["_key"] = (float(h.get("score") or 0) / ev_mx) if ev_mx else 0.0
+        if _u_stats:
+            try:
+                _imm = h["layer"] in ("critical", "decision", "profile", "board")
+                _fac = _u_fac(h, stats=_u_stats, immune=_imm, layer=h["layer"], source=str(h.get("source") or ""))
+                if abs(_fac - 1.0) > 1e-6:
+                    h["_key"] *= _fac
+                    if h["layer"] not in _DURABLE and h.get("score") is not None:
+                        h["score"] = float(h.get("score") or 0.0) * _fac
+            except Exception:
+                pass
     rest.sort(key=lambda h: (-h["_key"], -_yyyymmdd(h.get("time"))))
     if multi:
         rest = _diversify(rest, limit)

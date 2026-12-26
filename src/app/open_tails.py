@@ -18,8 +18,14 @@ MAX_ACTIVE_TAILS = 5
 MAX_SHOWN_TAILS = 3
 MAX_TAIL_CHARS = 95
 TAIL_TTL_DAYS = 7
-TAIL_TTL_L1_CYCLES = 3
-TAIL_MAX_SHOWS = 3
+TAIL_TTL_L1_SINGLE = 1
+TAIL_TTL_L1_PERSISTENT = 2
+TAIL_TTL_L1_CYCLES = 2
+TAIL_MAX_SHOWS = 2
+MAX_L2_CANDIDATES = 5
+MAX_L2_PROMOTES = 2
+L2_CANDIDATE_TTL_DAYS = TAIL_TTL_DAYS * 2
+L2_PROMOTE_TODO_BRAKE = 15
 TAIL_COOLDOWN_NORMAL = 10
 TAIL_COOLDOWN_FATIGUE = 25
 TAIL_FATIGUE_THRESHOLD = 2
@@ -37,6 +43,7 @@ TAIL_CHECK_INTENT_RE = re.compile(
 
 _OPEN_TAILS_LINE_RE = re.compile(r"(?im)^\s*OPEN_TAILS\s*:\s*(.+?)\s*$")
 _CLOSED_TAILS_LINE_RE = re.compile(r"(?im)^\s*CLOSED_TAILS\s*:\s*(.+?)\s*$")
+_PROMOTE_TAILS_LINE_RE = re.compile(r"(?im)^\s*PROMOTE_TAILS\s*:\s*(.+?)\s*$")
 _TAIL_ID_RE = re.compile(r"\btl_[a-f0-9]{6}\b", re.I)
 _TASK_ID_RE = re.compile(r"\bT\d+\b")
 
@@ -133,9 +140,19 @@ def _conn(uid: str):
         "updated_at TEXT NOT NULL, "
         "created_turn INTEGER NOT NULL DEFAULT 0, "
         "l1_cycles_age INTEGER NOT NULL DEFAULT 0, "
+        "mention_count INTEGER NOT NULL DEFAULT 1, "
         "shown_count INTEGER NOT NULL DEFAULT 0, "
-        "last_shown_turn INTEGER NOT NULL DEFAULT 0)"
+        "last_shown_turn INTEGER NOT NULL DEFAULT 0, "
+        "l2_shown INTEGER NOT NULL DEFAULT 0)"
     )
+    try:
+        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(open_tails)").fetchall()}
+        if "mention_count" not in cols:
+            c.execute("ALTER TABLE open_tails ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 1")
+        if "l2_shown" not in cols:
+            c.execute("ALTER TABLE open_tails ADD COLUMN l2_shown INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
     c.execute(
         "CREATE INDEX IF NOT EXISTS ix_open_tails_lookup "
         "ON open_tails(status, chain_id, project, updated_at)"
@@ -224,13 +241,12 @@ def _table_exists(c, name: str) -> bool:
         return False
 
 
-def _board_suppresses_tail(c, text: str, tokens: set[str], task_refs: list[str], chain_id: str) -> bool:
-    """Return True if board_items already covers or closed this tail.
-
-    Exception: explicit 'close/done T184'-style tail is ALLOWED if T184 is still open.
-    """
+def _board_suppression_resolution(
+    c, text: str, tokens: set[str], task_refs: list[str], chain_id: str
+) -> tuple[str, str]:
+    """Return ('done', '') or ('promoted', item_id) if board_items covers/closed this tail, else ('', '')."""
     if not _table_exists(c, "board_items"):
-        return False
+        return "", ""
     ch = _norm_chain(chain_id)
     has_close_verb = bool(_CLOSE_TASK_VERB_RE.search(text or ""))
     try:
@@ -242,7 +258,7 @@ def _board_suppresses_tail(c, text: str, tokens: set[str], task_refs: list[str],
             (ch,),
         ).fetchall()
     except Exception:
-        return False
+        return "", ""
 
     by_id = {str(r[0]): r for r in rows if r and r[0]}
 
@@ -253,14 +269,13 @@ def _board_suppresses_tail(c, text: str, tokens: set[str], task_refs: list[str],
             continue
         bstatus = str(brow[4] or "").strip().lower()
         if bstatus in _CLOSED_BOARD_STATUSES:
-            return True
+            return "done", ""
         if bstatus in _OPEN_BOARD_STATUSES:
             if has_close_verb:
-                # Explicitly reminding to close an still-open task -> allow!
                 continue
             btoks = _tokenize(f"{brow[2]} {brow[3]} {brow[0]}")
             if _jaccard(tokens, btoks) >= DEDUP_JACCARD:
-                return True
+                return "promoted", str(brow[0])
 
     # 2. Token-based Jaccard dedup against all open board items in the same chain.
     for item_id, kind, title, body, bstatus in rows:
@@ -273,8 +288,46 @@ def _board_suppresses_tail(c, text: str, tokens: set[str], task_refs: list[str],
             continue
         btoks = _tokenize(f"{title} {body}")
         if _jaccard(tokens, btoks) >= DEDUP_JACCARD:
-            return True
-    return False
+            return "promoted", str(item_id)
+    return "", ""
+
+
+def _board_suppresses_tail(c, text: str, tokens: set[str], task_refs: list[str], chain_id: str) -> bool:
+    """Return True if board_items already covers or closed this tail.
+
+    Exception: explicit 'close/done T184'-style tail is ALLOWED if T184 is still open.
+    """
+    res_status, _ = _board_suppression_resolution(c, text, tokens, task_refs, chain_id)
+    return bool(res_status)
+
+
+def _count_open_project_todos(uid: str, project: str, chain_id: str) -> int:
+    """Count open todo tasks in project on this chain for the L2 promote soft brake."""
+    proj = _norm_project(project)
+    ch = _norm_chain(chain_id)
+    try:
+        from app import board as _bd
+        c = _conn(uid)
+        try:
+            if not _table_exists(c, "board_items"):
+                return 0
+            is_prim = False
+            try:
+                is_prim = bool(_bd.is_primary_chain(uid, ch)) if ch else True
+            except Exception:
+                is_prim = not bool(ch)
+            csql, cargs = _bd._chain_filter_sql(ch, is_prim)
+            row = c.execute(
+                "SELECT COUNT(*) FROM board_items WHERE COALESCE(removed, 0) = 0 AND kind = 'task' "
+                "AND COALESCE(project, 'inbox') = ? "
+                "AND LOWER(COALESCE(status, '')) IN ('todo', 'open', '')" + csql,
+                (proj,) + tuple(cargs),
+            ).fetchone()
+            return int((row or [0])[0] or 0)
+        finally:
+            c.close()
+    except Exception:
+        return 0
 
 
 def expire_stale(c_or_uid, chain_id: str | None = None, now: Any = None) -> int:
@@ -299,20 +352,24 @@ def expire_stale(c_or_uid, chain_id: str | None = None, now: Any = None) -> int:
             now_ts - TAIL_TTL_DAYS * 86400, timezone.utc
         ).strftime("%Y-%m-%d %H:%M:%S")
         now_str = _utc_str(now_ts)
+        age_clause = (
+            "(COALESCE(mention_count, 1) <= 1 AND l1_cycles_age >= ?) "
+            "OR (COALESCE(mention_count, 1) >= 2 AND l1_cycles_age >= ?)"
+        )
         if chain_id is not None:
             ch = _norm_chain(chain_id)
             cur = c.execute(
-                "UPDATE open_tails SET status='faded', updated_at=? "
-                "WHERE status='open' AND chain_id=? AND ("
-                "updated_at <= ? OR l1_cycles_age >= ? OR shown_count >= ?)",
-                (now_str, ch, cutoff_str, TAIL_TTL_L1_CYCLES, TAIL_MAX_SHOWS),
+                "UPDATE open_tails SET status='faded' "
+                f"WHERE status='open' AND chain_id=? AND ("
+                f"updated_at <= ? OR {age_clause} OR shown_count >= ?)",
+                (ch, cutoff_str, TAIL_TTL_L1_SINGLE, TAIL_TTL_L1_PERSISTENT, TAIL_MAX_SHOWS),
             )
         else:
             cur = c.execute(
-                "UPDATE open_tails SET status='faded', updated_at=? "
-                "WHERE status='open' AND ("
-                "updated_at <= ? OR l1_cycles_age >= ? OR shown_count >= ?)",
-                (now_str, cutoff_str, TAIL_TTL_L1_CYCLES, TAIL_MAX_SHOWS),
+                "UPDATE open_tails SET status='faded' "
+                f"WHERE status='open' AND ("
+                f"updated_at <= ? OR {age_clause} OR shown_count >= ?)",
+                (cutoff_str, TAIL_TTL_L1_SINGLE, TAIL_TTL_L1_PERSISTENT, TAIL_MAX_SHOWS),
             )
         return int(cur.rowcount or 0)
     except Exception:
@@ -358,19 +415,22 @@ def _add_or_refresh_conn(
         return "skipped", ""
 
     now_str = _utc_str(now)
-    # Dedup against existing open tails in the same (chain_id, project).
+    # Dedup against existing open/faded tails in the same (chain_id, project); track mention_count.
     existing = c.execute(
         "SELECT id, text, norm_tokens FROM open_tails "
-        "WHERE status='open' AND chain_id=? AND project=?",
+        "WHERE status IN ('open', 'faded') AND chain_id=? AND project=? "
+        "ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, updated_at DESC, rowid DESC",
         (ch, proj),
     ).fetchall()
     for ex_id, ex_text, ex_tok_str in existing:
         ex_toks = set(str(ex_tok_str or "").split()) if ex_tok_str else _tokenize(ex_text)
         if clean.lower() == str(ex_text or "").lower() or _jaccard(tokens, ex_toks) >= DEDUP_JACCARD:
             c.execute(
-                "UPDATE open_tails SET updated_at=?, l1_cycles_age=0 WHERE id=?",
+                "UPDATE open_tails SET status='open', updated_at=?, l1_cycles_age=0, "
+                "mention_count=COALESCE(mention_count, 1) + 1 WHERE id=?",
                 (now_str, ex_id),
             )
+            _enforce_active_cap(c, ch, proj, now_str)
             return "refreshed", str(ex_id)
 
     tid = "tl_" + uuid.uuid4().hex[:6]
@@ -379,8 +439,8 @@ def _add_or_refresh_conn(
     c.execute(
         "INSERT INTO open_tails "
         "(id, project, chain_id, text, norm_tokens, task_refs, source_ref, status, promoted_to, "
-        "created_at, updated_at, created_turn, l1_cycles_age, shown_count, last_shown_turn) "
-        "VALUES (?,?,?,?,?,?,?,'open','',?,?,?,0,0,0)",
+        "created_at, updated_at, created_turn, l1_cycles_age, mention_count, shown_count, last_shown_turn) "
+        "VALUES (?,?,?,?,?,?,?,'open','',?,?,?,0,1,0,0)",
         (
             tid,
             proj,
@@ -456,6 +516,25 @@ def parse_summary_tails(summary_text: str) -> tuple[list[str], list[str]]:
     return open_items[:3], closed_ids
 
 
+def parse_promote_tails(summary_text: str) -> list[str]:
+    """Extract up to MAX_L2_PROMOTES tail IDs from PROMOTE_TAILS: lines in L2 summary text."""
+    text = str(summary_text or "")
+    if not text.strip():
+        return []
+    promote_ids: list[str] = []
+    for m in _PROMOTE_TAILS_LINE_RE.finditer(text):
+        raw_line = m.group(1).strip()
+        if not raw_line or raw_line.lower() in _EMPTY_PLACEHOLDERS:
+            continue
+        for tid in _TAIL_ID_RE.findall(raw_line):
+            tid_low = tid.lower()
+            if tid_low not in promote_ids:
+                promote_ids.append(tid_low)
+                if len(promote_ids) >= MAX_L2_PROMOTES:
+                    return promote_ids
+    return promote_ids[:MAX_L2_PROMOTES]
+
+
 def ingest_from_summary(
     uid: str,
     summary_text: str,
@@ -466,26 +545,87 @@ def ingest_from_summary(
     turn_n: int = 0,
     now: Any = None,
     sensitive: Any = None,
-) -> dict[str, list[str]]:
-    """Parse OPEN_TAILS / CLOSED_TAILS from L1/L2 summary and advance l1_cycles_age."""
-    empty = {"added": [], "refreshed": [], "closed": []}
+    shown_ids: Any = None,
+) -> dict[str, Any]:
+    """Parse OPEN_TAILS / CLOSED_TAILS / PROMOTE_TAILS from L1/L2 summary, advance age, and archive on L2."""
+    empty: dict[str, Any] = {"added": [], "refreshed": [], "closed": [], "promoted": [], "archived": []}
     if not enabled() or not uid or not summary_text:
         return empty
     ch = _norm_chain(chain_id)
     proj = _norm_project(project)
     open_items, closed_ids = parse_summary_tails(summary_text)
+    promote_ids = parse_promote_tails(summary_text) if not is_l1 else []
     now_str = _utc_str(now)
     added: list[str] = []
     refreshed: list[str] = []
     closed: list[str] = []
+    promoted: list[str] = []
+    archived: list[str] = []
+    warnings: list[str] = []
+    brake_protected: set[str] = set()
     try:
+        # Handle L2 PROMOTE_TAILS first (closing DB conn around board.act to avoid SQLite lock).
+        if not is_l1 and promote_ids:
+            from app import board as _bd
+            for tid in promote_ids:
+                if tid in closed_ids:
+                    continue
+                c_p = _conn(uid)
+                try:
+                    row = c_p.execute(
+                        "SELECT text, project FROM open_tails "
+                        "WHERE id=? AND status IN ('open', 'faded') AND COALESCE(promoted_to, '') = '' AND chain_id=?",
+                        (tid, ch),
+                    ).fetchone()
+                finally:
+                    c_p.close()
+                if not row:
+                    continue
+                tail_text, tail_proj = str(row[0]), _norm_project(row[1] or proj)
+                n_todo = _count_open_project_todos(uid, tail_proj, ch)
+                if n_todo >= L2_PROMOTE_TODO_BRAKE:
+                    brake_protected.add(tid)
+                    msg = (
+                        f"promote brake: project {tail_proj} already has {n_todo} open todo tasks "
+                        f"(>= {L2_PROMOTE_TODO_BRAKE}); skipped promoting {tid}"
+                    )
+                    if msg not in warnings:
+                        warnings.append(msg)
+                    continue
+                try:
+                    res = _bd.act(
+                        uid,
+                        action="add",
+                        kind="task",
+                        priority=3,
+                        title=tail_text,
+                        project=tail_proj,
+                        chain_id=ch,
+                    )
+                    bid = str((res or {}).get("id") or "")
+                except Exception as exc:
+                    brake_protected.add(tid)
+                    warnings.append(f"promote skipped for {tid}: {exc}")
+                    bid = ""
+                if bid:
+                    c_u = _conn(uid)
+                    try:
+                        c_u.execute(
+                            "UPDATE open_tails SET status='promoted', promoted_to=?, updated_at=? WHERE id=?",
+                            (bid, now_str, tid),
+                        )
+                        c_u.commit()
+                    finally:
+                        c_u.close()
+                    promoted.append(tid)
+
         c = _conn(uid)
         try:
-            # 1. Close explicitly resolved tails (strict chain isolation).
+            # 1. Close explicitly resolved tails (strict chain isolation; open or faded).
             for tid in closed_ids:
                 cur = c.execute(
                     "UPDATE open_tails SET status='done', updated_at=? "
-                    "WHERE id=? AND status='open' AND chain_id=?",
+                    "WHERE id=? AND status IN ('open', 'faded') AND chain_id=?",
                     (now_str, tid, ch),
                 )
                 if cur.rowcount:
@@ -516,14 +656,155 @@ def ingest_from_summary(
                 elif st == "refreshed" and tid:
                     refreshed.append(tid)
 
-            # 4. Quiet expiration.
+            # 4. Quiet expiration on L1; silent permanent auto-archive on L2.
             expire_stale(c, chain_id=ch, now=now)
+            if not is_l1:
+                keep_ids = set(added) | set(refreshed) | set(closed) | set(promoted) | brake_protected
+                # Only tails actually shown to the reviewer (l2_candidates) may be archived.
+                if shown_ids is None:
+                    shown = {
+                        str(r[0])
+                        for r in c.execute(
+                            "SELECT id FROM open_tails WHERE chain_id=? AND l2_shown=1", (ch,)
+                        ).fetchall()
+                    }
+                else:
+                    shown = {str(x) for x in shown_ids}
+                cand_rows = c.execute(
+                    "SELECT id FROM open_tails WHERE chain_id=? AND ("
+                    "status='faded' OR (status='open' AND l1_cycles_age >= 1))",
+                    (ch,),
+                ).fetchall()
+                to_archive = [str(r[0]) for r in cand_rows if str(r[0]) not in keep_ids and str(r[0]) in shown]
+                if to_archive:
+                    q = "UPDATE open_tails SET status='archived', updated_at=? WHERE id IN (%s)" % ",".join(
+                        "?" * len(to_archive)
+                    )
+                    c.execute(q, [now_str] + to_archive)
+                    archived.extend(to_archive)
+                c.execute("UPDATE open_tails SET l2_shown=0 WHERE chain_id=? AND l2_shown<>0", (ch,))
             c.commit()
         finally:
             c.close()
     except Exception:
         return empty
-    return {"added": added, "refreshed": refreshed, "closed": closed}
+    out: dict[str, Any] = {
+        "added": added,
+        "refreshed": refreshed,
+        "closed": closed,
+        "promoted": promoted,
+        "archived": archived,
+    }
+    if warnings:
+        out["warning"] = "; ".join(warnings)
+    return out
+
+
+def l2_candidates(uid: str, chain_id: str = "", project: str = "", now: Any = None) -> list[dict[str, Any]]:
+    """Compact ranked L2 funnel candidates (max MAX_L2_CANDIDATES=5) from open + faded tails within 14d."""
+    if not enabled() or not uid:
+        return []
+    ch = _norm_chain(chain_id)
+    now_ts = _now_ts(now)
+    now_str = _utc_str(now_ts)
+    cutoff_14d = datetime.fromtimestamp(
+        now_ts - L2_CANDIDATE_TTL_DAYS * 86400, timezone.utc
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        c = _conn(uid)
+        try:
+            expire_stale(c, chain_id=ch, now=now)
+            if project:
+                proj = _norm_project(project)
+                rows = c.execute(
+                    "SELECT id, text, norm_tokens, task_refs, status, COALESCE(mention_count, 1), "
+                    "shown_count, updated_at, rowid "
+                    "FROM open_tails WHERE status IN ('open', 'faded') AND chain_id=? AND project=? "
+                    "AND updated_at > ?",
+                    (ch, proj, cutoff_14d),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT id, text, norm_tokens, task_refs, status, COALESCE(mention_count, 1), "
+                    "shown_count, updated_at, rowid "
+                    "FROM open_tails WHERE status IN ('open', 'faded') AND chain_id=? "
+                    "AND updated_at > ?",
+                    (ch, cutoff_14d),
+                ).fetchall()
+
+            valid = []
+            dirty = False
+            for r_id, r_text, r_norm, r_trefs, r_status, r_mentions, r_shown, r_upd, r_rowid in rows:
+                st = str(r_status or "open")
+                mentions = int(r_mentions or 1)
+                shown = int(r_shown or 0)
+                # Drop consciously ignored runtime noise: faded + mention_count==1 + shown_count>=2.
+                if st == "faded" and mentions == 1 and shown >= 2:
+                    continue
+                toks = set(str(r_norm or "").split()) if r_norm else _tokenize(r_text)
+                trefs = [x.strip() for x in str(r_trefs or "").split(",") if x.strip()]
+                res_st, res_bid = _board_suppression_resolution(c, str(r_text or ""), toks, trefs, ch)
+                if res_st == "done":
+                    c.execute("UPDATE open_tails SET status='done', updated_at=? WHERE id=?", (now_str, r_id))
+                    dirty = True
+                    continue
+                if res_st == "promoted":
+                    c.execute(
+                        "UPDATE open_tails SET status='promoted', promoted_to=?, updated_at=? WHERE id=?",
+                        (res_bid, now_str, r_id),
+                    )
+                    dirty = True
+                    continue
+                valid.append((
+                    str(r_id),
+                    str(r_text or ""),
+                    st,
+                    mentions,
+                    bool(trefs),
+                    shown,
+                    str(r_upd or ""),
+                    int(r_rowid or 0),
+                ))
+            if dirty:
+                c.commit()
+            else:
+                c.commit()
+        finally:
+            c.close()
+
+        # Rank: open > mention_count>=2 > task_refs > shown_count==0 > updated_at DESC
+        valid.sort(
+            key=lambda item: (
+                1 if item[2] == "open" else 0,
+                1 if item[3] >= 2 else 0,
+                1 if item[4] else 0,
+                1 if item[5] == 0 else 0,
+                item[6],
+                item[7],
+            ),
+            reverse=True,
+        )
+        top = valid[:MAX_L2_CANDIDATES]
+        try:
+            c2 = _conn(uid)
+            try:
+                c2.execute("UPDATE open_tails SET l2_shown=0 WHERE chain_id=? AND l2_shown<>0", (ch,))
+                if top:
+                    c2.execute(
+                        "UPDATE open_tails SET l2_shown=1 WHERE id IN (%s)" % ",".join("?" * len(top)),
+                        [item[0] for item in top],
+                    )
+                c2.commit()
+            finally:
+                c2.close()
+        except Exception:
+            pass
+        return [
+            {"id": item[0], "text": item[1], "state": item[2], "seen_l1": item[3]}
+            for item in top
+        ]
+    except Exception:
+        return []
 
 
 def active_for_review(uid: str, chain_id: str = "", project: str = "", now: Any = None) -> list[dict[str, Any]]:
@@ -575,7 +856,7 @@ def auto_close_by_task(uid: str, item_id: str, chain_id: str = "", now: Any = No
         c = _conn(uid)
         try:
             rows = c.execute(
-                "SELECT id, task_refs FROM open_tails WHERE status='open' AND chain_id=? AND task_refs != ''",
+                "SELECT id, task_refs FROM open_tails WHERE status IN ('open', 'faded') AND chain_id=? AND task_refs != ''",
                 (ch,),
             ).fetchall()
             for tail_id, refs_csv in rows:
@@ -616,7 +897,7 @@ def auto_promote_matching(
         c = _conn(uid)
         try:
             rows = c.execute(
-                "SELECT id, text, norm_tokens FROM open_tails WHERE status='open' AND chain_id=?",
+                "SELECT id, text, norm_tokens FROM open_tails WHERE status IN ('open', 'faded') AND chain_id=?",
                 (ch,),
             ).fetchall()
             for tail_id, tail_text, norm_str in rows:
@@ -677,7 +958,7 @@ def _exec_tail_note(
         c = _conn(uid)
         try:
             cur = c.execute(
-                "UPDATE open_tails SET status='done', updated_at=? WHERE id=? AND status='open' AND chain_id=?",
+                "UPDATE open_tails SET status='done', updated_at=? WHERE id=? AND status IN ('open', 'faded') AND chain_id=?",
                 (now_str, tid, ch),
             )
             c.commit()
@@ -689,7 +970,7 @@ def _exec_tail_note(
         c = _conn(uid)
         try:
             cur = c.execute(
-                "UPDATE open_tails SET status='dismissed', updated_at=? WHERE id=? AND status='open' AND chain_id=?",
+                "UPDATE open_tails SET status='dismissed', updated_at=? WHERE id=? AND status IN ('open', 'faded') AND chain_id=?",
                 (now_str, tid, ch),
             )
             c.commit()
@@ -702,7 +983,8 @@ def _exec_tail_note(
         c = _conn(uid)
         try:
             row = c.execute(
-                "SELECT text, project FROM open_tails WHERE id=? AND status='open' AND chain_id=?",
+                "SELECT text, project FROM open_tails "
+                "WHERE id=? AND status IN ('open', 'faded') AND COALESCE(promoted_to, '') = '' AND chain_id=?",
                 (tid, ch),
             ).fetchone()
         finally:
@@ -710,11 +992,24 @@ def _exec_tail_note(
         if not row:
             return {"op": "promote", "id": tid, "ok": False}
         tail_text, tail_proj = str(row[0]), _norm_project(row[1] or proj)
+        if kind == "task":
+            n_todo = _count_open_project_todos(uid, tail_proj, ch)
+            if n_todo >= L2_PROMOTE_TODO_BRAKE:
+                return {
+                    "op": "promote",
+                    "id": tid,
+                    "ok": False,
+                    "warning": (
+                        f"promote brake: project {tail_proj} already has {n_todo} open todo tasks "
+                        f"(>= {L2_PROMOTE_TODO_BRAKE})"
+                    ),
+                }
         from app import board as _bd
         res = _bd.act(
             uid,
             action="add",
             kind=kind,
+            priority=3 if kind == "task" else None,
             title=tail_text,
             text=tail_text if kind == "note" else "",
             project=tail_proj,

@@ -90,6 +90,12 @@ def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
     need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 6) else MIN_HITS
     scored = []
     seen = set()
+    u_stats = {}
+    try:
+        from app.used_ev import item_utility_factor as _u_fac, load_utility_stats as _load_u_stats
+        u_stats = _load_u_stats()
+    except Exception:
+        u_stats = {}
     for x in (results or []):
         if not isinstance(x, dict):
             continue
@@ -114,6 +120,11 @@ def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
         rel = (len(hits) + len(head_hits)) / (2.0 * max(1, len(qt)))
         if rel < min_rel:
             continue
+        if u_stats:
+            try:
+                rel *= _u_fac(x, stats=u_stats, kind=kind)
+            except Exception:
+                pass
         seen.add(cid)
         item = dict(x)
         item["cube_id"] = cid

@@ -180,6 +180,85 @@ def task_weight_fused(uid, query, fused):
         return fused
 
 
+def _account_immune_bare_ids(uid, candidate_eids: list[str]) -> set[str]:
+    """Check user SQLite DB for candidate event_ids that carry critical/profile/board immunity."""
+    if not uid or not candidate_eids:
+        return set()
+    try:
+        from app import search_v2 as V2
+        from app.used_ev import _bare
+        dbp = V2._db(uid)
+        if not dbp or not os.path.isfile(dbp):
+            return set()
+        immune: set[str] = set()
+        conn = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True, timeout=3)
+        try:
+            tabs = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            full_ids = [str(e) for e in candidate_eids if e]
+            bare_ids = [_bare(e) for e in full_ids if _bare(e)]
+            if "event_metadata" in tabs and full_ids:
+                ev_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(event_metadata)").fetchall()}
+                kind_sel = "COALESCE(kind, '')" if "kind" in ev_cols else "''"
+                raw_sel = "COALESCE(raw_dialogue, '')" if "raw_dialogue" in ev_cols else "''"
+                q = f"SELECT event_id, {kind_sel}, {raw_sel} FROM event_metadata WHERE event_id IN (%s)" % ",".join(
+                    "?" * len(full_ids)
+                )
+                for eid, ekind, eraw in conn.execute(q, full_ids).fetchall():
+                    if str(ekind or "").strip().lower() in ("critical", "profile", "board") or ">>> " in str(eraw or ""):
+                        immune.add(_bare(eid))
+            if "critical_auto" in tabs and full_ids:
+                q = "SELECT event_id FROM critical_auto WHERE COALESCE(demoted, 0) = 0 AND event_id IN (%s)" % ",".join(
+                    "?" * len(full_ids)
+                )
+                for (eid,) in conn.execute(q, full_ids).fetchall():
+                    if eid:
+                        immune.add(_bare(eid))
+            if "profile_rows" in tabs and bare_ids:
+                for (src_ids,) in conn.execute(
+                    "SELECT COALESCE(source_event_ids, '') FROM profile_rows WHERE status='active'"
+                ).fetchall():
+                    s = str(src_ids or "")
+                    if s:
+                        for bid in bare_ids:
+                            if bid in s:
+                                immune.add(bid)
+        finally:
+            conn.close()
+        return immune
+    except Exception:
+        return set()
+
+
+def utility_weight_fused(uid, fused, used_conn=None, now=None):
+    """Scale fused scores by closed-loop used_ev_log Bayesian utility in [0.75, 1.20] with full immunity."""
+    if not fused:
+        return fused
+    try:
+        from app.used_ev import _bare, is_immune_item, item_utility_factor, load_utility_stats
+        stats = load_utility_stats(conn=used_conn, now=now)
+        if not stats:
+            return fused
+        hit_eids = [str(eid) for eid, _ in fused if _bare(eid) in stats and not is_immune_item(eid)]
+        if not hit_eids:
+            return fused
+        db_immune = _account_immune_bare_ids(uid, hit_eids)
+        scaled = []
+        changed = False
+        for idx, (eid, sc) in enumerate(fused):
+            bid = _bare(eid)
+            imm = (bid in db_immune) or is_immune_item(eid)
+            fac = item_utility_factor(eid, stats=stats, immune=imm)
+            if abs(fac - 1.0) > 1e-6:
+                changed = True
+            scaled.append((eid, float(sc) * fac, -idx))
+        if not changed:
+            return fused
+        scaled.sort(key=lambda t: (t[1], t[2]), reverse=True)
+        return [(eid, sc) for eid, sc, _ in scaled]
+    except Exception:
+        return fused
+
+
 def _l1_boost(uid, conn, fused, vec, factor=1.5):
     from app import semantic as S
     try:
@@ -284,6 +363,10 @@ def rank(uid, user_message, search_as="", recent_turns=None):
         fused = task_weight_fused(uid, " ".join(x for x in [msg] + list(forms) if x), fused)
     except Exception:
         fused = pre
+    try:
+        fused = utility_weight_fused(uid, fused)
+    except Exception:
+        pass
     try:
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
             from app.signal_log import note_fused

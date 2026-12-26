@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+from collections import Counter
+import time
+
 L1_MIN_TURNS = 10
 L1_MAX_TURNS = 15
 L1_TURN_TEXT_CLIP = 600
@@ -16,6 +19,9 @@ L1_PREV_TEXT_CLIP = 1000
 L2_MIN_L1 = 10
 L2_MAX_L1 = 15
 L2_L1_TEXT_CLIP = 600
+
+SUMMARY_LEASE_TTL_SEC = 180
+L1_OWNER_PRIORITY_GRACE = 5
 
 
 def _short_eid(eid: str) -> str:
@@ -41,6 +47,7 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
         prefix
         + "Read the raw turns below and prev_l1 (for continuity). "
         "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts. "
+        "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "
         'critical="<fact 1> | <fact 2>". '
         'Write "OPEN_TAILS: <item 1> | <item 2>" (max 3, <=90 chars each) ONLY if there is an explicit '
@@ -58,9 +65,9 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "MANDATORY L2 SUMMARY (%d L1 summaries): Synthesize the L1 summaries below into a higher-level "
         "L2 period summary covering major milestones, architectural/business decisions, open threads, "
         "and lasting user context. "
-        'If active_open_tails is present, append "CLOSED_TAILS: <id>" ONLY when an active tail from '
-        "active_open_tails was resolved (or promote lasting ones to the board); "
-        'write "OPEN_TAILS: ..." ONLY if there is an explicit discussed-but-unactioned item that is NOT already '
+        'Optional: for lasting items in l2_tail_candidates, add "PROMOTE_TAILS: <id>" (max 2) or '
+        '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
+        'Write "OPEN_TAILS: ..." ONLY if there is an explicit discussed-but-unactioned item that is NOT already '
         "on the board — in most L2s there are no open tails, so omit it completely. "
         "Save on your next turn call: "
         'turn(..., l2_summary="<your L2 summary>", source_event_ids="%s", '
@@ -74,6 +81,194 @@ def _table_cols(conn, table: str) -> set[str]:
         return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
     except Exception:
         return set()
+
+
+def _norm_chain_id(chain_id) -> str:
+    ch = str(chain_id or "").strip()
+    return "" if ch == "session" else ch
+
+
+def _ensure_lease_table(conn) -> bool:
+    if conn is None:
+        return False
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS summary_duty_leases ("
+            "chain_id TEXT NOT NULL DEFAULT '', "
+            "level TEXT NOT NULL, "
+            "watermark TEXT NOT NULL, "
+            "agent_id TEXT NOT NULL, "
+            "acquired_at REAL NOT NULL, "
+            "expires_at REAL NOT NULL, "
+            "PRIMARY KEY (chain_id, level))"
+        )
+        return True
+    except Exception:
+        return False
+
+
+def get_summary_lease_row(conn, chain_id, level: str) -> dict | None:
+    """Return raw lease row for (chain_id, level), or None if absent."""
+    if conn is None or not _table_cols(conn, "summary_duty_leases"):
+        return None
+    ch = _norm_chain_id(chain_id)
+    lvl = str(level or "").strip().lower()
+    try:
+        row = conn.execute(
+            "SELECT watermark, agent_id, acquired_at, expires_at "
+            "FROM summary_duty_leases WHERE chain_id=? AND level=?",
+            (ch, lvl),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "chain_id": ch,
+            "level": lvl,
+            "watermark": str(row[0] or ""),
+            "agent_id": str(row[1] or ""),
+            "acquired_at": float(row[2] or 0.0),
+            "expires_at": float(row[3] or 0.0),
+        }
+    except Exception:
+        return None
+
+
+def get_active_lease(conn, chain_id, level: str, now: float | None = None) -> dict | None:
+    """Return active unexpired lease dict for (chain_id, level), or None."""
+    now_ts = time.time() if now is None else float(now)
+    row = get_summary_lease_row(conn, chain_id, level)
+    if not row or not row["agent_id"] or row["expires_at"] <= now_ts:
+        return None
+    return row
+
+
+def check_or_acquire_lease(
+    conn,
+    chain_id,
+    level: str,
+    watermark: str,
+    agent_id: str,
+    now: float | None = None,
+    ttl_sec: int = SUMMARY_LEASE_TTL_SEC,
+) -> bool:
+    """Check or acquire a 180s soft lease on (chain_id, level, watermark) for agent_id."""
+    if conn is None:
+        return True
+    now_ts = time.time() if now is None else float(now)
+    ch = _norm_chain_id(chain_id)
+    lvl = str(level or "").strip().lower()
+    wm = str(watermark or "").strip()
+    aid = str(agent_id or "").strip()
+    row = get_summary_lease_row(conn, ch, lvl)
+    if row and row["watermark"] == wm and row["agent_id"] and row["expires_at"] > now_ts:
+        if row["agent_id"] != aid:
+            return False
+        # Same agent already holds active lease on this watermark; keep original expiry so stalled agents expire at +180s.
+        return True
+    if not aid:
+        if row and (row["expires_at"] <= now_ts or row["watermark"] != wm):
+            try:
+                conn.execute("DELETE FROM summary_duty_leases WHERE chain_id=? AND level=?", (ch, lvl))
+                conn.commit()
+            except Exception:
+                pass
+        return True
+    if not _ensure_lease_table(conn):
+        return True
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO summary_duty_leases "
+            "(chain_id, level, watermark, agent_id, acquired_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (ch, lvl, wm, aid, now_ts, now_ts + float(ttl_sec)),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    return True
+
+
+def clear_summary_lease(conn, chain_id, level: str, watermark: str | None = None) -> int:
+    """Clear stored L1/L2 lease when summary is saved. Never raises."""
+    if conn is None or not _table_cols(conn, "summary_duty_leases"):
+        return 0
+    ch = _norm_chain_id(chain_id)
+    lvl = str(level or "").strip().lower()
+    try:
+        if watermark is not None:
+            cur = conn.execute(
+                "DELETE FROM summary_duty_leases WHERE chain_id=? AND level=? AND watermark=?",
+                (ch, lvl, str(watermark)),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM summary_duty_leases WHERE chain_id=? AND level=?",
+                (ch, lvl),
+            )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    except Exception:
+        return 0
+
+
+def _lookup_batch_agents(conn, batch) -> dict[int, str]:
+    """Return {rowid: agent_id} for events in an L1 batch from event_metadata / room_events / turn_log."""
+    if conn is None or not batch:
+        return {}
+    rowids = [int(r[0]) for r in batch]
+    eid_to_rid = {str(r[1]): int(r[0]) for r in batch if r[1]}
+    out: dict[int, str] = {}
+    ev_cols = _table_cols(conn, "event_metadata")
+    actor_col = next(
+        (c for c in ("actor_agent_id", "agent_id", "actor_id", "author_id") if c in ev_cols),
+        "",
+    )
+    if actor_col and rowids:
+        try:
+            q = f"SELECT rowid, COALESCE({actor_col}, '') FROM event_metadata WHERE rowid IN (%s)" % ",".join(
+                "?" * len(rowids)
+            )
+            for rid, aid in conn.execute(q, rowids).fetchall():
+                s = str(aid or "").strip()
+                if s:
+                    out[int(rid)] = s
+        except Exception:
+            pass
+
+    for tbl in ("room_events", "turn_log"):
+        tcols = _table_cols(conn, tbl)
+        if not tcols or "event_id" not in tcols or not eid_to_rid:
+            continue
+        t_actor = next(
+            (c for c in ("actor_agent_id", "agent_id", "actor_id", "author_id") if c in tcols),
+            "",
+        )
+        if not t_actor:
+            continue
+        try:
+            eids = list(eid_to_rid.keys())
+            q = f"SELECT event_id, COALESCE({t_actor}, '') FROM {tbl} WHERE event_id IN (%s)" % ",".join(
+                "?" * len(eids)
+            )
+            for eid, aid in conn.execute(q, eids).fetchall():
+                s = str(aid or "").strip()
+                rid = eid_to_rid.get(str(eid))
+                if rid is not None and s and (rid not in out or out[rid].startswith("tok:")):
+                    out[rid] = s
+        except Exception:
+            pass
+    return out
+
+
+def batch_owner_agent(batch_agents: list[str], batch_size: int) -> str:
+    """Return owner agent_id if a single agent authored strictly >50% of the batch, else ''."""
+    if batch_size <= 0:
+        return ""
+    counts = Counter(str(a).strip() for a in batch_agents if str(a or "").strip())
+    if not counts:
+        return ""
+    top_agent, top_count = counts.most_common(1)[0]
+    return top_agent if (top_count * 2 > batch_size) else ""
 
 
 def _merge_intervals(intervals):
@@ -185,7 +380,17 @@ def find_uncovered_l1_rows(conn, chain_id=None, user_id="", shared_conn=None):
     return [r for r in all_rows if not _is_covered(int(r[0]), intervals)]
 
 
-def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MAX_TURNS, chain_id=None, user_id="", shared_conn=None):
+def build_l1_package(
+    conn,
+    min_turns: int = L1_MIN_TURNS,
+    max_turns: int = L1_MAX_TURNS,
+    chain_id=None,
+    user_id="",
+    shared_conn=None,
+    agent_id: str | None = None,
+    now: float | None = None,
+    lease_ttl: int = SUMMARY_LEASE_TTL_SEC,
+):
     """Build a chronological FIFO L1 package (oldest uncovered 10-15 turns first), or None if < min_turns uncovered."""
     if conn is None:
         return None
@@ -204,16 +409,63 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
     backlog_remaining = max(0, pending_total - len(batch))
     is_backlog = backlog_remaining > 0
 
+    agent_by_rowid = _lookup_batch_agents(conn, batch)
+    batch_agents = [agent_by_rowid.get(int(r[0]), "") for r in batch]
+    owner_id = batch_owner_agent(batch_agents, len(batch))
+
+    if agent_id is not None:
+        now_ts = time.time() if now is None else float(now)
+        req_agent = str(agent_id or "").strip()
+        watermark = str(first_rowid)
+        lease_row = get_summary_lease_row(conn, chain_id, "l1")
+        if (
+            lease_row
+            and lease_row["watermark"] == watermark
+            and lease_row["agent_id"]
+            and lease_row["expires_at"] > now_ts
+        ):
+            if lease_row["agent_id"] != req_agent:
+                return None
+        else:
+            # Batch-owner priority (< threshold + 5), unless owner's previous lease on this watermark already expired.
+            owner_lease_expired = bool(
+                lease_row
+                and lease_row["watermark"] == watermark
+                and lease_row["agent_id"] == owner_id
+                and lease_row["expires_at"] <= now_ts
+            )
+            if (
+                owner_id
+                and req_agent != owner_id
+                and pending_total < int(min_turns) + L1_OWNER_PRIORITY_GRACE
+                and not owner_lease_expired
+            ):
+                return None
+            if not check_or_acquire_lease(
+                conn, chain_id, "l1", watermark, req_agent, now=now_ts, ttl_sec=lease_ttl
+            ):
+                return None
+
     turns = []
     source_ids = []
-    for _rowid, eid, tstr, raw, ess in batch:
+    for rowid, eid, tstr, raw, ess in batch:
         sid = _short_eid(eid)
-        text = _trim(raw or ess or "", L1_TURN_TEXT_CLIP)
-        turns.append({
+        ev_agent = agent_by_rowid.get(int(rowid), "")
+        raw_body = str(raw or ess or "")
+        if ev_agent:
+            tag = f"[{ev_agent}]"
+            stripped = raw_body.lstrip()
+            if not stripped.startswith(tag) and not stripped.startswith(f"[{ev_agent} "):
+                raw_body = f"{tag} {stripped}" if stripped else tag
+        text = _trim(raw_body, L1_TURN_TEXT_CLIP)
+        turn_entry = {
             "event_id": sid,
             "time": str(tstr or ""),
             "text": text,
-        })
+        }
+        if ev_agent:
+            turn_entry["agent_id"] = ev_agent
+        turns.append(turn_entry)
         if sid:
             source_ids.append(sid)
 
@@ -271,7 +523,17 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
     return pkg
 
 
-def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, chain_id=None, user_id="", shared_conn=None):
+def build_l2_package(
+    conn,
+    min_l1: int = L2_MIN_L1,
+    max_l1: int = L2_MAX_L1,
+    chain_id=None,
+    user_id="",
+    shared_conn=None,
+    agent_id: str | None = None,
+    now: float | None = None,
+    lease_ttl: int = SUMMARY_LEASE_TTL_SEC,
+):
     """Build a complete L2 package from a user SQLite connection, or None if < min_l1 uncovered L1s."""
     if conn is None:
         return None
@@ -306,6 +568,12 @@ def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, cha
     rows = all_l1[: int(max_l1)]
     if len(rows) < int(min_l1):
         return None
+    if agent_id is not None:
+        watermark = f"{int(l2_to)}:{int(rows[0][0])}"
+        if not check_or_acquire_lease(
+            conn, chain_id, "l2", watermark, str(agent_id or "").strip(), now=now, ttl_sec=lease_ttl
+        ):
+            return None
     l1_list = []
     l1_ids = []
     for rid, sid, topic, text, ts, fr, tr, _rch in rows:
@@ -332,9 +600,9 @@ def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, cha
     if user_id:
         try:
             from app import open_tails as _ot
-            _active_tails = _ot.active_for_review(user_id, chain_id=chain_id or "")
-            if _active_tails:
-                pkg["active_open_tails"] = _active_tails
+            _l2_cands = _ot.l2_candidates(user_id, chain_id=chain_id or "")
+            if _l2_cands:
+                pkg["l2_tail_candidates"] = _l2_cands
         except Exception:
             pass
     return pkg

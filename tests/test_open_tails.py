@@ -115,14 +115,17 @@ class TestOpenTails(unittest.TestCase):
         self.assertEqual(len(r1["added"]), 2)
         t1, t2 = r1["added"]
 
-        # Next L1 closes t1, leaves t2 untouched -> t2 ages by +1 L1 cycle
+        # Re-mentioning t2 first raises mention_count to 2; next L1 closes t1 and leaves t2 untouched -> t2 stays open at age=1
+        r_ref = ot.ingest_from_summary(self.uid, "OPEN_TAILS: проверить кэш после рестарта", source_ref="l1:s1b", now=self.t0 + timedelta(minutes=30))
+        self.assertEqual(r_ref["refreshed"], [t2])
+
         summary_2 = f"Закрыли первый хвост.\nCLOSED_TAILS: {t1}"
         r2 = ot.ingest_from_summary(self.uid, summary_2, source_ref="l1:s2", now=self.t0 + timedelta(hours=1))
         self.assertEqual(r2["closed"], [t1])
         rows = {r[0]: r for r in self._all_rows()}
         self.assertEqual(rows[t1][4], "done")
         self.assertEqual(rows[t2][4], "open")
-        self.assertEqual(rows[t2][6], 1)  # l1_cycles_age incremented
+        self.assertEqual(rows[t2][6], 1)  # l1_cycles_age incremented, stays open since mention_count>=2
 
         # Re-mentioning t2 refreshes it and resets l1_cycles_age to 0
         summary_3 = "OPEN_TAILS: проверить кэш после рестарта"
@@ -279,17 +282,15 @@ class TestOpenTails(unittest.TestCase):
         self.assertEqual(len(resp["open_tails"]["items"]), ot.MAX_SHOWN_TAILS)
         self.assertIn("hint", resp["open_tails"])
 
-        # After 3 shows -> those 3 tails auto-fade on next expire
-        for tno in (2, 3):
-            r = {"verdict": "pass", "saved": True}
-            ot.apply(r, self.uid, ctx={"message": "продолжим"}, st=st, turn_no=tno, step_one=True, now=self.t0 + timedelta(minutes=10 + tno))
-            self.assertNotIn("hint", r["open_tails"])  # hint sent only once per session
+        # After TAIL_MAX_SHOWS=2 shows -> those 3 tails auto-fade on next expire
+        r = {"verdict": "pass", "saved": True}
+        ot.apply(r, self.uid, ctx={"message": "продолжим"}, st=st, turn_no=2, step_one=True, now=self.t0 + timedelta(minutes=12))
+        self.assertNotIn("hint", r["open_tails"])  # hint sent only once per session
         faded_n = ot.expire_stale(self.uid, now=self.t0 + timedelta(minutes=20))
         self.assertEqual(faded_n, 3)
 
-        # Remaining 2 open tails fade after 3 L1 cycles
-        for k in range(3):
-            ot.ingest_from_summary(self.uid, f"Обычный L1 номер {k}", is_l1=True, now=self.t0 + timedelta(hours=k + 1))
+        # Remaining 2 single-mention open tails fade after 1 L1 cycle
+        ot.ingest_from_summary(self.uid, "Обычный L1 номер 0", is_l1=True, now=self.t0 + timedelta(hours=1))
         self.assertEqual(ot.active_for_review(self.uid, now=self.t0 + timedelta(hours=5)), [])
 
         # 7-day TTL fade

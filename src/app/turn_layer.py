@@ -752,20 +752,61 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
     return resp
 
 
-def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX):
-    """Up to cap cubes: prefer proven_n proven/high-signal then fresh_n unseen."""
+def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX, used_conn=None, now=None):
+    """Up to cap cubes: prefer proven_n proven/high-signal then fresh_n unseen, scaled by used_ev_log utility."""
     rows = [x for x in (items or []) if isinstance(x, dict) and (x.get("cube_id") or x.get("id"))]
+    if not rows:
+        return []
+    u_stats = {}
+    _u_fac = None
+    try:
+        from app.used_ev import item_utility_factor as _u_fac_fn, load_utility_stats as _load_u_stats
+        u_stats = _load_u_stats(conn=used_conn, now=now)
+        if u_stats:
+            _u_fac = _u_fac_fn
+    except Exception:
+        u_stats = {}
+        _u_fac = None
+
     proven, fresh, rest = [], [], []
-    for row in rows:
+    for idx, row in enumerate(rows):
         slot = str(row.get("slot") or row.get("note") or row.get("kind") or "").lower()
         trust = str(row.get("trust") or "").lower()
         shown = int(row.get("shown") or 0)
-        if trust in ("trusted", "proven") or slot in ("good", "strong", "cover", "culture") or row.get("proven"):
-            proven.append(row)
-        elif "new" in slot or shown == 0 or row.get("fresh") or slot in ("unseen", "fresh"):
-            fresh.append(row)
+        fac = 1.0
+        if _u_fac is not None:
+            try:
+                fac = _u_fac(row, stats=u_stats)
+            except Exception:
+                fac = 1.0
+        raw_base = row.get("relevance") if row.get("relevance") is not None else row.get("score")
+        base = float(raw_base) if raw_base is not None else max(0.05, 1.0 - 0.04 * idx)
+        eff = base * fac
+        is_proven = (
+            trust in ("trusted", "proven")
+            or slot in ("good", "strong", "cover", "culture")
+            or bool(row.get("proven"))
+            or fac >= 1.10
+        )
+        # Chronically ignored non-immune cubes (fac < 1.0 => delivered >= 6, used == 0) yield proven slots.
+        if is_proven and fac < 1.0:
+            rest.append((eff, -idx, row))
+        elif is_proven:
+            proven.append((eff, -idx, row))
+        elif ("new" in slot or shown == 0 or row.get("fresh") or slot in ("unseen", "fresh")) and fac >= 1.0:
+            fresh.append((eff, -idx, row))
         else:
-            rest.append(row)
+            rest.append((eff, -idx, row))
+
+    if u_stats:
+        proven.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        fresh.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        rest.sort(key=lambda t: (t[0], t[1]), reverse=True)
+
+    proven_rows = [t[2] for t in proven]
+    fresh_rows = [t[2] for t in fresh]
+    rest_rows = [t[2] for t in rest]
+
     out = []
     seen = set()
 
@@ -781,10 +822,11 @@ def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX):
             if n >= limit or len(out) >= cap:
                 return
 
-    _add(proven, proven_n)
-    _add(fresh, fresh_n)
+    _add(proven_rows, proven_n)
+    _add(fresh_rows, fresh_n)
     if len(out) < cap:
-        _add(rest + proven + fresh, cap - len(out))
+        tail_pool = sorted(rest + proven + fresh, key=lambda t: (t[0], t[1]), reverse=True) if u_stats else (rest + proven + fresh)
+        _add([t[2] for t in tail_pool], cap - len(out))
     return out[:cap]
 
 

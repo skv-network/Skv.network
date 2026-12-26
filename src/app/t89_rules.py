@@ -194,6 +194,7 @@ def summary_steps(level):
     if level == 1:
         return [
             "Write L1 as stages: done / decided / outcome, about 5-8% of the raw text.",
+            "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks.",
             *common,
             "Send it with source_event_ids. The server returns whatever is missing.",
         ]

@@ -1544,8 +1544,14 @@ def _finish(resp, ctx):
     except Exception:
         pass
     seen_dropped = []
+    _raw_facts = resp.get("facts") or []
+    try:
+        from app.used_ev import rerank_facts as _rerank_u_facts
+        _raw_facts = _rerank_u_facts(_raw_facts)
+    except Exception:
+        pass
     facts = select_facts(
-        resp.get("facts") or [],
+        _raw_facts,
         message=message,
         recent_ids=recent_ids,
         seen_fact_ids=seen,
@@ -1594,7 +1600,14 @@ def _finish(resp, ctx):
     try:
         from app.used_ev import note_delivered, note_used, note_turn_usage
         _ref = str(resp.get("event_id") or ctx.get("session") or "")
-        note_delivered(_ref, facts)
+        _deliv_items = list(facts or [])
+        for _cb in (resp.get("cubes") or []):
+            if isinstance(_cb, dict) and (_cb.get("cube_id") or _cb.get("id")):
+                _deliv_items.append({
+                    "ev": str(_cb.get("cube_id") or _cb.get("id") or ""),
+                    "text": str(_cb.get("essence") or _cb.get("topic") or ""),
+                })
+        note_delivered(_ref, _deliv_items)
         _ans = str(ctx.get("answer") or "")
         if _ans:
             note_used(_ref, _ans, used_fact_ids=ctx.get("used_fact_ids"))

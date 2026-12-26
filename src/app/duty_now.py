@@ -624,12 +624,16 @@ def _render(item, state, queued, author=""):
             draft["turns"] = list(pkg.get("turns") or [])
             draft["prev_l1"] = pkg.get("prev_l1")
             draft["instruction"] = pkg.get("instruction") or ""
+            if pkg.get("active_open_tails"):
+                draft["active_open_tails"] = list(pkg["active_open_tails"])
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True
             draft["l1_summaries"] = list(pkg.get("l1_summaries") or [])
             draft["source_l1_ids"] = list(pkg.get("source_l1_ids") or [])
             draft["instruction"] = pkg.get("instruction") or ""
+            if pkg.get("l2_tail_candidates"):
+                draft["l2_tail_candidates"] = list(pkg["l2_tail_candidates"])
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
