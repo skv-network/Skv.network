@@ -61,6 +61,11 @@ from fastapi.responses import HTMLResponse
 async def homepage_v8():
     """Serve the SKV homepage (home.html)."""
     try:
+        from app import funnel_metrics as _fm
+        _fm.record("landing_view")
+    except Exception:
+        pass
+    try:
         _home_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "home.html")
         from app.site_config import render_site_html
         with open(_home_path, "r", encoding="utf-8") as _f:
