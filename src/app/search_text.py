@@ -326,7 +326,12 @@ def _critical_hits(uid, query, stems, ctx, limit=3):
     except Exception:
         return out
     try:
-        rows = c.execute("SELECT kind, value, context, event_id, time_str FROM critical_auto").fetchall()
+        try:
+            rows = c.execute(
+                "SELECT kind, value, context, event_id, time_str FROM critical_auto WHERE coalesce(demoted,0)=0"
+            ).fetchall()
+        except Exception:
+            rows = c.execute("SELECT kind, value, context, event_id, time_str FROM critical_auto").fetchall()
     except Exception:
         rows = []
     finally:
@@ -343,7 +348,9 @@ def _critical_hits(uid, query, stems, ctx, limit=3):
         f = _match(stems, query, "%s %s %s" % (kind or "", value or "", cx or ""))
         if f >= _need(stems):
             out.append(((f, ts or ""), {"event_id": eid or "critical:%s" % (value or "")[:40], "score": f, "source": "critical",
-                            "summary": ("[critical %s] %s — %s" % (kind, value, cx or ""))[:_summary_chars()], "metadata": {"time_str": ts}}))
+                            "auto": True,
+                            "summary": ("[critical %s] %s — %s" % (kind, value, cx or ""))[:_summary_chars()],
+                            "metadata": {"time_str": ts, "auto": True}}))
     out.sort(key=lambda x: x[0], reverse=True)
     return [o for _, o in out[:limit]]
 
@@ -445,7 +452,10 @@ def text_search(uid, query, top_k=20, since=None, until=None, exclude_imports=Fa
             top = max([float(o.get("score") or 0) for o in out] or [1.0]) or 1.0
             extra = [x for x in _critical_hits(uid, query, stems, ctx) + _vault_hits(uid, query, stems) + _drive_hits(uid, query) if x["event_id"] not in have or x["source"] in ("vault", "drive")]
             for x in extra:
-                x["score"] = round(top * (0.6 + 0.35 * x["score"]), 5)   # full match ranks near the best event hit
+                if x.get("auto") or (x.get("metadata") or {}).get("auto"):
+                    x["score"] = round(top * (0.35 + 0.25 * x["score"]), 5)   # auto-captured fallback ranks below manual >>> / strong hits
+                else:
+                    x["score"] = round(top * (0.6 + 0.35 * x["score"]), 5)   # full match ranks near the best event hit
             if extra:
                 keep = max(0, top_k - len(extra)) if len(out) >= top_k else len(out)
                 out = sorted(out[:keep] + extra, key=lambda x: -float(x.get("score") or 0))

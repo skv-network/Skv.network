@@ -33,6 +33,7 @@ _ORDER = ("decision", "critical", "l1", "l2", "event", "echo")
 _DURABLE = {"decision", "critical", "l1", "l2"}
 # GB-29 B: a durable row competes on relevance plus this bonus; it no longer sits above every event.
 _LAYER_BONUS = {"decision": 0.25, "critical": 0.25, "l1": 0.15, "l2": 0.10}
+_AUTO_CRITICAL_BONUS = 0.05
 _SECRET_KIND = {"password", "secret", "token", "credential", "api_key", "apikey", "private_key"}
 _PROBE = re.compile(r"^\s*(\[(latency[ _-]?test|report|test|probe|ping|service)[^\]]*\]|zz)", re.I)
 _REMEMBER = re.compile(r"(?:[\w.+-]+::)?remember_\d+")
@@ -941,8 +942,10 @@ def _critical(conn, topic, limit):
         blob = "%s %s %s" % (kind or "", value or "", ctx or "")
         if not on_topic(topic, blob):
             return None
-        return _hit(eid or ("critical:%s" % _clip(value, 24)), 0.85, "critical", "critical",
-                    "[critical] " + _clip(blob, 240), ts or "")
+        h = _hit(eid or ("critical:%s" % _clip(value, 24)), 0.55, "critical", "critical",
+                 "[critical] " + _clip(blob, 240), ts or "")
+        h["auto"] = True
+        return h
 
     return _take(rows, topic, limit, build)
 
@@ -1160,7 +1163,9 @@ def rank(hits, topic, echo_ids, multi, limit=5):
                 rel = min(1.0, _overlap_count(tw, h.get("summary") or "") / float(len(tw)))
             else:
                 rel = 0.5
-            h["_key"] = rel + _LAYER_BONUS.get(h["layer"], 0.0)
+            is_auto = bool(h.get("auto") or (h.get("metadata") or {}).get("auto") or h.get("source") == "critical_auto")
+            bonus = _AUTO_CRITICAL_BONUS if (h["layer"] == "critical" and is_auto) else _LAYER_BONUS.get(h["layer"], 0.0)
+            h["_key"] = rel + bonus
         else:
             h["_key"] = (float(h.get("score") or 0) / ev_mx) if ev_mx else 0.0
     rest.sort(key=lambda h: (-h["_key"], -_yyyymmdd(h.get("time"))))
@@ -1184,7 +1189,10 @@ def rank(hits, topic, echo_ids, multi, limit=5):
     for h in out:
         if h["layer"] in _DURABLE:
             # On the event scale: full relevance + bonus reaches the best event score, never above it.
-            h["score"] = round(mx * min(1.0, float(h.get("_key") or 0)), 6)
+            # Auto-captured critical_auto rows stay capped below manual >>> critical marks.
+            is_auto = bool(h.get("auto") or (h.get("metadata") or {}).get("auto") or h.get("source") == "critical_auto")
+            cap = 0.80 if (h["layer"] == "critical" and is_auto) else 1.0
+            h["score"] = round(mx * min(cap, float(h.get("_key") or 0)), 6)
         elif h["layer"] == "echo" and has_durable:
             h["score"] = mx * 0.5
     for h in rest:

@@ -7,6 +7,7 @@ Toggle: memory_config.json "critical_auto": false.
 """
 import re
 import sqlite3
+from urllib.parse import parse_qsl, urlsplit
 
 _URL = re.compile(r"\bhttps?://[^\s<>\"')\]]+|\bwww\.[^\s<>\"')\]]+", re.I)
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
@@ -20,7 +21,107 @@ _NAME = re.compile(r"(?i:меня зовут|зовут|его зовут|её �
 _STOP_NAMES = {"I", "The", "A", "Ok", "Okay"}
 _JUNK_EMAIL_HOST = {"example.com", "example.org", "example.net", "test.com", "localhost"}
 _JUNK_URL = re.compile(r"example\.com|localhost|nssurge|surge", re.I)
+_AUTH_HOST = re.compile(
+    r"(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|id\.apple\.com|auth0\.com|okta\.com)$"
+    r"|^(?:oauth2?|auth|sso|login|signin)\.",
+    re.I,
+)
+_AUTH_PATH = re.compile(
+    r"(?:^|/)(?:o/oauth2?|oauth2?|auth|authorize|authenticate|callback|token|state|code|session|sessions|"
+    r"login|signin|sign[-_]in|logout|signout|sso|saml|oidc|verify|verification|magic[-_]?link|"
+    r"reset[-_]password|password[-_]reset)(?:/|$)",
+    re.I,
+)
+_AUTH_PARAM_NAMES = frozenset({
+    "client_id", "redirect_uri", "code", "state", "token", "access_token", "id_token",
+    "refresh_token", "auth_token", "session", "session_id", "sig", "signature",
+    "expires", "exp", "nonce", "response_type", "code_challenge", "code_verifier",
+    "jwt", "hmac", "otp", "ticket", "verify_token", "magic_token",
+})
+_AUTH_PARAM_RAW = re.compile(
+    r"(?:^|[?&#])(?:client_id|redirect_uri|code|state|token|access_token|id_token|refresh_token|"
+    r"auth_token|session|session_id|sig|signature|expires|x-amz-[a-z0-9_-]*|x-goog-[a-z0-9_-]*)=",
+    re.I,
+)
+_MAX_QUERY_URL_LEN = 160
+_MAX_QUERY_PARAMS = 3
 _JUNK_PHONE = re.compile(r"ticket|тикет|firstvds|координат|широт|долгот|\bgps\b|\blat\b|\blon\b|\blng\b", re.I)
+
+
+def _split_url(value):
+    raw = (value or "").strip().rstrip(".,;:")
+    if not raw:
+        return "", None
+    target = raw
+    if target.lower().startswith("www.") and "://" not in target:
+        target = "https://" + target
+    try:
+        return raw, urlsplit(target)
+    except Exception:
+        return raw, None
+
+
+def _is_ephemeral_url(value):
+    """Reject placeholder, OAuth/auth/callback/magic-link, signed, and giant query-string URLs."""
+    raw, parsed = _split_url(value)
+    if not raw:
+        return True
+    if _JUNK_URL.search(raw):
+        return True
+    if _AUTH_PARAM_RAW.search(raw):
+        return True
+    if parsed is None:
+        return False
+    host = (parsed.hostname or "").lower().strip(".")
+    if host and _AUTH_HOST.search(host):
+        return True
+    if parsed.path and _AUTH_PATH.search(parsed.path):
+        return True
+    if parsed.query:
+        if len(raw) > _MAX_QUERY_URL_LEN:
+            return True
+        params = parse_qsl(parsed.query, keep_blank_values=True)
+        if len(params) >= _MAX_QUERY_PARAMS:
+            return True
+        for k, _ in params:
+            kl = (k or "").strip().lower()
+            if (
+                kl in _AUTH_PARAM_NAMES
+                or kl.startswith("x-amz-")
+                or kl.startswith("x-goog-")
+                or kl.endswith("_token")
+                or kl.endswith("_signature")
+                or kl.endswith("_sig")
+            ):
+                return True
+    if parsed.fragment:
+        for k, _ in parse_qsl(parsed.fragment, keep_blank_values=True):
+            kl = (k or "").strip().lower()
+            if kl in _AUTH_PARAM_NAMES or kl.startswith("x-amz-") or kl.endswith("_token"):
+                return True
+    return False
+
+
+def normalize_url_domain(value):
+    """Normalize a URL to its canonical domain (lowercase, without www. or default ports)."""
+    raw, parsed = _split_url(value)
+    if not raw:
+        return ""
+    if parsed is not None:
+        host = (parsed.hostname or "").lower().strip(".")
+        if host.startswith("www."):
+            host = host[4:]
+        if host:
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            if port and port not in (80, 443):
+                return f"{host}:{port}"
+            return host
+    fallback = re.sub(r"^https?://", "", raw.lower())
+    fallback = re.sub(r"^www\.", "", fallback)
+    return fallback.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
 
 
 def _is_valid_phone(value, context=""):
@@ -52,7 +153,7 @@ def is_junk(kind, value, context=""):
             return True
     if kind == "phone" and not _is_valid_phone(value, context):
         return True
-    if kind == "link" and _JUNK_URL.search(value):
+    if kind == "link" and _is_ephemeral_url(value):
         return True
     return False
 
@@ -108,6 +209,8 @@ def _norm(kind, value):
     v = value.lower()
     if kind == "phone":
         v = re.sub(r"\D", "", v)
+    elif kind == "link":
+        return "link:" + normalize_url_domain(value)
     return kind + ":" + re.sub(r"\s+", " ", v)
 
 
@@ -139,18 +242,50 @@ def capture(conn, event_id, time_str, text, max_per_turn=8, chain_id=""):
     ch = (chain_id or "").strip()
     if ch == "session":
         ch = ""
+    # Deduplicate within the same turn by normalized row_key (latest wins for links).
+    deduped = []
+    seen_idx = {}
     for kind, value, ctx in facts:
         base_key = _norm(kind, value)
         row_key = f"{ch}::{base_key}" if ch else base_key
-        conn.execute("""INSERT INTO critical_auto (key, kind, value, context, event_id, time_str, chain_id) VALUES (?,?,?,?,?,?,?)
-                        ON CONFLICT(key) DO UPDATE SET hits = hits + 1, time_str = excluded.time_str,
-                        chain_id = CASE WHEN COALESCE(critical_auto.chain_id,'')='' THEN excluded.chain_id ELSE critical_auto.chain_id END""",
-                     (row_key, kind, value[:200], ctx[:160], event_id, time_str, ch))
+        if row_key in seen_idx:
+            if kind == "link":
+                deduped[seen_idx[row_key]] = (row_key, kind, value, ctx)
+            continue
+        seen_idx[row_key] = len(deduped)
+        deduped.append((row_key, kind, value, ctx))
+    for row_key, kind, value, ctx in deduped:
+        if kind == "link":
+            # Replace legacy full-URL rows for the same domain in the same chain so one domain never spams multiple rows.
+            dom = normalize_url_domain(value)
+            if dom:
+                try:
+                    old_rows = conn.execute(
+                        "SELECT key, value FROM critical_auto WHERE kind='link' AND coalesce(demoted,0)=0 AND coalesce(chain_id,'')=? AND key!=?",
+                        (ch, row_key),
+                    ).fetchall()
+                    for old_key, old_val in old_rows:
+                        if normalize_url_domain(old_val) == dom:
+                            conn.execute("UPDATE critical_auto SET demoted=1 WHERE key=?", (old_key,))
+                except sqlite3.OperationalError:
+                    pass
+        conn.execute(
+            """INSERT INTO critical_auto (key, kind, value, context, event_id, time_str, chain_id) VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET
+                   value = CASE WHEN critical_auto.kind='link' THEN excluded.value ELSE critical_auto.value END,
+                   context = CASE WHEN critical_auto.kind='link' THEN excluded.context ELSE critical_auto.context END,
+                   event_id = CASE WHEN critical_auto.kind='link' THEN excluded.event_id ELSE critical_auto.event_id END,
+                   hits = hits + 1,
+                   time_str = excluded.time_str,
+                   demoted = 0,
+                   chain_id = CASE WHEN COALESCE(critical_auto.chain_id,'')='' THEN excluded.chain_id ELSE critical_auto.chain_id END""",
+            (row_key, kind, value[:200], ctx[:160], event_id, time_str, ch),
+        )
     try:
         from app import source_links as _sl; _sl.link_all(conn)
     except Exception as _e:
         print(f"[source_links] {_e}", flush=True)
-    return len(facts)
+    return len(deduped)
 
 
 def lines(conn, limit=200, chain_id=None):
@@ -177,7 +312,18 @@ def lines(conn, limit=200, chain_id=None):
             ).fetchall()
     except sqlite3.OperationalError:
         return []
-    return [r for r in rows if not is_junk(r[0], r[1], r[2])]
+    out, seen_domains = [], set()
+    for r in rows:
+        if is_junk(r[0], r[1], r[2]):
+            continue
+        if (r[0] or "").strip().lower() == "link":
+            dom = normalize_url_domain(r[1])
+            if dom and dom in seen_domains:
+                continue
+            if dom:
+                seen_domains.add(dom)
+        out.append(r)
+    return out
 
 
 def junk_rows(conn):
