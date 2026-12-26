@@ -835,7 +835,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0, "last_l1_msg_key": ""}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0, "last_l1_msg_key": "", "tail_last_shown_turn": 0, "tail_ignore_streak": 0, "tail_pending": False, "tail_hint_sent": False}
     if not db:
         return empty, False
     try:
@@ -902,6 +902,10 @@ def _load_sess(db, user, session):
         "cap_last_turn": int((raw_seen or {}).get("cap_last_turn") or 0) if isinstance(raw_seen, dict) else 0,
         "cap_streak": int((raw_seen or {}).get("cap_streak") or 0) if isinstance(raw_seen, dict) else 0,
         "cap_pending": bool((raw_seen or {}).get("cap_pending")) if isinstance(raw_seen, dict) else False,
+        "tail_last_shown_turn": int((raw_seen or {}).get("tail_last_shown_turn") or 0) if isinstance(raw_seen, dict) else 0,
+        "tail_ignore_streak": int((raw_seen or {}).get("tail_ignore_streak") or 0) if isinstance(raw_seen, dict) else 0,
+        "tail_pending": bool((raw_seen or {}).get("tail_pending")) if isinstance(raw_seen, dict) else False,
+        "tail_hint_sent": bool((raw_seen or {}).get("tail_hint_sent")) if isinstance(raw_seen, dict) else False,
     }, True
 
 
@@ -984,6 +988,14 @@ def _seen_blob(st):
             blob["cap_streak"] = int(st.get("cap_streak") or 0)
         if st.get("cap_pending"):
             blob["cap_pending"] = True
+        if st.get("tail_last_shown_turn"):
+            blob["tail_last_shown_turn"] = int(st.get("tail_last_shown_turn") or 0)
+        if st.get("tail_ignore_streak"):
+            blob["tail_ignore_streak"] = int(st.get("tail_ignore_streak") or 0)
+        if st.get("tail_pending"):
+            blob["tail_pending"] = True
+        if st.get("tail_hint_sent"):
+            blob["tail_hint_sent"] = True
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -2175,6 +2187,24 @@ def _finish(resp, ctx):
             danger_call=danger_call,
             violations=violations,
         )
+        try:
+            from app import open_tails as _ot
+            from app.turn_layer import is_heavy_cadence_slot as _is_heavy_slot_fn
+            _ot.apply(
+                resp,
+                user,
+                ctx=ctx,
+                st=st,
+                turn_no=turn_no,
+                step_one=bool(step_one),
+                idle_due=bool(_idle_due),
+                is_second_turn=bool(_is_second_turn),
+                is_heavy_slot=bool(_is_heavy_slot_fn(slot, step_one=step_one)),
+                mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
+                now=ctx.get("now"),
+            )
+        except Exception:
+            pass
         try:
             from app import capture_hints as _ch
             _cap_hint = _ch.suggest(

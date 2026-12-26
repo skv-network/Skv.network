@@ -39,7 +39,7 @@ _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбил�
 
 # Prefer these when trimming a payload that is over budget.
 _TRIM_KEYS = (
-    "desk", "desk_delta", "while_away", "portfolio", "first_connect_harvest",
+    "open_tails", "desk", "desk_delta", "while_away", "portfolio", "first_connect_harvest",
     "profile_digest", "search_language_rule", "constitution_full",
     "constitution_manifest", "self_check", "window_hint",
 )
@@ -346,6 +346,7 @@ SECOND_TURN_STRIP_KEYS = (
     "while_away",
     "search_options",
     "step_one_context",
+    "open_tails",
 )
 
 _SEAL_RE = re.compile(r"🔐?\s*SKV\s*\|\s*#[^\n]*")

@@ -651,6 +651,17 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
         r["warning"] = "; ".join(_trunc_warnings)
     if cur:
         r["item"] = {k: v for k, v in zip(FIELDS, cur) if v not in (None, "") and k not in ("important",)}
+    try:
+        from app import open_tails as _ot
+        if action in ("done", "cancel") and item_id:
+            _ot.auto_close_by_task(uid, item_id, chain_id=eff_chain)
+        elif action in ("add", "add_subtask") and kind in ("task", "note") and item_id:
+            _ot_proj = (r.get("item") or {}).get("project") or project or "inbox"
+            _ot.auto_promote_matching(
+                uid, _ot_proj, ((title or "") + " " + (text or "")).strip(), item_id, chain_id=eff_chain,
+            )
+    except Exception:
+        pass
     return r
 
 
@@ -1374,7 +1385,7 @@ def parse_note(raw):
     if not s or s == "-":
         return {"op": "noop"}
     low = s.lower()
-    if re.match(r"^remind\b", low):
+    if re.match(r"^remind\b", low) or re.match(r"^tail\b", low):
         return {"op": "noop"}
     matched = re.match(r"^@([a-z0-9_-]{1,24})\s*(?::\s*(.*))?$", s, re.I)
     if matched:

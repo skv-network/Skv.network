@@ -43,6 +43,10 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
         "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "
         'critical="<fact 1> | <fact 2>". '
+        'Write "OPEN_TAILS: <item 1> | <item 2>" (max 3, <=90 chars each) ONLY if there is an explicit '
+        "discussed-but-unactioned item that is NOT already on the board; in most L1s there are no open tails — "
+        'in that case, omit the "OPEN_TAILS:" line completely. '
+        'Append "CLOSED_TAILS: <id>" ONLY when an active tail from active_open_tails was resolved. '
         "Save on your next turn call: "
         'turn(..., l1_summary="<your L1 summary>", source_event_ids="%s", critical="<optional critical lines>"). '
         "Do NOT skip this mandatory duty."
@@ -54,6 +58,10 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "MANDATORY L2 SUMMARY (%d L1 summaries): Synthesize the L1 summaries below into a higher-level "
         "L2 period summary covering major milestones, architectural/business decisions, open threads, "
         "and lasting user context. "
+        'If active_open_tails is present, append "CLOSED_TAILS: <id>" ONLY when an active tail from '
+        "active_open_tails was resolved (or promote lasting ones to the board); "
+        'write "OPEN_TAILS: ..." ONLY if there is an explicit discussed-but-unactioned item that is NOT already '
+        "on the board — in most L2s there are no open tails, so omit it completely. "
         "Save on your next turn call: "
         'turn(..., l2_summary="<your L2 summary>", source_event_ids="%s", '
         'profile_review={"no_changes":true,"reason":"<why >=20 chars>"} or profile_review={"ops":[...]}). '
@@ -239,7 +247,7 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
         prev_l1 = None
 
     ids_csv = ",".join(source_ids)
-    return {
+    pkg = {
         "mandatory": True,
         "count": len(turns),
         "pending_total": pending_total,
@@ -252,6 +260,15 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
         "prev_l1": prev_l1,
         "instruction": l1_instruction(len(turns), ids_csv, backlog_remaining=backlog_remaining),
     }
+    if user_id:
+        try:
+            from app import open_tails as _ot
+            _active_tails = _ot.active_for_review(user_id, chain_id=chain_id or "")
+            if _active_tails:
+                pkg["active_open_tails"] = _active_tails
+        except Exception:
+            pass
+    return pkg
 
 
 def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, chain_id=None, user_id="", shared_conn=None):
@@ -304,7 +321,7 @@ def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, cha
             "text": _trim(text or "", L2_L1_TEXT_CLIP),
         })
     ids_csv = ",".join(l1_ids)
-    return {
+    pkg = {
         "mandatory": True,
         "count": len(l1_list),
         "pending_total": int(pending_total),
@@ -312,3 +329,12 @@ def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, cha
         "source_l1_ids": l1_ids,
         "instruction": l2_instruction(len(l1_list), ids_csv),
     }
+    if user_id:
+        try:
+            from app import open_tails as _ot
+            _active_tails = _ot.active_for_review(user_id, chain_id=chain_id or "")
+            if _active_tails:
+                pkg["active_open_tails"] = _active_tails
+        except Exception:
+            pass
+    return pkg

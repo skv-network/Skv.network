@@ -287,6 +287,7 @@ async def remember(req: RememberRequest, request: Request = None):
                 _mvw.on_remember(req.user_id, _ev, _l1_sid, req.l2_map if _l2_text else None)
         except Exception as _e:
             print(f"[memory_v2] on_remember skipped: {_e}", flush=True)
+        _l1_accepted = False
         if req.source_event_ids or _l1_sid:   # named sources, plus a cover through this turn's head
             try:
                 _sc = sqlite3.connect(path, timeout=30)
@@ -373,7 +374,8 @@ async def remember(req: RememberRequest, request: Request = None):
                                 pass
                     from app.turn_pack import apply_l1_cover
                     _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
-                    if (_l1_cover or {}).get("ok") and _pack:
+                    _l1_accepted = bool((_l1_cover or {}).get("ok"))
+                    if _l1_accepted and _pack:
                         try:
                             _l1_freeze_save(_pack, req.user_id, _freeze_sess, [])
                         except Exception:
@@ -386,6 +388,35 @@ async def remember(req: RememberRequest, request: Request = None):
                 _sc.commit(); _sc.close()
             except Exception as _e:
                 print(f"[source_links] agent sources skipped: {_e}", flush=True)
+        if (_l1_accepted and req.l1_summary) or _l2_text:
+            try:
+                from app import open_tails as _ot
+                from app import board as _ot_bd
+                _ot_proj = "inbox"
+                try:
+                    _ot_proj = _ot_bd.session_project(req.user_id, req.session_id or "", chain_id=_req_chain_early or None) or "inbox"
+                except Exception:
+                    _ot_proj = "inbox"
+                if _l1_accepted and req.l1_summary:
+                    _ot.ingest_from_summary(
+                        req.user_id,
+                        req.l1_summary,
+                        source_ref="l1:" + str(_l1_sid or ""),
+                        project=_ot_proj,
+                        chain_id=_req_chain_early or "",
+                        is_l1=True,
+                    )
+                if _l2_text:
+                    _ot.ingest_from_summary(
+                        req.user_id,
+                        req.l2_map or "",
+                        source_ref="l2",
+                        project=_ot_proj,
+                        chain_id=_req_chain_early or "",
+                        is_l1=False,
+                    )
+            except Exception:
+                pass
     _cube_info = None
     if req.cube_topic and req.cube_rules:
         import uuid
