@@ -30,7 +30,7 @@
             height: 56px;
         }
         .header-inner {
-            max-width: 1280px;
+            max-width: 1120px;
             margin: 0 auto;
             padding: 0 24px;
             height: 100%;
@@ -106,11 +106,11 @@
             .skv-snow::before, .skv-snow::after { animation: none; opacity: 0.2; }
         }
         main {
-            max-width: 1280px;
+            max-width: 1120px;
             margin: 0 auto;
             padding: 48px 24px 64px;
         }
-        .hero { text-align: center; max-width: 896px; margin: 0 auto; }
+        .hero { text-align: center; max-width: 760px; margin: 0 auto; }
         .badge {
             display: inline-flex;
             align-items: center;
@@ -149,7 +149,7 @@
         .hero-text {
             font-size: 17px;
             color: #9ca3af;
-            max-width: 720px;
+            max-width: 760px;
             margin: 0 auto 24px;
         }
         .hero-buttons {
@@ -208,7 +208,7 @@
         .trust-strip a:hover { text-decoration: underline; }
         .mobile-bridge {
             margin: 24px auto 0;
-            max-width: 680px;
+            max-width: 760px;
             background: rgba(17, 24, 39, 0.72);
             border: 1px solid #374151;
             border-radius: 12px;
@@ -258,7 +258,7 @@
         }
         .demo-showcase {
             margin: 48px auto 0;
-            max-width: 860px;
+            max-width: 100%;
             text-align: center;
         }
         .demo-heading {
@@ -271,7 +271,7 @@
         .demo-subline {
             font-size: 14px;
             color: #9ca3af;
-            max-width: 640px;
+            max-width: 760px;
             margin: 0 auto 20px;
             line-height: 1.55;
         }
@@ -300,13 +300,13 @@
         .section-lead {
             text-align: center;
             color: #9ca3af;
-            max-width: 672px;
+            max-width: 760px;
             margin: 0 auto 32px;
             font-size: 14px;
         }
         .features-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 14px;
         }
         .feature-card {
@@ -345,7 +345,7 @@
         }
         .cubes-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 14px;
         }
         .cube-card {
@@ -430,7 +430,7 @@
         }
         .steps {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 14px;
             margin-bottom: 28px;
         }
@@ -507,7 +507,7 @@
         .integration-note a { color: #a78bfa; text-decoration: none; }
         .integration-note a:hover { color: #c4b5fd; }
         .order-list {
-            max-width: 720px;
+            max-width: 760px;
             margin: 0 auto;
             color: #9ca3af;
             font-size: 14px;
@@ -608,6 +608,15 @@
             nav { display: none; }
             .menu-toggle { display: block; }
             .integration { padding: 24px 20px; }
+        }
+        @media (max-width: 960px) {
+            .features-grid, .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 900px) {
+            .cubes-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 600px) {
+            .features-grid, .cubes-grid, .steps { grid-template-columns: 1fr; }
         }
     </style>
 </head>
