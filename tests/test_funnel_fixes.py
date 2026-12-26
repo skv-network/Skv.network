@@ -32,9 +32,9 @@ def _clean_rl():
 
 def test_fix1_github_url_config_and_substitution(monkeypatch):
     monkeypatch.delenv("SKV_GITHUB_URL", raising=False)
-    assert sc.get_github_url() == "https://github.com/skv-neteork/Skv.network"
+    assert sc.get_github_url() == "https://github.com/skv-network/Skv.network"
     rendered = sc.render_site_html('<a href="__SKV_GITHUB_URL__">GitHub</a>')
-    assert 'href="https://github.com/skv-neteork/Skv.network"' in rendered
+    assert 'href="https://github.com/skv-network/Skv.network"' in rendered
 
     monkeypatch.setenv("SKV_GITHUB_URL", "https://github.com/skv-network/Skv.network")
     assert sc.get_github_url() == "https://github.com/skv-network/Skv.network"
@@ -56,7 +56,7 @@ def test_fix1_home_ctas_nav_trust_strip_and_footer(monkeypatch):
     nav_html = nav_match.group(1)
     assert 'href="/profile#signup"' in nav_html
     assert "Get Free Key" in nav_html
-    assert "https://github.com/skv-neteork/Skv.network" in nav_html
+    assert "https://github.com/skv-network/Skv.network" in nav_html
     assert 'href="/guide"' not in nav_html
 
     # Footer has Agent Protocol / Guide + GitHub
@@ -64,7 +64,7 @@ def test_fix1_home_ctas_nav_trust_strip_and_footer(monkeypatch):
     assert footer_match is not None
     footer_html = footer_match.group(1)
     assert 'href="/guide">Agent Protocol / Guide</a>' in footer_html
-    assert "https://github.com/skv-neteork/Skv.network" in footer_html
+    assert "https://github.com/skv-network/Skv.network" in footer_html
 
     # Trust strip under Hero CTA; no "Self-hostable" claim
     assert "Free · Open-Source (MIT) on" in html
@@ -76,7 +76,7 @@ def test_fix1_github_links_in_key_templates(monkeypatch):
     monkeypatch.delenv("SKV_GITHUB_URL", raising=False)
     for name in ("home.html", "security.html", "support.html", "connect.html", "profile.html"):
         rendered = sc.render_site_html((APP_DIR / name).read_text(encoding="utf-8"))
-        assert "https://github.com/skv-neteork/Skv.network" in rendered, f"Missing GitHub link in {name}"
+        assert "https://github.com/skv-network/Skv.network" in rendered, f"Missing GitHub link in {name}"
 
 
 def test_fix1_usdt_removed_from_all_pages_except_support():

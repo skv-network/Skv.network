@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-DEFAULT_GITHUB_URL = "https://github.com/skv-neteork/Skv.network"
+DEFAULT_GITHUB_URL = "https://github.com/skv-network/Skv.network"
 GITHUB_URL_PLACEHOLDER = "__SKV_GITHUB_URL__"
 
 
