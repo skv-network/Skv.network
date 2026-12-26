@@ -430,8 +430,9 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _ans_txt = str(answer or draft or "").strip()
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note, msg_ref=msg_ref, answer=_ans_txt, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source="mcp")
-    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, bool(compressed) or bool(context_reset), context_state, draft, answer, compact=compact, map_update=map_update)
-    _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
+    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, bool(compressed) or bool(context_reset), context_state, draft, answer, compact=compact, map_update=map_update, ack=ack)
+    _const_ack = bool(const_ack) or ("const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()])
+    _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, _const_ack, bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
     if _ans_txt and not context_reset:
         try:
@@ -590,7 +591,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         _have.add(cid)
         except Exception:
             cubes = []
-    checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_get(event_id=<ev>, radius=1) for a wider episode; still nothing -> memory_recall_later(query) deep search, poll memory_recall_status) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",
+    checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_search(event_id=<ev>, radius=1) for full untrimmed text or a wider episode; still nothing -> memory_search(query=..., deep=true)) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",
                  "Newest fact wins; superseded entries are history.",
                  "No fact outside the user's message, this turn's tool results, memory [ev:] or general knowledge."]
     # Ids stay on the cubes field. A changing id list made the checklist hash flip every turn.

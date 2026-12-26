@@ -253,9 +253,31 @@ async def memory_l2_blocks(user_id: str = "", limit: int = 50):
 
 
 from app.routers.v7.memory_events import (
-    get_event_detail, shelf_ingest, shelf_rename, list_shelves, add_calendar, list_calendar,
+    get_event_detail as _get_event_detail_impl, shelf_ingest, shelf_rename, list_shelves, add_calendar, list_calendar,
 )
-get_event_detail = router.get("/event/{event_id}")(get_event_detail)
+
+
+@router.get("/event/{event_id}")
+async def get_event_detail(event_id: str, radius: int = 0, user_id: str = "", authorization: str = Header(None)):
+    from app.event_id_guard import validate_event_id as _validate_event_id
+    uid = (user_id or "").strip()
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        try:
+            import sqlite3 as _sq
+            _conn = _sq.connect(SHARED_DB)
+            _row = _conn.execute(_ak.SQL_USER, _ak.args(authorization[7:])).fetchone()
+            _conn.close()
+            if _row:
+                uid = _row[0]
+        except Exception:
+            pass
+    try:
+        _full_eid = _validate_event_id(event_id, uid)
+    except PermissionError as _pe:
+        raise HTTPException(status_code=403, detail=str(_pe))
+    except ValueError as _ve:
+        raise HTTPException(status_code=422, detail=str(_ve))
+    return await _get_event_detail_impl(_full_eid, radius=radius)
 
 
 search_by_date = router.post("/memory/search/date")(search_by_date)

@@ -672,6 +672,98 @@
             width: auto;
             margin-top: 0;
         }
+        /* Quick Connect Tabs Card */
+        .qc-card {
+            background: rgba(16, 185, 129, 0.05);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            border-radius: 12px;
+            padding: 18px;
+            margin-bottom: 24px;
+        }
+        .qc-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+        .qc-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: #10b981;
+            margin: 0;
+        }
+        .qc-sub {
+            font-size: 13px;
+            color: #9ca3af;
+            margin: 0 0 12px;
+        }
+        .qc-tabs {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .qc-tab {
+            background: #111827;
+            color: #9ca3af;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 6px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .qc-tab:hover { color: #e5e7eb; border-color: #4b5563; }
+        .qc-tab.active {
+            background: #7c3aed;
+            color: #fff;
+            border-color: #7c3aed;
+        }
+        .qc-pre {
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 12px;
+            font-family: 'Fira Code', ui-monospace, monospace;
+            font-size: 12px;
+            color: #e6edf3;
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin: 0 0 10px;
+            overflow-x: auto;
+        }
+        .qc-note {
+            font-size: 12px;
+            color: #9ca3af;
+            margin: 0 0 10px;
+        }
+        .qc-key-row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-bottom: 12px;
+            padding: 8px 10px;
+            background: rgba(17, 24, 39, 0.7);
+            border: 1px solid #1f2937;
+            border-radius: 8px;
+            font-size: 12px;
+            color: #9ca3af;
+        }
+        .qc-key-row input {
+            flex: 1;
+            min-width: 180px;
+            background: #0d1117;
+            color: #e6edf3;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 5px 8px;
+            font-size: 12px;
+            font-family: 'Fira Code', ui-monospace, monospace;
+        }
 
     </style>
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
@@ -692,9 +784,9 @@
                 <a href="/connect">Connect</a>
                 <a href="/features">Features</a>
                 <a href="/integrations">Integrations</a>
-                <a href="/guide">Guide</a>
                 <a href="/#constitution">Constitution</a>
                 <a href="/security">Security</a>
+                <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>
                 <a href="/profile" class="active">Profile</a>
             </nav>
             <button class="menu-toggle" type="button" onclick="toggleMenu()" aria-label="Menu">☰</button>
@@ -706,9 +798,9 @@
         <a href="/connect" onclick="toggleMenu()">Connect</a>
         <a href="/features" onclick="toggleMenu()">Features</a>
         <a href="/integrations" onclick="toggleMenu()">Integrations</a>
-        <a href="/guide" onclick="toggleMenu()">Guide</a>
         <a href="/#constitution" onclick="toggleMenu()">Constitution</a>
         <a href="/security" onclick="toggleMenu()">Security</a>
+        <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener" onclick="toggleMenu()">GitHub</a>
         <a href="/profile" onclick="toggleMenu()">Profile</a>
     </div>
 
@@ -728,8 +820,8 @@
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="reg-password">Password</label>
-                        <input type="password" id="reg-password" class="form-input" placeholder="At least 8 characters (min 6)" required minlength="6" autocomplete="new-password">
-                        <p class="field-hint">Use at least 8 characters (minimum 6), mixing letters and numbers.</p>
+                        <input type="password" id="reg-password" class="form-input" placeholder="At least 6 characters" required minlength="6" autocomplete="new-password">
+                        <p class="field-hint">At least 6 characters.</p>
                     </div>
                     <button type="submit" class="btn btn-primary" id="btn-register">Create Account</button>
                     <p class="consent-note">By creating an account, you agree to our <a href="/privacy">Privacy Policy</a> and <a href="/security">Security &amp; data</a> practices.</p>
@@ -753,7 +845,7 @@
             <!-- STATE 2: Confirm -->
             <div id="state-confirm" class="state">
                 <h1 class="card-title">Confirm Your Email</h1>
-                <p class="card-desc">We sent a confirmation code. Check your email.</p>
+                <p class="card-desc">We sent a 1-click verification link and an 8-character code. Check your email.</p>
                 
                 <div id="alert-confirm" class="alert"></div>
                 
@@ -768,6 +860,11 @@
                     </div>
                     <button type="submit" class="btn btn-primary" id="btn-confirm">Confirm Email</button>
                 </form>
+
+                <div class="btn-row" style="margin-top:14px;justify-content:space-between;">
+                    <button type="button" class="btn btn-secondary btn-small" id="btn-resend-confirm" onclick="handleResendConfirm()">Resend verification email</button>
+                    <button type="button" class="auth-switch-btn" onclick="resetPendingEmail()">Use a different email</button>
+                </div>
                 
                 <p class="help-text">
                 </p>
@@ -820,6 +917,34 @@
                     </div>
                 </div>
                 
+                <!-- 1b. Instant Quick Connect Tabs -->
+                <div class="qc-card" id="quick-connect-section" style="display:none;">
+                    <div class="qc-header">
+                        <h2 class="qc-title">⚡ Quick Connect</h2>
+                        <span id="qc-key-status" style="font-size:12px;color:#10b981;"></span>
+                    </div>
+                    <p class="qc-sub">Pick your AI client and copy the pre-filled config. No need to hunt through /guide or /connect.</p>
+                    <div id="qc-key-helper" class="qc-key-row" style="display:none;">
+                        <span>Using an existing key?</span>
+                        <input id="qc-manual-key" type="text" placeholder="Paste sk_... or skurl_... to pre-fill" oninput="onQcManualKeyInput(this.value)">
+                        <button type="button" class="key-btn" onclick="openCreateModal()">+ New Key</button>
+                    </div>
+                    <div class="qc-tabs" role="tablist" aria-label="Quick Connect clients">
+                        <button type="button" class="qc-tab active" role="tab" data-qc-tab="cursor" onclick="selectQcTab('cursor')">Cursor</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="claude" onclick="selectQcTab('claude')">Claude Code</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="chatgpt" onclick="selectQcTab('chatgpt')">ChatGPT</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="openwebui" onclick="selectQcTab('openwebui')">OpenWebUI</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="cli" onclick="selectQcTab('cli')">CLI</button>
+                    </div>
+                    <p class="qc-note" id="qc-tab-note"></p>
+                    <pre class="qc-pre" id="qc-snippet"></pre>
+                    <div class="btn-row">
+                        <button type="button" class="btn btn-primary btn-small" id="btn-qc-copy" onclick="copyQcSnippet(this)">Copy config</button>
+                        <button type="button" class="btn btn-secondary btn-small" id="btn-qc-urltok" style="display:none;" onclick="quickCreateUrlToken()">Generate skurl_ token</button>
+                        <button type="button" class="btn btn-secondary btn-small" onclick="copyQcPhrase(this)">Copy start phrase</button>
+                    </div>
+                </div>
+
                 <!-- 2. Keys & Connect -->
                 <div class="profile-section" id="keys-connect-section">
                     <div class="profile-section-title" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
@@ -950,23 +1075,20 @@
     <footer>
         <p class="footer-text">© 2026 SKV Network · Humans are the owners · Protected by CUBE 00–05</p>
         <p class="footer-contacts">
+            <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>
+            &nbsp;·&nbsp;
             <a href="/security">Security &amp; data</a>
             &nbsp;·&nbsp;
             <a href="/privacy">Privacy</a>
             &nbsp;·&nbsp;
             <a href="/support">Support the project</a>
             &nbsp;·&nbsp;
-            <a href="/guide">Agent guide</a>
+            <a href="/guide">Agent Protocol / Guide</a>
             &nbsp;·&nbsp;
             <a href="/integrations">Integrations</a>
             &nbsp;·&nbsp;
             <a href="/about">About</a>
         </p>
-        <div class="footer-donate">
-            <span>Support SKV server &amp; development (USDT TRON):</span>
-            <code id="skv-usdt-addr">TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code>
-            <button type="button" class="footer-copy-btn" onclick="skvCopyUsdt(this)">Copy</button>
-        </div>
     </footer>
 
     
@@ -1008,32 +1130,95 @@
     <script>
         (function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();
 
-        function skvCopyUsdt(btn) {
-            const addr = 'TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF';
-            const done = () => { const old = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = old; }, 2000); };
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(addr).then(done).catch(() => {});
-            }
-        }
-
         const API_BASE = '';
         let currentToken = localStorage.getItem('skv_token');
         let pendingRevokeId = null;
         let pendingReveal = '';
-        let tempEmail = '';
+        let tempEmail = sessionStorage.getItem('skv_pending_email') || '';
+        let qcAgentKey = sessionStorage.getItem('skv_qc_agent_key') || '';
+        let qcUrlToken = sessionStorage.getItem('skv_qc_url_token') || '';
+        let qcActiveTab = 'cursor';
+        let qcLatestKeys = [];
+        let resendCooldownTimer = null;
 
         function _hasLikelyToken(tok) {
             return typeof tok === 'string' && /^sk(?:int)?_[A-Za-z0-9_\-]{12,}$/.test(tok.trim());
         }
 
+        function _setQcSecrets(agentKey, urlToken) {
+            if (agentKey && /^sk_[A-Za-z0-9_\-]+$/.test(agentKey.trim())) {
+                qcAgentKey = agentKey.trim();
+                sessionStorage.setItem('skv_qc_agent_key', qcAgentKey);
+            }
+            if (urlToken && /^skurl_[A-Za-z0-9_\-]+$/.test(urlToken.trim())) {
+                qcUrlToken = urlToken.trim();
+                sessionStorage.setItem('skv_qc_url_token', qcUrlToken);
+            }
+        }
+
+        function resetPendingEmail() {
+            tempEmail = '';
+            sessionStorage.removeItem('skv_pending_email');
+            showState('register');
+        }
+
+        async function handleMagicToken(magicToken) {
+            showState('login');
+            showAlert('login', 'success', 'Signing you in via 1-click Magic Link...');
+            try {
+                const data = await apiCall('/api/v7/auth/magic-verify', 'POST', { token: magicToken });
+                if (data.api_key) {
+                    currentToken = data.api_key;
+                    localStorage.setItem('skv_email', data.user_id || '');
+                    localStorage.setItem('skv_token', currentToken);
+                }
+                _setQcSecrets(data.agent_key, data.url_token);
+                sessionStorage.removeItem('skv_pending_email');
+                const profile = await apiCall('/api/v7/profile', 'GET');
+                showState('profile');
+                renderProfile(profile);
+                showAlert('profile', 'success', data.is_new ? 'Account ready! Copy your Quick Connect config below.' : 'Signed in via Magic Link! Quick Connect is ready below.');
+                const qc = document.getElementById('quick-connect-section');
+                if (qc) qc.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } catch (err) {
+                showAlert('login', 'error', err.message || 'Magic link is invalid or expired.');
+            }
+        }
+
         async function init() {
+            const params = new URLSearchParams(location.search);
+            const magicToken = (params.get('magic') || '').trim();
+            const verifyEmail = (params.get('verify_email') || '').trim();
+            const verifyCode = (params.get('verify_code') || '').trim().toUpperCase();
+
+            if (magicToken) {
+                try { history.replaceState(null, '', '/profile'); } catch (e) {}
+                await handleMagicToken(magicToken);
+                return;
+            }
+            if (verifyEmail && verifyCode) {
+                try { history.replaceState(null, '', '/profile'); } catch (e) {}
+                tempEmail = verifyEmail;
+                sessionStorage.setItem('skv_pending_email', verifyEmail);
+                showState('confirm');
+                document.getElementById('conf-email').value = verifyEmail;
+                document.getElementById('conf-code').value = verifyCode;
+                await confirmEmailWithCode(verifyEmail, verifyCode);
+                return;
+            }
             if (location.hash === '#login') {
                 showState('login');
+            } else if (location.hash === '#signup') {
+                showState('register');
             }
             if (!_hasLikelyToken(currentToken)) {
                 if (currentToken) {
                     localStorage.removeItem('skv_token');
                     currentToken = null;
+                }
+                if (tempEmail && location.hash !== '#login' && location.hash !== '#signup') {
+                    document.getElementById('conf-email').value = tempEmail;
+                    showState('confirm');
                 }
                 return;
             }
@@ -1089,12 +1274,13 @@
             try {
                 const reg = await apiCall('/api/v7/auth/register', 'POST', { email, password });
                 tempEmail = email;
+                sessionStorage.setItem('skv_pending_email', email);
                 document.getElementById('conf-email').value = email;
                 document.getElementById('conf-code').value = '';
                 if (reg && reg.email_sent === false) {
                     showAlert('register', 'error', reg.message || 'The confirmation email could not be sent. Try again later.');
                 } else {
-                    showAlert('register', 'success', 'Account created! Check your email for the confirmation code.');
+                    showAlert('register', 'success', 'Account created! Check your email for the 1-click verification link or code.');
                     setTimeout(() => showState('confirm'), 800);
                 }
             } catch (err) {
@@ -1129,12 +1315,53 @@
             }
         }
 
-        async function handleConfirm(e) {
-            e.preventDefault();
-            const email = document.getElementById('conf-email').value;
-            const code = document.getElementById('conf-code').value.trim().toUpperCase();
+        function startResendCooldown(sec) {
+            const btn = document.getElementById('btn-resend-confirm');
+            if (!btn) return;
+            if (resendCooldownTimer) clearInterval(resendCooldownTimer);
+            let left = Math.max(1, Math.ceil(sec || 60));
+            btn.disabled = true;
+            btn.textContent = 'Resend in ' + left + 's';
+            resendCooldownTimer = setInterval(() => {
+                left -= 1;
+                if (left <= 0) {
+                    clearInterval(resendCooldownTimer);
+                    resendCooldownTimer = null;
+                    btn.disabled = false;
+                    btn.textContent = 'Resend verification email';
+                } else {
+                    btn.textContent = 'Resend in ' + left + 's';
+                }
+            }, 1000);
+        }
+
+        async function handleResendConfirm() {
+            const email = (document.getElementById('conf-email').value || tempEmail || sessionStorage.getItem('skv_pending_email') || '').trim();
+            if (!email) {
+                showAlert('confirm', 'error', 'No email address found. Please register again.');
+                return;
+            }
+            const btn = document.getElementById('btn-resend-confirm');
+            btn.disabled = true;
+            btn.textContent = 'Sending...';
+            try {
+                await apiCall('/api/v7/auth/resend', 'POST', { email });
+                showAlert('confirm', 'success', 'Verification email resent! Check your inbox or spam folder.');
+                startResendCooldown(60);
+            } catch (err) {
+                showAlert('confirm', 'error', err.message || 'Could not resend email.');
+                if (err && err.status === 429) {
+                    startResendCooldown((err.data && err.data.retry_after) || 60);
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = 'Resend verification email';
+                }
+            }
+        }
+
+        async function confirmEmailWithCode(email, code) {
             const btn = document.getElementById('btn-confirm');
-            btn.disabled = true; btn.textContent = 'Confirming...';
+            if (btn) { btn.disabled = true; btn.textContent = 'Confirming...'; }
             try {
                 const data = await apiCall('/api/v7/auth/confirm', 'POST', { email, code });
                 if (data.api_key) {
@@ -1142,26 +1369,33 @@
                     localStorage.setItem('skv_email', email);
                     localStorage.setItem('skv_token', currentToken);
                 }
-                if (data.agent_key) {
-                    pendingReveal = data.agent_key;
-                }
-                showAlert('confirm', 'success', 'Email confirmed!');
+                _setQcSecrets(data.agent_key, data.url_token);
+                tempEmail = '';
+                sessionStorage.removeItem('skv_pending_email');
+                showAlert('confirm', 'success', 'Email confirmed! Loading your Quick Connect setup...');
                 setTimeout(async () => {
                     try {
                         const profile = await apiCall('/api/v7/profile', 'GET');
                         showState('profile');
                         renderProfile(profile);
-                        if (pendingReveal) openRevealModal(pendingReveal);
+                        showAlert('profile', 'success', 'Email confirmed! Copy your ready-to-use config in Quick Connect below.');
                     } catch (err) {
                         showState('login');
                         document.getElementById('login-email').value = email;
                     }
-                }, 800);
+                }, 400);
             } catch (err) {
                 showAlert('confirm', 'error', err.message);
             } finally {
-                btn.disabled = false; btn.textContent = 'Confirm Email';
+                if (btn) { btn.disabled = false; btn.textContent = 'Confirm Email'; }
             }
+        }
+
+        async function handleConfirm(e) {
+            e.preventDefault();
+            const email = document.getElementById('conf-email').value.trim();
+            const code = document.getElementById('conf-code').value.trim().toUpperCase();
+            await confirmEmailWithCode(email, code);
         }
 
         async function handleLogin(e) {
@@ -1200,11 +1434,137 @@
             const vectors = profile.stats?.vectors ?? profile.vectors_count ?? profile.total_vectors ?? '—';
             document.getElementById('stat-events').textContent = events;
             document.getElementById('stat-vectors').textContent = vectors;
-            renderKeys(profile.api_keys || []);
-            fillUrlChains(profile.api_keys || []);
+            qcLatestKeys = profile.api_keys || [];
+            renderQuickConnect(qcLatestKeys);
+            renderKeys(qcLatestKeys);
+            fillUrlChains(qcLatestKeys);
             loadUrlTokens();
             loadFeatures();
             loadJointProjects();
+        }
+
+        function onQcManualKeyInput(val) {
+            const v = (val || '').trim();
+            if (/^sk_[A-Za-z0-9_\-]+$/.test(v)) {
+                _setQcSecrets(v, null);
+                renderQuickConnect(qcLatestKeys);
+            } else if (/^skurl_[A-Za-z0-9_\-]+$/.test(v)) {
+                _setQcSecrets(null, v);
+                renderQuickConnect(qcLatestKeys);
+            }
+        }
+
+        function selectQcTab(tab) {
+            qcActiveTab = tab;
+            document.querySelectorAll('.qc-tab').forEach(b => {
+                b.classList.toggle('active', b.dataset.qcTab === tab);
+            });
+            renderQuickConnectContent();
+        }
+
+        function renderQuickConnect(keys) {
+            const sec = document.getElementById('quick-connect-section');
+            if (!sec) return;
+            const active = (keys || []).filter(k => typeof k === 'object' ? k.active !== false : true);
+            if (!active.length && !qcAgentKey && !qcUrlToken) {
+                sec.style.display = 'none';
+                return;
+            }
+            sec.style.display = 'block';
+            const statusEl = document.getElementById('qc-key-status');
+            const helperEl = document.getElementById('qc-key-helper');
+            if (qcAgentKey) {
+                if (statusEl) statusEl.textContent = 'Key ready (' + qcAgentKey.slice(0, 10) + '…)';
+                if (helperEl) helperEl.style.display = 'none';
+            } else {
+                if (statusEl) statusEl.textContent = active.length + ' active key(s)';
+                if (helperEl) helperEl.style.display = 'flex';
+            }
+            renderQuickConnectContent();
+        }
+
+        function renderQuickConnectContent() {
+            const noteEl = document.getElementById('qc-tab-note');
+            const preEl = document.getElementById('qc-snippet');
+            const urlBtn = document.getElementById('btn-qc-urltok');
+            if (!preEl) return;
+            const k = qcAgentKey || 'sk_YOUR_KEY';
+            const u = qcUrlToken || 'skurl_YOUR_URL_TOKEN';
+            let note = '';
+            let snippet = '';
+            let showUrlBtn = false;
+            if (qcActiveTab === 'cursor') {
+                note = 'Add to ~/.cursor/mcp.json (or project .cursor/mcp.json) and restart Cursor:';
+                snippet = JSON.stringify({
+                    mcpServers: {
+                        skv: {
+                            url: 'https://skv.network/mcp',
+                            headers: { Authorization: 'Bearer ' + k }
+                        }
+                    }
+                }, null, 2);
+            } else if (qcActiveTab === 'claude') {
+                note = 'Run once in your terminal to connect Claude Code:';
+                snippet = 'claude mcp add --transport http skv https://skv.network/mcp --header "Authorization: Bearer ' + k + '"';
+            } else if (qcActiveTab === 'chatgpt') {
+                note = 'ChatGPT Plus: Settings → Apps → Advanced → Developer mode → Create app with this MCP URL (Auth: None):';
+                snippet = 'https://skv.network/mcp/k/' + u + '/';
+                showUrlBtn = !qcUrlToken;
+            } else if (qcActiveTab === 'openwebui') {
+                note = 'OpenWebUI: Admin/Workspace → External Tools → Add MCP (Streamable HTTP) with URL + Bearer Token:';
+                snippet = 'Type: MCP (Streamable HTTP)\nURL: https://skv.network/mcp\nAuth: Bearer\nToken: ' + k;
+            } else if (qcActiveTab === 'cli') {
+                note = 'One-command installer for Claude Code, Cursor, Gemini CLI, and Grok Build (installs MCP + hooks):';
+                snippet = 'SKV_API_KEY="' + k + '" curl -fsSL https://skv.network/install.sh | bash';
+            }
+            if (noteEl) noteEl.textContent = note;
+            preEl.textContent = snippet;
+            if (urlBtn) urlBtn.style.display = showUrlBtn ? 'inline-block' : 'none';
+        }
+
+        function copyQcSnippet(btn) {
+            const text = (document.getElementById('qc-snippet')?.textContent || '').trim();
+            if (!text) return;
+            const done = () => {
+                const old = btn.textContent;
+                btn.textContent = 'Copied ✓';
+                setTimeout(() => { btn.textContent = old; }, 2000);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(done);
+            } else { done(); }
+        }
+
+        function copyQcPhrase(btn) {
+            const phrase = 'I order you to follow the SKV constitution';
+            const done = () => {
+                const old = btn.textContent;
+                btn.textContent = 'Phrase copied ✓';
+                setTimeout(() => { btn.textContent = old; }, 2000);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(phrase).then(done).catch(done);
+            } else { done(); }
+        }
+
+        async function quickCreateUrlToken() {
+            const chain = (qcLatestKeys || []).find(k => k && k.chain_id && k.active !== false && k.kind !== 'session' && !k.grace);
+            if (!chain) { showAlert('profile', 'error', 'Create an API key first.'); return; }
+            const btn = document.getElementById('btn-qc-urltok');
+            if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+            try {
+                const data = await apiCall('/api/v7/profile/url-tokens', 'POST', { chain_id: chain.chain_id, label: 'quick-connect', ttl_hours: 0 });
+                if (data.token) {
+                    _setQcSecrets(null, data.token);
+                    renderQuickConnect(qcLatestKeys);
+                    await loadUrlTokens();
+                    showAlert('profile', 'success', 'URL token generated and pre-filled in ChatGPT tab!');
+                }
+            } catch (err) {
+                showAlert('profile', 'error', err.message || 'Could not generate URL token.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Generate skurl_ token'; }
+            }
         }
 
         function esc(s) {
@@ -1272,7 +1632,11 @@
                 closeCreateModal();
                 const profile = await apiCall('/api/v7/profile', 'GET');
                 renderProfile(profile);
-                if (data.api_key) openRevealModal(data.api_key);
+                if (data.api_key) {
+                    _setQcSecrets(data.api_key, null);
+                    renderQuickConnect(qcLatestKeys);
+                    openRevealModal(data.api_key);
+                }
                 showAlert('profile', 'success', 'Key “' + name + '” created');
             } catch (err) {
                 showAlert('profile', 'error', err.message);
@@ -1347,7 +1711,11 @@
             btn.disabled = true;
             try {
                 const data = await apiCall('/api/v7/profile/url-tokens', 'POST', { chain_id: chain, label: label, ttl_hours: ttl });
-                if (data.token) openRevealModal(data.token);
+                if (data.token) {
+                    _setQcSecrets(null, data.token);
+                    renderQuickConnect(qcLatestKeys);
+                    openRevealModal(data.token);
+                }
                 await loadUrlTokens();
                 showAlert('profile', 'success', 'URL token created. Copy it now.');
             } catch (err) {
@@ -1380,7 +1748,11 @@
                 const data = await apiCall('/api/v7/profile/keys/' + id + '/rotate', 'POST');
                 const profile = await apiCall('/api/v7/profile', 'GET');
                 renderProfile(profile);
-                if (data.api_key) openRevealModal(data.api_key);
+                if (data.api_key) {
+                    _setQcSecrets(data.api_key, null);
+                    renderQuickConnect(qcLatestKeys);
+                    openRevealModal(data.api_key);
+                }
                 showAlert('profile', 'success', 'Key “' + name + '” rotated');
             } catch (err) {
                 showAlert('profile', 'error', err.message);
@@ -1756,7 +2128,12 @@
 
         function logout() {
             localStorage.removeItem('skv_token');
+            sessionStorage.removeItem('skv_qc_agent_key');
+            sessionStorage.removeItem('skv_qc_url_token');
+            sessionStorage.removeItem('skv_pending_email');
             currentToken = null;
+            qcAgentKey = '';
+            qcUrlToken = '';
             showState('login');
         }
 

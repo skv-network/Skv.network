@@ -88,6 +88,7 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
         "all_open_candidates": [],
         "open_notes_active": 0,
         "stale_count": 0,
+        "stale_notes": 0,
         "inbox_old_notes": 0,
     }
     if not user:
@@ -103,6 +104,7 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
     ap = str(active_project or "").strip().lower()
     folder_note_counts = {}
     inbox_old = []
+    stale_notes = []
     stale_items = []
     all_cands = []
 
@@ -133,6 +135,8 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
         all_cands.append(cand)
         if kind == "note":
             folder_note_counts[proj] = folder_note_counts.get(proj, 0) + 1
+            if age > INBOX_OLD_DAYS:
+                stale_notes.append(cand)
             if proj == "inbox" and age > INBOX_OLD_DAYS:
                 inbox_old.append(cand)
         if age > STALE_ITEM_DAYS:
@@ -148,6 +152,7 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
 
     out["open_notes_active"] = active_notes if ap else max_folder_n
     out["stale_count"] = len(stale_items)
+    out["stale_notes"] = len(stale_notes)
     out["inbox_old_notes"] = len(inbox_old)
 
     triggered_cands = []
@@ -161,6 +166,8 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
     if stale_items:
         out["triggers"].append(f"stale_board_items:{len(stale_items)}(>{STALE_ITEM_DAYS}d)")
         triggered_cands.extend(stale_items)
+    if stale_notes and (out["triggers"] or len(inbox_old) > INBOX_OLD_NOTES_THRESHOLD):
+        triggered_cands.extend(stale_notes)
     if len(inbox_old) > INBOX_OLD_NOTES_THRESHOLD:
         out["triggers"].append(f"inbox_old_notes:{len(inbox_old)}(>{INBOX_OLD_DAYS}d)")
         triggered_cands.extend(inbox_old)
@@ -290,18 +297,29 @@ def evaluate(
     cand_preview = ", ".join(
         f"{c['id']} ({c['title'][:36]}, {int(c['age_days'])}d)" for c in picked[:CANDIDATE_MAX]
     )
+    first_board_id = next((c["id"] for c in picked if c.get("area") == "board" and c.get("id")), "<item_id>")
+    open_notes_note = (
+        f" open_notes={b_info['open_notes_active']}/10;"
+        if b_info["open_notes_active"] >= BOARD_NOTES_THRESHOLD
+        else ""
+    )
+    ops_example = (
+        f'board(action="cleanup", ops=[{{"op":"done|cancel|park|remove|merge|move","id":"{first_board_id}","result":"<why>"}}])'
+    )
     return {
         "id": "housekeeping",
         "kind": "housekeeping",
         "priority": "low",
         "triggers": triggers,
+        "open_notes_active": b_info["open_notes_active"],
+        "stale_notes_count": b_info["stale_notes"],
         "summary": (
-            f"Housekeeping check ({', '.join(triggers)}): review oldest/stale items — "
+            f"Housekeeping check ({', '.join(triggers)}):{open_notes_note} review oldest/stale items — "
             f"close, merge, or move? Candidates: {cand_preview}"
         ),
         "candidates": picked,
         "do": (
-            'board(action="cleanup", ops=[{"op":"done|cancel|park|remove|merge|move","id":"..."}]) '
+            f'{ops_example} '
             'or profile=[{"op":"retract|merge",...}] '
             'or turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant")'
         ),

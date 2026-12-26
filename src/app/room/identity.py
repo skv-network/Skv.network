@@ -38,12 +38,10 @@ def _suggestion(conn, key_id, name):
 
 def _row(conn, key_id, name):
     r = conn.execute(
-        "SELECT id, token_hash, session_id, last_seen_at, role FROM agents WHERE key_id=? AND name=?",
+        "SELECT id, token_hash, session_id, last_seen_at, role, key_id FROM agents WHERE key_id=? AND name=?",
         (key_id, name),
     ).fetchone()
-    if not r:
-        return None
-    return {"id": r[0], "token_hash": r[1], "session_id": r[2] or "", "last_seen_at": r[3], "role": r[4]}
+    return _as_row(r)
 
 
 def explicit_count(conn, key_id, chain_id=""):
@@ -57,22 +55,42 @@ def explicit_count(conn, key_id, chain_id=""):
 def _as_row(r):
     if not r:
         return None
-    return {"id": r[0], "token_hash": r[1], "session_id": r[2] or "", "last_seen_at": r[3], "role": r[4]}
+    return {
+        "id": r[0],
+        "token_hash": r[1],
+        "session_id": r[2] or "",
+        "last_seen_at": r[3],
+        "role": r[4],
+        "key_id": r[5] or "" if len(r) > 5 else "",
+    }
 
 
 def _row_by_chain(conn, chain_id, name):
     if not chain_id:
         return None
     r = conn.execute(
-        "SELECT id, token_hash, session_id, last_seen_at, role FROM agents WHERE chain_id=? AND name=?",
+        "SELECT id, token_hash, session_id, last_seen_at, role, key_id FROM agents WHERE chain_id=? AND name=?",
         (chain_id, name),
     ).fetchone()
     return _as_row(r)
 
 
-def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", session_id="", now=None, display_name=""):
+def identify(
+    conn,
+    key_id,
+    chain_id,
+    name,
+    role="assistant",
+    client_hint="",
+    session_id="",
+    now=None,
+    display_name="",
+    agent_token="",
+    owner_authorized=False,
+):
     """Return a fresh token. The same name is one actor across sessions.
-    A second session reuses the row and rotates the token.
+    Re-issuing a token for an existing agent requires the current agent_token,
+    owner/admin authorization, or the same active (key_id, session_id).
     A Build window (role build, or the name grok-build) is always the actor grok-build.
     When chain_id already names the row, key_id is not rewritten."""
     ensure(conn)
@@ -87,10 +105,27 @@ def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", ses
     if (role_in.lower() == "build" or "role=build" in client_hint.lower()
             or name == "grok-build" or "grok-build" in client_hint.lower()):
         name = "grok-build"
-    session_id = (session_id or "").strip() or secrets.token_hex(8)
+    raw_session = (session_id or "").strip()
+    session_id = raw_session or secrets.token_hex(8)
     now_dt = as_dt(now)
     chain_id = (chain_id or "").strip()
     cur = _row_by_chain(conn, chain_id, name) or _row(conn, key_id, name)
+    if cur and cur.get("token_hash"):
+        same_token = bool(agent_token) and token_hash(agent_token) == cur["token_hash"]
+        same_session = (
+            bool(raw_session)
+            and raw_session == cur["session_id"]
+            and (not cur.get("key_id") or cur["key_id"] == key_id)
+        )
+        if not (owner_authorized or same_token or same_session):
+            sug = _suggestion(conn, key_id, name)
+            return {
+                "ok": False,
+                "error": "NAME_TAKEN",
+                "agent_id": cur["id"],
+                "suggestion": sug,
+                "message": "agent '%s' is already registered; pass its agent_token or owner authorization, or use '%s'" % (name, sug),
+            }
     token = secrets.token_urlsafe(32)
     th = token_hash(token)
     stamp = iso(now_dt)

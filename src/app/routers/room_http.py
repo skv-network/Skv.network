@@ -23,6 +23,7 @@ class IdentifyBody(BaseModel):
     role: str = ""
     client_hint: str = ""
     session_id: str = ""
+    agent_token: str = ""
 
 
 class RoomTurnBody(BaseModel):
@@ -90,12 +91,15 @@ def _who(authorization: str, agent_token: str, session_id: str):
 @router.post("/agent/identify")
 def http_identify(req: IdentifyBody, authorization: str = Header(None)):
     """Same identify as the MCP tool. A second call with the same name reuses the agent."""
-    from app.room.bridge import do_identify, open_account
+    from app.room.bridge import do_identify, is_owner_key, open_account
     info = _info(authorization)
     conn = open_account(info)
     try:
         try:
-            return do_identify(info, conn, req.name, req.role or "assistant", req.client_hint or "", req.session_id or "")
+            return do_identify(
+                info, conn, req.name, req.role or "assistant", req.client_hint or "", req.session_id or "",
+                agent_token=req.agent_token or "", owner_authorized=is_owner_key(info),
+            )
         except ValueError as e:
             raise HTTPException(422, str(e))
     finally:

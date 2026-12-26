@@ -71,7 +71,7 @@ SHORT = {
     "turn": "Two-step per user message: 1) turn(user_message) for context; 2) turn(user_message, draft) to save and get the seal (lightweight, no search). msg_ref, agent_token, recap. compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
     "step_zero": "Read step_zero pages; pass agent_name (optional role, client) to identify and get agent_token. turn is allowed while pages remain. done=true arrives early.",
     "constitution": "SKV constitution: action=status|install|get. install only after the user says yes (user_confirmed=true); then step_zero(agent_name=...).",
-    "memory_search": "Search the event, not the question. Pass deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
+    "memory_search": "Search the event, not the question. Pass event_id=<ev> (optional radius=1) for full untrimmed text, or deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
     "memory_import_text": "Import pasted chat text into this account. Secrets route to the vault.",
     "board": "Task board: action=list (optional status/history) or add/add_subtask/update/start/block/done/park/reopen/claim/release/remove.",
     "file_lock": "Unified file lock for multi-agent edits: action=claim|check|release.",

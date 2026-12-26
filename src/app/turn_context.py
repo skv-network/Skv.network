@@ -67,6 +67,50 @@ def _overlap_count(topic_words, text):
     return n
 
 
+def _query_tokens_for_critical(text):
+    """Query tokens for critical relevance: standard content_words plus 2-3 char ASCII acronyms (e.g. skv, ux, vpn)."""
+    out = []
+    seen = set()
+    for w in _tokens(text):
+        if w in _STOP or w in seen:
+            continue
+        if len(w) >= 4 or (len(w) >= 2 and w.isascii() and any(c.isalpha() for c in w)):
+            seen.add(w)
+            out.append(w)
+    return out
+
+
+def _critical_match_score(topic, text):
+    """Lexical overlap ratio (0..1) of critical text against query tokens."""
+    qt = _query_tokens_for_critical(topic)
+    if not qt or not text:
+        return 0.0
+    dt = set(_query_tokens_for_critical(text))
+    if not dt:
+        return 0.0
+    hits = 0
+    for w in qt:
+        if w in dt or (len(w) >= 4 and any(_same_word(w, d) for d in dt if len(d) >= 4)):
+            hits += 1
+    return hits / float(len(qt))
+
+
+def _critical_is_relevant(topic, text, score=0.0, ev_mx=0.0, is_auto=False):
+    """Sensible relevance floor so unrelated old [critical] entries never get boosted to m1."""
+    qt = _query_tokens_for_critical(topic)
+    if not qt:
+        return False
+    crit_rel = _critical_match_score(topic, text)
+    if crit_rel >= 0.34 and (on_topic(topic, text) or len(content_words(topic)) == 0):
+        return True
+    # Allow strong semantic + partial lexical match only for non-auto /search hits
+    if not is_auto and crit_rel > 0.0 and ev_mx > 0.0:
+        ev_rel = float(score or 0.0) / float(ev_mx)
+        if ev_rel >= 0.70 and float(score or 0.0) >= 0.45:
+            return True
+    return False
+
+
 def _topic_match(topic, text):
     tw = content_words(topic)
     if not tw:
@@ -940,7 +984,7 @@ def _critical(conn, topic, limit):
         except Exception:
             pass
         blob = "%s %s %s" % (kind or "", value or "", ctx or "")
-        if not on_topic(topic, blob):
+        if not _critical_is_relevant(topic, blob, is_auto=True):
             return None
         h = _hit(eid or ("critical:%s" % _clip(value, 24)), 0.55, "critical", "critical",
                  "[critical] " + _clip(blob, 240), ts or "")
@@ -1140,11 +1184,24 @@ def rank(hits, topic, echo_ids, multi, limit=5):
         item = _copy_time(h)
         item["layer"] = _layer_of(item, echo_ids)
         prepared.append(item)
-    if content_words(topic):
-        for item in prepared:
-            if item["layer"] in ("critical", "decision") and not on_topic(topic, item.get("summary") or ""):
+    ev_mx_pre = max([float(h.get("score") or 0) for h in prepared if h["layer"] not in _DURABLE] or [0]) or 0.0
+    qt_crit = _query_tokens_for_critical(topic)
+    tw_pre = content_words(topic)
+    for item in prepared:
+        if item["layer"] == "critical":
+            is_auto_i = bool(item.get("auto") or (item.get("metadata") or {}).get("auto") or item.get("source") == "critical_auto")
+            if not qt_crit or not _critical_is_relevant(
+                topic,
+                item.get("summary") or "",
+                score=float(item.get("score") or 0),
+                ev_mx=ev_mx_pre,
+                is_auto=is_auto_i,
+            ):
                 item["layer"] = "event"
                 item["score"] = float(item.get("score") or 0) * 0.2
+        elif tw_pre and item["layer"] == "decision" and not on_topic(topic, item.get("summary") or ""):
+            item["layer"] = "event"
+            item["score"] = float(item.get("score") or 0) * 0.2
     echoes = [h for h in prepared if h["layer"] == "echo"]
     rest = [h for h in prepared if h["layer"] != "echo"]
     if echoes:
@@ -1165,7 +1222,9 @@ def rank(hits, topic, echo_ids, multi, limit=5):
         _u_stats = {}
     for h in rest:
         if h["layer"] in _DURABLE:
-            if tw:
+            if h["layer"] == "critical":
+                rel = _critical_match_score(topic, h.get("summary") or "") if qt_crit else 0.0
+            elif tw:
                 rel = min(1.0, _overlap_count(tw, h.get("summary") or "") / float(len(tw)))
             else:
                 rel = 0.5

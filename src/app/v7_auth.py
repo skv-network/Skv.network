@@ -18,6 +18,7 @@ PUBLIC_EXACT = {
     "/agent/prompt", "/agent/openapi.json", "/constitution", "/agent/guardian.py", "/health",
     "/start", "/skills", "/agent/start",
     "/auth/register", "/auth/confirm", "/auth/login",
+    "/auth/resend", "/auth/magic-link", "/auth/magic-verify",
     # these check the key themselves (header or body + password)
     "/profile", "/profile/keys", "/profile/delete",
 }

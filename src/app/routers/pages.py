@@ -12,10 +12,12 @@ GUIDE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "guide.html")
 CHAT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "chat.html")
 PROFILE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "profile.html")
 
+from app.site_config import render_site_html
+
 def _read_html(path):
     if os.path.exists(path):
         with open(path, "r") as f:
-            return f.read()
+            return render_site_html(f.read())
     return "<h1>Page not found</h1>"
 
 @router.get("/")
@@ -436,7 +438,7 @@ async def get_project_memory(user_id: str, project_name: str):
 
 @router.get("/profile")
 async def profile_page():
-    return HTMLResponse(_read_html(PROFILE_HTML_PATH))
+    return HTMLResponse(_read_html(PROFILE_HTML_PATH), headers={"Referrer-Policy": "no-referrer"})
 
 @router.get("/guardian")
 async def guardian_page():

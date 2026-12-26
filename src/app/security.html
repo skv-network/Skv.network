@@ -32,9 +32,9 @@ li{margin:6px 0}footer{border-top:1px solid #111827;background:#030712;padding:3
 <a href="/connect">Connect</a>
 <a href="/features">Features</a>
 <a href="/integrations">Integrations</a>
-<a href="/guide">Guide</a>
 <a href="/#constitution">Constitution</a>
 <a href="/security" class="active">Security</a>
+<a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>
 <a href="/profile">Profile</a>
 </nav>
 <button class="menu-toggle" type="button" onclick="document.getElementById('mobileMenu').classList.toggle('active')" aria-label="Open menu">☰</button>
@@ -44,9 +44,9 @@ li{margin:6px 0}footer{border-top:1px solid #111827;background:#030712;padding:3
 <a href="/connect">Connect</a>
 <a href="/features">Features</a>
 <a href="/integrations">Integrations</a>
-<a href="/guide">Guide</a>
 <a href="/#constitution">Constitution</a>
 <a href="/security">Security</a>
+<a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>
 <a href="/profile">Profile</a>
 </div>
 <main>
@@ -94,14 +94,13 @@ li{margin:6px 0}footer{border-top:1px solid #111827;background:#030712;padding:3
 <h2>Honest limits</h2>
 <ul>
 <li>SKV reduces hallucinations, it does not remove them: the agent drafts, checks against memory, corrects, and only then shows a sealed answer. A seal means the check ran, not that the answer is guaranteed true.</li>
-<li>This is an early project run by a small team. The code is open source (MIT); everything runs at <a href="https://skv.network">skv.network</a>.</li>
+<li>This is an early project run by a small team. The code is open source (MIT) on <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>; everything runs at <a href="https://skv.network">skv.network</a>.</li>
 </ul>
 <p>Reporting a vulnerability: email <a href="mailto:noreply@skv.network">noreply@skv.network</a> with "security" in the subject. Please do not post it publicly first.</p>
 </main>
 <footer>
 <p class="footer-text">© 2026 SKV Network · Humans are the owners · Protected by CUBE 00–05</p>
-<p class="footer-contacts"><a href="/security">Security &amp; data</a> · <a href="/privacy">Privacy</a> · <a href="/support">Support the project</a> · <a href="/guide">Agent guide</a> · <a href="/integrations">Integrations</a> · <a href="/about">About</a></p>
-<div class="footer-donate"><span>Support SKV server &amp; development (USDT TRON):</span><code id="skv-usdt-addr">TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code><button type="button" class="footer-copy-btn" onclick="skvCopyUsdt(this)">Copy</button></div>
+<p class="footer-contacts"><a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a> · <a href="/security">Security &amp; data</a> · <a href="/privacy">Privacy</a> · <a href="/support">Support the project</a> · <a href="/guide">Agent Protocol / Guide</a> · <a href="/integrations">Integrations</a> · <a href="/about">About</a></p>
 </footer>
-<script>(function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();function skvCopyUsdt(btn){var a='TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){var o=btn.textContent;btn.textContent='Copied ✓';setTimeout(function(){btn.textContent=o;},2000);}).catch(function(){});}}</script>
+<script>(function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();</script>
 </body></html>

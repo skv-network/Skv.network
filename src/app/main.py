@@ -612,7 +612,8 @@ async def discovery():
 @app.get("/privacy")
 async def privacy():
     from fastapi.responses import HTMLResponse as _H
-    return _H(open(os.path.join(os.path.dirname(__file__), "privacy.html"), encoding="utf-8").read())
+    from app.site_config import render_site_html
+    return _H(render_site_html(open(os.path.join(os.path.dirname(__file__), "privacy.html"), encoding="utf-8").read()))
 
 
 @app.get("/sitemap.xml")

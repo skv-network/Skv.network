@@ -301,20 +301,15 @@ def generate_api_key() -> str:
 
 def send_confirmation_email(email: str, code: str):
     try:
-        import requests
-        from app.security import get_resend_api_key
+        from app.security import get_resend_api_key, resend_post
+        from app.auth_funnel import build_confirmation_email_payload
         resend_key = get_resend_api_key()
         if not resend_key:
             print(f"[SKV] confirmation mail skipped, no key, for {email}")
             return False
-        
-        from app.security import resend_post
-        resp = resend_post({
-                "from": "SKV Network <noreply@skv.network>",
-                "to": email,
-                "subject": "SKV Network — Email Confirmation",
-                "text": f"Your confirmation code: {code}\n\nEnter this code on the registration page to activate your account."
-            }, user_agent="skv-auth", timeout=25)
+
+        payload = build_confirmation_email_payload(email, code)
+        resp = resend_post(payload, user_agent="skv-auth", timeout=25)
         if resp.status_code == 200:
             print(f"[SKV] Email sent to {email}: {resp.json().get('id', 'ok')}")
             return True

@@ -107,12 +107,14 @@ class RoomTests(unittest.TestCase):
     def test_04_same_name_reuses_the_row_and_rotates_the_token(self):
         a = self._id("grok-build", "win-1", T0)
         held = hash_of(self.c, "k", a["agent_id"])
-        busy = identify(self.c, "k", "ch", "grok-build", session_id="win-2", now=T0 + timedelta(minutes=5))
+        unauth = identify(self.c, "k", "ch", "grok-build", session_id="win-2", now=T0 + timedelta(minutes=4))
+        self.assertEqual(unauth.get("error"), "NAME_TAKEN")
+        busy = identify(self.c, "k", "ch", "grok-build", session_id="win-2", now=T0 + timedelta(minutes=5), agent_token=a["agent_token"])
         self.assertEqual(busy.get("agent_id"), "grok-build")
         self.assertNotIn("error", busy)
         self.assertNotEqual(hash_of(self.c, "k", a["agent_id"]), held)
         n = self.c.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
-        window = identify(self.c, "k", "ch", "b20-keepalive", role="build", session_id="win-9", now=T0 + timedelta(minutes=6))
+        window = identify(self.c, "k", "ch", "b20-keepalive", role="build", session_id="win-9", now=T0 + timedelta(minutes=6), owner_authorized=True)
         self.assertEqual(window["agent_id"], "grok-build")
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM agents").fetchone()[0], n)
         bot = identify(self.c, "k", "ch", "grok-bot", session_id="bot-1", now=T0 + timedelta(minutes=7))

@@ -225,24 +225,28 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
     return _attach_ident(res, ident_meta)
 
 
-def identify(name: str, role: str = "", client_hint: str = "", session_id: str = "") -> str:
+def identify(name: str, role: str = "", client_hint: str = "", session_id: str = "", agent_token: str = "") -> str:
     """Step 2 of the start order, after constitution_install. Name this agent, even the only one on a key.
     Short reply: agent_id, agent_token (shown once), session_id, next=step_zero. No nested pages.
-    role and client_hint are optional. Then call step_zero(page=1) and read every page, and pass agent_token on every later call.
-    The token is never written into memory. The same name is one actor across sessions. A Build window reuses grok-build."""
+    role, client_hint, and agent_token are optional. Then call step_zero(page=1) and read every page, and pass agent_token on every later call.
+    The token is never written into memory. The same name is one actor across sessions (owner/session key or matching agent_token rotates it). A Build window reuses grok-build."""
     if not _room_local():
         return _dumps(_req("POST", "/agent/identify", {
-            "name": name, "role": role or "assistant", "client_hint": client_hint or "", "session_id": session_id or "",
+            "name": name, "role": role or "assistant", "client_hint": client_hint or "",
+            "session_id": session_id or "", "agent_token": agent_token or "",
         }))
     try:
         _room_src()
-        from app.room.bridge import do_identify, lookup_key, open_account
+        from app.room.bridge import do_identify, is_owner_key, lookup_key, open_account
         info = lookup_key(_active_key())
         if not info:
             return _dumps({"ok": False, "error": "API key required"})
         conn = open_account(info)
         try:
-            return _dumps(do_identify(info, conn, name, role or "assistant", client_hint or "", session_id or ""))
+            return _dumps(do_identify(
+                info, conn, name, role or "assistant", client_hint or "", session_id or "",
+                agent_token=agent_token or "", owner_authorized=is_owner_key(info),
+            ))
         finally:
             conn.close()
     except ValueError as exc:

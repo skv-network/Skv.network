@@ -292,14 +292,16 @@ async def confirm_email(req: ConfirmRequest):
         
         cur.execute("UPDATE users SET confirmed = 1, confirmation_code = NULL WHERE email = ?", (req.email,))
         
-        # First agent key = primary memory chain; session key for the profile UI.
+        # First agent key = primary memory chain; default URL token for web MCP clients; session key for profile UI.
         issued = _ak.issue_named(req.email, _ak.PRIMARY_NAME, conn=conn)
+        url_tok = _ak.issue_url_token(req.email, issued["chain_id"], label="quick-connect", conn=conn)
         session_key = _ak.issue_session(req.email, conn=conn)
         conn.commit()
         conn.close()
         
         return {"status": "ok", "message": "Email confirmed!", "api_key": session_key,
                 "agent_key": issued["api_key"], "agent_name": issued["name"], "chain_id": issued["chain_id"],
+                "url_token": url_tok["token"],
                 "note": "Save agent_key now — it is shown once. api_key is for the profile page."}
     except HTTPException:
         raise
@@ -338,6 +340,145 @@ async def login(req: LoginRequest):
         conn.close()
         return {"status": "ok", "api_key": api_key, "user_id": req.email,
                 "note": "Session key for the profile page. Agent keys (one per memory chain) are managed at /profile."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class ResendConfirmRequest(BaseModel):
+    email: str
+
+
+class MagicLinkRequest(BaseModel):
+    email: str
+
+
+class MagicVerifyRequest(BaseModel):
+    token: str
+
+
+@router.post("/auth/resend")
+async def resend_confirmation(req: ResendConfirmRequest, request: Request):
+    """Resend email confirmation code + clickable verification link for an unconfirmed account."""
+    try:
+        import sqlite3
+        from app.auth_funnel import is_valid_email, prepare_resend_confirmation
+        email = (req.email or "").strip()
+        if not is_valid_email(email):
+            raise HTTPException(status_code=400, detail="Valid email required")
+        ip = _client_ip(request)
+        conn = sqlite3.connect(SHARED_DB)
+        try:
+            code, err, retry_after = prepare_resend_confirmation(conn, email)
+            if err == "not_found":
+                raise HTTPException(status_code=404, detail="No pending registration found for this email.")
+            if err == "already_confirmed":
+                raise HTTPException(status_code=409, detail="Email is already confirmed. Please sign in.")
+            if err == "rate_limited":
+                from fastapi.responses import JSONResponse as _JSONResponse
+                return _JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Confirmation email was just sent. Wait {retry_after}s and try again.", "retry_after": retry_after},
+                )
+            sent = bool(send_confirmation_email(email, code))
+            cur = conn.cursor()
+            return _reg_reply(cur, conn, email, code, sent, ip, resent=True)
+        finally:
+            conn.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/auth/magic-link")
+async def request_magic_link(req: MagicLinkRequest, request: Request):
+    """Send a single-use expiring 1-click desktop setup Magic Link to the given email."""
+    try:
+        import sqlite3
+        from fastapi.responses import JSONResponse as _JSONResponse
+        from app.auth_funnel import (
+            is_valid_email,
+            check_magic_rate_limit,
+            create_magic_link,
+            build_magic_url,
+            send_magic_link_email,
+            ensure_users_table,
+        )
+        email = (req.email or "").strip()
+        if not is_valid_email(email):
+            raise HTTPException(status_code=400, detail="Valid email required")
+        ip = _client_ip(request)
+        allowed, rl_msg, retry_after = check_magic_rate_limit(email, ip)
+        if not allowed:
+            return _JSONResponse(
+                status_code=429,
+                content={"detail": rl_msg, "retry_after": retry_after},
+            )
+        conn = sqlite3.connect(SHARED_DB)
+        try:
+            ensure_users_table(conn)
+            cur = conn.cursor()
+            ex = cur.execute("SELECT email, confirmed FROM users WHERE email = ?", (email,)).fetchone()
+            if not ex:
+                from app.account_ids import conflicting_accounts as _conf, registered_emails as _regs
+                if _conf(email, _regs(cur)):
+                    raise HTTPException(status_code=409, detail="This address cannot be used (its storage name is taken). Use another address.")
+                from app.viral_safeguards import check_daily_signup_quota
+                q_err = check_daily_signup_quota(cur)
+                if q_err is not None:
+                    return _JSONResponse(status_code=429, content=q_err)
+            ml = create_magic_link(conn, email, ip=ip)
+        finally:
+            conn.close()
+
+        magic_url = build_magic_url(ml["token"])
+        sent = bool(send_magic_link_email(email, magic_url, ttl_sec=ml["expires_in"]))
+        if sent:
+            return {
+                "status": "ok",
+                "email_sent": True,
+                "expires_in": ml["expires_in"],
+                "message": "Magic link sent! Open it on your desktop to connect in 1 click.",
+            }
+        if _allow_inline_confirm() and _inline_allowed(ip):
+            return {
+                "status": "ok",
+                "email_sent": False,
+                "confirm_mode": "inline",
+                "magic_token": ml["token"],
+                "magic_url": magic_url,
+                "expires_in": ml["expires_in"],
+                "message": "Email delivery is unavailable (dev inline mode). Open magic_url to continue.",
+            }
+        raise HTTPException(
+            status_code=503,
+            detail="Magic link email could not be delivered right now. Please check your email address and try again shortly.",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/auth/magic-verify")
+async def verify_magic_link(req: MagicVerifyRequest):
+    """Consume a single-use Magic Link token, sign in or create the account, and return ready keys."""
+    try:
+        import sqlite3
+        from fastapi.responses import JSONResponse as _JSONResponse
+        from app.auth_funnel import complete_magic_verify
+        conn = sqlite3.connect(SHARED_DB)
+        try:
+            result, err = complete_magic_verify(conn, req.token)
+        finally:
+            conn.close()
+        if err is not None:
+            if "content" in err:
+                return _JSONResponse(status_code=err["status"], content=err["content"])
+            raise HTTPException(status_code=err["status"], detail=err["detail"])
+        return result
     except HTTPException:
         raise
     except Exception as e:

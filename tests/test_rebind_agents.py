@@ -161,7 +161,7 @@ class RebindAgentsTests(unittest.TestCase):
         who = resolve_call(ac, "k%d" % new_id, "ch_this", "Грок")
         self.assertEqual(who.get("error"), "IDENTIFY_REQUIRED")
         self.assertTrue(who.get("multi"))
-        named = identify(ac, "k%d" % new_id, "ch_this", "grok-chat")
+        named = identify(ac, "k%d" % new_id, "ch_this", "grok-chat", owner_authorized=True)
         self.assertEqual(named["name"], "grok-chat")
         self.assertTrue(named["agent_token"])
         kept = ac.execute("SELECT key_id FROM agents WHERE name='grok-chat'").fetchone()[0]

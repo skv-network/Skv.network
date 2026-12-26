@@ -24,6 +24,8 @@ class SearchRequest(BaseModel):
     date: Optional[str] = None              # B11: YYYY-MM-DD -> window [D-1, D+1]. Not with since/until
     time: Optional[str] = None              # B11: "unknown" -> no time filter
     limit: Optional[int] = None             # B11: page size inside a window (default 20, max 100)
+    event_id: Optional[str] = None          # Direct untrimmed event lookup (optional ±radius neighbours)
+    radius: int = 0                         # Optional ±radius neighbours when event_id is provided (0..4)
 
 class ChatRequest(BaseModel):
     user_id: str

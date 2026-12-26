@@ -28,10 +28,11 @@ async def get_event_detail(event_id: str, radius: int = 0):
         try:
             cur = conn.cursor()
             try:
+                _like_tail = tail.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 cur.execute(
                     "SELECT rowid, event_id, time_str, essence, raw_dialogue, links_json, messages_count "
-                    "FROM event_metadata WHERE event_id = ? OR event_id LIKE ? ORDER BY (event_id = ?) DESC, rowid DESC LIMIT 1",
-                    (event_id, "%::" + tail, event_id),
+                    "FROM event_metadata WHERE event_id = ? OR event_id LIKE ? ESCAPE '\\' ORDER BY (event_id = ?) DESC, rowid DESC LIMIT 1",
+                    (event_id, "%::" + _like_tail, event_id),
                 )
                 row = cur.fetchone()
             except sqlite3.OperationalError:

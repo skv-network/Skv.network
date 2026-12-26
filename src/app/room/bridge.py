@@ -338,10 +338,18 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
         return result
 
 
-def do_identify(info, conn, name, role="", client_hint="", session_id=""):
+def is_owner_key(info):
+    """True when info came from an authenticated chain/account owner key or session key."""
+    if not isinstance(info, dict):
+        return False
+    return bool(info.get("user_id") and (info.get("kind") or "") in ("agent", "session", "legacy"))
+
+
+def do_identify(info, conn, name, role="", client_hint="", session_id="", agent_token="", owner_authorized=False):
     out = identify_agent(
         conn, info["key_id"], info["chain_id"], name,
         role=role or "assistant", client_hint=client_hint or "", session_id=session_id or "",
+        agent_token=agent_token or "", owner_authorized=bool(owner_authorized),
     )
     if out.get("error"):
         return out

@@ -377,6 +377,8 @@ def _candidate_ok(c, sig, msg):
 
 def detect_signal(msg):
     m0 = msg or ""
+    if is_system_or_brief_prompt(m0):
+        return ""
     for rx in _signals():
         m = rx.search(m0)
         if m:
@@ -388,13 +390,41 @@ _AGENT_MSG = re.compile(
     r"(?i)(instructions to build|\bduty\s*=|\bduty_reason\b|\btool recap\b|^recap\s*:|\bBUILD_PROGRESS\b)"
 )
 
+_SYSTEM_ROLE_RX = re.compile(
+    r"(?im)(?:^\s*(?:you\s+are\s+(?:a|an|the|working\s+on)\b|act\s+as\s+(?:a|an|the)?\b|"
+    r"role\s*:\s*|system\s+prompt\s*:\s*|ты\s*[—–-]\s*(?:senior|старший|архитектор|агент|эксперт|инженер|разработчик))|"
+    r"MANDATORY\s+(?:FIRST\s+STEP|RULES)|===\s*BLOCK\b|"
+    r"\[(?:SYSTEM|PROMPT|BRIEF|SUBAGENT|CONSULTATION|ROLE)\]|"
+    r"\b(?:subagent\s+(?:brief|prompt|task)|consultation\s+prompt|system\s+prompt|your\s+role\s+is)\b)"
+)
+_TECH_BRIEF_CUE_RX = re.compile(
+    r"(?im)(?:^\s*(?:\d+\.|[-*•]|#{1,4})\s+\S|```|===|\b(?:deliverables|constraints|acceptance\s+criteria|architecture|endpoint|pytest|diff|implementation|mandatory\s+rules)\b|/(?:root|src|app|tmp)/)"
+)
+
+
+def is_system_or_brief_prompt(text):
+    """True for role/system prompts, subagent consultation prompts, or multi-paragraph technical briefs >300 chars."""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if _SYSTEM_ROLE_RX.search(t):
+        return True
+    if len(t) > 300:
+        non_empty_lines = [ln for ln in t.splitlines() if ln.strip()]
+        multi_para = ("\n\n" in t) or (len(non_empty_lines) >= 4)
+        if multi_para and _TECH_BRIEF_CUE_RX.search(t):
+            return True
+    return False
+
 
 def agent_authored_message(text):
-    """Duty text, a tool recap, or instructions aimed at Build. Not a user reply."""
+    """Duty text, a tool recap, system/subagent brief, or instructions aimed at Build. Not a user reply."""
     t = str(text or "").strip()
     if not t:
         return False
     if _USER_SAID.match(t):
+        return True
+    if is_system_or_brief_prompt(t):
         return True
     return bool(_AGENT_MSG.search(t))
 

@@ -344,6 +344,7 @@ SECOND_TURN_STRIP_KEYS = (
     "self_check",
     "recalled",
     "while_away",
+    "inbox",
     "search_options",
     "step_one_context",
     "open_tails",
@@ -1262,6 +1263,8 @@ def polish_json(resp):
             resp["profile_strict"] = uniq_s
         else:
             resp.pop("profile_strict", None)
+    if "inbox" in resp and not resp.get("inbox"):
+        resp.pop("inbox", None)
     # Drop empty inbox board when active_project is set and project_view is included.
     active_proj = str(resp.get("active_project") or "").strip().lower()
     if active_proj and active_proj != "inbox" and isinstance(resp.get("project_view"), dict) and resp.get("project_view"):
@@ -1269,13 +1272,17 @@ def polish_json(resp):
             resp.pop("board", None)
     # Deduplicate project map text across project_map_text, project_view.map, and project_view.lines.
     dedup_project_map(resp)
+    _is_step_one = bool(resp.get("step_one")) or str(resp.get("layer_mode") or "").strip().lower() == "step_one"
     if (
         resp.get("board_unchanged") is True
-        and isinstance(resp.get("board"), list)
+        and not _is_step_one
         and not resp.get("board_error")
         and not resp.get("board_note_blocked")
     ):
-        resp.pop("board", None)
+        if isinstance(resp.get("board"), (list, dict)):
+            resp.pop("board", None)
+        if isinstance(resp.get("project_view"), (list, dict)):
+            resp.pop("project_view", None)
     mem = resp.get("memory")
     if isinstance(mem, dict) and isinstance(mem.get("hits"), list):
         hits = mem["hits"]

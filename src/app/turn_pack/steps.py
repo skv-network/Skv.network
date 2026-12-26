@@ -252,9 +252,30 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
             cid, tag
         )
     if kind == "housekeeping":
+        cands = (item.get("candidates") or [])[:4] if isinstance(item, dict) else []
+        open_n = int((item.get("open_notes_active") or 0)) if isinstance(item, dict) else 0
+        cand_str = ", ".join(
+            "%s (%s, %dd)" % (
+                str(c.get("id") or ""),
+                str(c.get("title") or "")[:32],
+                int(c.get("age_days") or 0),
+            )
+            for c in cands
+            if isinstance(c, dict) and c.get("id")
+        )
+        ex_id = next(
+            (str(c.get("id")) for c in cands if isinstance(c, dict) and c.get("area") == "board" and c.get("id")),
+            "<item_id>",
+        )
+        meta_parts = []
+        if open_n >= 8:
+            meta_parts.append("open_notes=%d/10" % open_n)
+        if cand_str:
+            meta_parts.append("stale: " + cand_str)
+        detail = (" [%s]" % "; ".join(meta_parts)) if meta_parts else ""
         return (
-            'close duty housekeeping: call board(action="cleanup", ops=[...]) '
-            'or turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant") %s' % tag
+            'close duty housekeeping%s: call board(action="cleanup", ops=[{"op":"done|cancel|park|remove","id":"%s","result":"<why>"}]) '
+            'or turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant") %s' % (detail, ex_id, tag)
         )
     if kind == "reminder":
         rid = str((item or {}).get("id") or "<id>") if isinstance(item, dict) else "<id>"

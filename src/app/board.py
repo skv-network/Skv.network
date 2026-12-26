@@ -514,7 +514,7 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 while c.execute("SELECT 1 FROM board_items WHERE item_id=?", (item_id,)).fetchone():
                     n += 1; item_id = ("T%02d" % n) if kind == "task" else (kind[0] + "_" + uuid.uuid4().hex[:6])
             st = _status(status) if status in STATUSES + tuple(_OLD_STATUS) and status else ("todo" if kind == "task" else "")
-            if waiting_for and kind == "task" and not status:
+            if waiting_for and waiting_for.strip().lower() != "any" and kind == "task" and not status:
                 st = "blocked"
             stamp = _stamp_now()
             exp_val = parse_ttl(ttl=ttl, expires_at=expires_at) if (ttl or expires_at) else ""
@@ -535,6 +535,16 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 _sl0.link_board_event(c, item_id, ev)
             except Exception as _e0:
                 print(f"[source_links] board add: {_e0}", flush=True)
+            if waiting_for and waiting_for.strip().lower() not in ("-", "any"):
+                try:
+                    from app.room import inbox as _rinbox
+                    _rinbox.enqueue_board_handoff(
+                        c, chain_id=eff_chain, from_actor=actor_id or author_kind or "board",
+                        waiting_for=waiting_for, task_id=item_id, title=title or text[:80],
+                        body=text, prio=priority or 2, author_kind=author_kind,
+                    )
+                except Exception as _iex:
+                    print(f"[room_inbox] handoff on add skipped: {type(_iex).__name__}", flush=True)
         elif action in ("claim", "release"):
             from app.room import claims as _room_claims
             if not actor_id:
@@ -543,6 +553,11 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 raise KeyError(item_id or "item_id required")
             if action == "claim":
                 out = _room_claims.claim_task(c, item_id, actor_id, expected_rev, chain_id=chain_id or "", key_id=key_id or "", now=None)
+                try:
+                    from app.room import inbox as _rinbox
+                    _rinbox.ack_by_task(c, eff_chain, item_id, actor_id=actor_id)
+                except Exception:
+                    pass
             else:
                 out = _room_claims.release_task(c, item_id, actor_id)
         else:
@@ -560,6 +575,11 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             if actor_id and action == "start":
                 from app.room.claims import assert_doing
                 assert_doing(c, item_id, actor_id)
+                try:
+                    from app.room import inbox as _rinbox
+                    _rinbox.ack_by_task(c, eff_chain, item_id, actor_id=actor_id)
+                except Exception:
+                    pass
             if actor_id and action in ("done", "cancel"):
                 from app.room.claims import assert_done
                 assert_done(c, item_id, actor_id, author_kind, chain_id=chain_id or "")
@@ -580,6 +600,18 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                     exp_val = parse_ttl(ttl=ttl, expires_at=expires_at)
                     sets.append("expires_at=?"); vals.append(exp_val)
                 c.execute(f"UPDATE board_items SET {', '.join(sets)} WHERE item_id=?", vals + [item_id])
+                if waiting_for and waiting_for.strip().lower() not in ("-", "any"):
+                    try:
+                        from app.room import inbox as _rinbox
+                        _rinbox.enqueue_board_handoff(
+                            c, chain_id=eff_chain, from_actor=actor_id or author_kind or "board",
+                            waiting_for=waiting_for, task_id=item_id,
+                            title=title or (row[1] if row else item_id),
+                            body=text or (row[2] if row else ""),
+                            prio=priority or 2, author_kind=author_kind,
+                        )
+                    except Exception as _iex:
+                        print(f"[room_inbox] handoff on update skipped: {type(_iex).__name__}", flush=True)
             elif action == "remove":
                 # Board removal never touches access_registry. That table has no agent delete.
                 c.execute("UPDATE board_items SET removed=1, updated_at=datetime('now') WHERE item_id=?", (item_id,))
@@ -606,6 +638,11 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 except Exception as _e1:
                     print(f"[source_links] board done: {_e1}", flush=True)
                 out = {"result": res, "result_event": ev, "closed_by": who, "closed_at": stamp}
+                try:
+                    from app.room import inbox as _rinbox
+                    _rinbox.ack_by_task(c, eff_chain, item_id, actor_id=actor_id, close_all=True)
+                except Exception:
+                    pass
                 opn = c.execute("SELECT item_id FROM board_items WHERE parent_id=? AND removed=0 AND status IN ('todo','doing','blocked','open','in_progress')", (item_id,)).fetchall()
                 if opn:
                     out["warning"] = "open subtasks: " + ", ".join(r[0] for r in opn)
@@ -619,6 +656,11 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 c.execute("UPDATE board_items SET status='cancelled', result=?, result_event=?, waiting_for='', closed_by=?, closed_at=?, claimed_by='', lease_until='', updated_at=? WHERE item_id=?",
                           (res, ev, who, stamp, stamp, item_id))
                 out = {"result": res, "result_event": ev, "closed_by": who, "closed_at": stamp}
+                try:
+                    from app.room import inbox as _rinbox
+                    _rinbox.ack_by_task(c, eff_chain, item_id, actor_id=actor_id, close_all=True)
+                except Exception:
+                    pass
             else:
                 st = {"start": "doing", "block": "blocked", "park": "parked", "reopen": "todo"}[action]
                 wf = waiting_for or (text if action == "block" else "")
@@ -1414,6 +1456,13 @@ def parse_note(raw):
                 return {"op": "waiting", "text": s.split(":", 1)[1].strip()}
         except Exception:
             pass
+    try:
+        from app.room.inbox import parse_inbox_note as _parse_inbox
+        _ibx = _parse_inbox(s)
+        if _ibx:
+            return _ibx
+    except Exception:
+        pass
     if re.match(r"^unpin\b", low):
         return {"op": "unpin"}
     pin_m = re.match(r"^pin(?:\s+([a-z0-9_-]{1,24}))?\s*$", s, re.I)
@@ -1688,6 +1737,18 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
     mutating = parsed["op"] != "noop"
     if mutating and has_agents and (implicit or not (actor_id or "").strip()):
         return _block("IDENTIFY_REQUIRED", code="IDENTIFY_REQUIRED")
+    if parsed["op"] in ("inbox_to", "inbox_re"):
+        if not (parsed.get("text") or "").strip():
+            return _block("inbox message body cannot be empty")
+        try:
+            from app.room.inbox import contains_secret as _ibx_secret
+            if _ibx_secret(parsed.get("text") or ""):
+                return _block("inbox rejects raw secrets; use [vault:name]")
+        except Exception:
+            pass
+        return None
+    if parsed["op"] == "inbox_ack":
+        return None
     if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or "", chain_id=ch_opt):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
     if parsed["op"] == "pin" and parsed.get("project") and not _clean_project(parsed.get("project") or ""):
@@ -1789,6 +1850,33 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
             if _SECRET_NOTE.search(text):
                 return {"project": project, "op": "conn", "error": "connections line rejects secrets, tokens and addresses"}
             res = act(uid, _conn_id(project), "update", text=text[:500], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
+        elif parsed["op"] in ("inbox_to", "inbox_re", "inbox_ack"):
+            from app.room import inbox as _rinbox
+            c = _conn(uid)
+            try:
+                eff_ch = ch_opt or ""
+                sender = actor_id or session_id or "agent"
+                if parsed["op"] == "inbox_to":
+                    res = _rinbox.send_message(
+                        c, chain_id=eff_ch, from_actor=sender, to_actor=parsed["target"],
+                        body=parsed.get("text") or "", prio=parsed.get("prio") or 2,
+                        kind="msg", author_kind=author_kind,
+                    )
+                elif parsed["op"] == "inbox_re":
+                    res = _rinbox.reply_message(
+                        c, chain_id=eff_ch, from_actor=sender, reply_to=parsed["reply_to"],
+                        body=parsed.get("text") or "", prio=parsed.get("prio") or 2,
+                        author_kind=author_kind,
+                    )
+                else:
+                    n_acked = _rinbox.ack_messages(c, chain_id=eff_ch, actor_id=sender, ack_spec=parsed.get("ack") or "")
+                    res = {"ok": True, "acked": n_acked}
+            finally:
+                c.close()
+            if isinstance(res, dict) and res.get("ok") is False:
+                return {"project": project, "op": parsed["op"], "error": res.get("message") or res.get("error") or "inbox error"}
+            if isinstance(res, dict) and res.get("warning"):
+                return {"project": project, "op": parsed["op"], "result": res, "warning": res["warning"]}
         else:
             res = {"op": parsed["op"]}
     except (ValueError, KeyError) as exc:
@@ -2313,7 +2401,7 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
 def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id="s", msg_ref="",
                actor_id="", implicit=False, has_agents=False, chain_id="", key_id="", author_kind="agent",
                source="", compressed=False, context_state="", event_id="", draft="", answer="", compact=False,
-               map_update=""):
+               map_update="", ack=""):
     """Attach the board slice after a turn response. A blocked note is left untouched."""
     if not isinstance(payload, dict) or not uid or payload.get("board_note_blocked"):
         return payload
@@ -2347,6 +2435,32 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
                 )
                 if isinstance(wrote, dict) and wrote.get("error"):
                     payload["board_error"] = wrote["error"]
+                if isinstance(wrote, dict) and wrote.get("warning"):
+                    payload["room_warning"] = wrote["warning"]
+        if str(ack or "").strip():
+            try:
+                from app.room import inbox as _rinbox
+                _ack_all, _ack_ids = _rinbox.parse_ack_ids(ack)
+                if _ack_all or _ack_ids:
+                    _ic = _conn(uid)
+                    try:
+                        _rinbox.ack_messages(_ic, ch_opt or "", actor_id or "", ack)
+                    finally:
+                        _ic.close()
+            except Exception as _aex:
+                print("[room_inbox] ack skipped: %s" % type(_aex).__name__, flush=True)
+        if context and not saving and actor_id:
+            try:
+                from app.room import inbox as _rinbox
+                _ic = _conn(uid)
+                try:
+                    _ibx_lines = _rinbox.fetch_for_turn(_ic, ch_opt or "", actor_id, is_context_turn=True)
+                finally:
+                    _ic.close()
+                if _ibx_lines:
+                    payload["inbox"] = _ibx_lines
+            except Exception as _fex:
+                print("[room_inbox] fetch skipped: %s" % type(_fex).__name__, flush=True)
         note_n = coerce_note(note, source)
         st = _sess_load(uid, session_id, chain_id=ch_opt)
         project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)

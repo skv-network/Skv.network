@@ -178,8 +178,42 @@ def ensure(conn):
     _add(conn, "event_metadata", EVENT_COLUMNS)
     _add(conn, "board_items", BOARD_COLUMNS)
     _add(conn, "board_history", HISTORY_COLUMNS)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS room_inbox (
+            msg_id TEXT PRIMARY KEY,
+            chain_id TEXT NOT NULL,
+            to_actor TEXT NOT NULL,
+            from_actor TEXT NOT NULL,
+            prio INTEGER NOT NULL DEFAULT 2,
+            kind TEXT NOT NULL DEFAULT 'msg',
+            body TEXT NOT NULL,
+            task_id TEXT DEFAULT '',
+            reply_to TEXT DEFAULT '',
+            hop_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'open',
+            leased_by TEXT DEFAULT '',
+            leased_until TEXT DEFAULT '',
+            delivery_n INTEGER NOT NULL DEFAULT 0,
+            idem_hash TEXT DEFAULT '',
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            acked_at TEXT DEFAULT '',
+            acked_by TEXT DEFAULT '')"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS room_inbox_acks (
+            msg_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'leased',
+            leased_until TEXT DEFAULT '',
+            delivery_n INTEGER NOT NULL DEFAULT 0,
+            acked_at TEXT DEFAULT '',
+            PRIMARY KEY (msg_id, actor_id))"""
+    )
     try:
         conn.execute("CREATE INDEX IF NOT EXISTS ix_board_proj_st ON board_items(removed, project, status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_room_inbox_active ON room_inbox(chain_id, status, to_actor, prio, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_room_inbox_task ON room_inbox(chain_id, task_id)")
     except sqlite3.Error:
         pass
     conn.commit()

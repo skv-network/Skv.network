@@ -166,7 +166,7 @@ def memory_consult(
         hits = _hits(query, 8, lines)
         return _dumps({"legacy": "memory_consult is legacy: use turn(user_message, draft) every turn (or memory_search)",
                        "hits": hits, "n": len(hits), "sensitive": "items with sensitive=true state a secret-like value: do not repeat it unless the user asks", "order": "newest first; entity-match items come from exact keyword recall (RU/EN) and are never dropped by the relevance cut; superseded_by marks older/contradicted entries",
-                       "full_text": "memory_get(event_id=event_id)", "next_seal": SEAL_FMT.format(n=_last_seal() + 1)})
+                       "full_text": "memory_search(event_id=event_id)", "next_seal": SEAL_FMT.format(n=_last_seal() + 1)})
     data = _req("POST", "/memory", body)
     if isinstance(data, dict):
         try:
@@ -258,8 +258,67 @@ def _run_deep_search(query: str, search_as: Union[list, str] = "", since: str = 
     return _dumps(out)
 
 
-def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = "", offset: int = 0, since: str = "", until: str = "", exclude_imports: bool = False, source: str = "", search_as: Union[list, str] = "", agents: str = "", agent_token: str = "", session_id: str = "", focus_event_id: str = "", budget_tokens: int = 0, date: str = "", time: str = "", limit: int = 0, deep: bool = False) -> str:
-    """Search memory for the event, not the user's question. Pass deep=true for deeper recall if fast search misses."""
+def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = "", offset: int = 0, since: str = "", until: str = "", exclude_imports: bool = False, source: str = "", search_as: Union[list, str] = "", agents: str = "", agent_token: str = "", session_id: str = "", focus_event_id: str = "", budget_tokens: int = 0, date: str = "", time: str = "", limit: int = 0, deep: bool = False, event_id: str = "", radius: int = 0) -> str:
+    """Search memory for the event, not the user's question. Pass event_id=<ev> (and optional radius=1) for full untrimmed text, or deep=true for deeper recall if fast search misses."""
+    if str(event_id or "").strip():
+        _agent_choice("search")
+        if _room_local():
+            _room_stopped = _room_block(agent_token, session_id)
+            if _room_stopped:
+                return _room_stopped
+        eid = _full_eid(event_id)
+        if not eid:
+            return _dumps({"ok": False, "error": "event_id is required"})
+        try:
+            rad = max(0, min(int(radius or 0), 4))
+        except (TypeError, ValueError):
+            rad = 0
+        res = _req("POST", "/search", _uid_body({"event_id": eid, "radius": rad}))
+        if not isinstance(res, dict) or (res.get("ok") is False and not res.get("full_text") and not res.get("results")):
+            from urllib.parse import quote
+            res = _req("GET", "/event/" + quote(eid, safe=""), params={"radius": rad})
+        if not isinstance(res, dict):
+            return _dumps({"ok": False, "error": "event lookup failed", "event_id": eid})
+        if res.get("ok") is False and not res.get("full_text") and not res.get("results"):
+            return _dumps(res)
+        if "results" in res and res.get("mode") == "event_lookup":
+            return _dumps(res)
+        full_text = res.get("full_text") or res.get("essence") or ""
+        ev_id = res.get("event_id") or eid
+        ev_short = res.get("ev") or _sid(ev_id)
+        hit = {
+            "event_id": ev_id,
+            "id": ev_id,
+            "ev": ev_short,
+            "date": res.get("time"),
+            "score": 1.0,
+            "source": "event_lookup",
+            "summary": full_text,
+            "content": full_text,
+            "full_text": full_text,
+            "archived": bool(res.get("archived")),
+            "essence": res.get("essence") or "",
+            "truncated": False,
+        }
+        if rad > 0:
+            hit["neighbours"] = res.get("neighbours") or []
+        out_ev: dict[str, Any] = {
+            "ok": True,
+            "mode": "event_lookup",
+            "event_id": ev_id,
+            "ev": ev_short,
+            "time": res.get("time"),
+            "full_text": full_text,
+            "archived": bool(res.get("archived")),
+            "essence": res.get("essence") or "",
+            "results": [hit],
+            "hits": [hit],
+            "n": 1,
+            "reliable_matches": True,
+        }
+        if rad > 0:
+            out_ev["neighbours"] = res.get("neighbours") or []
+        return _dumps(out_ev)
     if deep:
         if _room_local():
             _room_stopped = _room_block(agent_token, session_id)
@@ -498,7 +557,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
         if not hits:
             out["status"] = "not_found"; out["agent_must"] = "Say you do not know. Do not invent a fact."
         else:
-            out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_get(event_id=<ev>)"
+            out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_search(event_id=<ev>, radius=1)"
         return _dumps(out)
     if focus_id:
         r = _req("POST", "/memory/source", _uid_body({"query": focus_id, "query_text": focus_id}))
@@ -507,7 +566,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
             r["related_event_ids"] = [_sh(e) for e in r.get("related_event_ids") or []]
             r["sources"] = [{"ev": _sh(x.get("event_id")), "date": x.get("date"), "text": _shrink(x.get("text") or "", 200)} for x in r.get("sources") or []]
             r["text"] = _shrink(r.get("text") or "", 700)
-            r["next"] = "Cite as [ev:<ev>]. more around #1: memory_get(event_id=<ev>)"
+            r["next"] = "Cite as [ev:<ev>]. more around #1: memory_search(event_id=<ev>, radius=1)"
             if len(r["source_event_ids"]) > 40:
                 r["source_event_ids"] = r["source_event_ids"][:20] + ["..."] + r["source_event_ids"][-20:]
         return _dumps(r)
@@ -535,7 +594,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
     if not any(out.values()):
         out["status"] = "not_found"; out["agent_must"] = "Say you do not know. Do not invent a fact."
     else:
-        out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_get(event_id=<ev>); more results: memory_search(query=..., offset=5)"
+        out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_search(event_id=<ev>, radius=1); more results: memory_search(query=..., offset=5)"
     return _dumps(out)
 
 

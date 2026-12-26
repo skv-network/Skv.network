@@ -15,6 +15,56 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
             pass
     if not req.user_id:
         raise HTTPException(status_code=422, detail="user_id or API key required")
+    _ev_lookup = str(getattr(req, "event_id", None) or "").strip()
+    if _ev_lookup:
+        from app.event_id_guard import validate_event_id as _validate_event_id
+        try:
+            _full_eid = _validate_event_id(_ev_lookup, req.user_id)
+        except PermissionError as _pe:
+            raise HTTPException(status_code=403, detail=str(_pe))
+        except ValueError as _ve:
+            raise HTTPException(status_code=422, detail=str(_ve))
+        try:
+            _rad = max(0, min(int(getattr(req, "radius", 0) or 0), 4))
+        except (TypeError, ValueError):
+            _rad = 0
+        from app.routers.v7.memory_events import get_event_detail as _get_event_detail
+        _detail = await _get_event_detail(_full_eid, radius=_rad)
+        _full_text = _detail.get("full_text") or _detail.get("essence") or ""
+        _hit = {
+            "event_id": _detail.get("event_id") or _full_eid,
+            "id": _detail.get("event_id") or _full_eid,
+            "ev": _detail.get("ev") or _full_eid.split("::")[-1],
+            "date": _detail.get("time"),
+            "score": 1.0,
+            "source": "event_lookup",
+            "summary": _full_text,
+            "content": _full_text,
+            "full_text": _full_text,
+            "archived": bool(_detail.get("archived")),
+            "essence": _detail.get("essence") or "",
+            "metadata": {"time_str": _detail.get("time")},
+            "truncated": False,
+        }
+        if _rad > 0:
+            _hit["neighbours"] = _detail.get("neighbours") or []
+        _resp_ev = {
+            "ok": True,
+            "mode": "event_lookup",
+            "event_id": _hit["event_id"],
+            "ev": _hit["ev"],
+            "time": _detail.get("time"),
+            "full_text": _full_text,
+            "archived": _hit["archived"],
+            "essence": _hit["essence"],
+            "results": [_hit],
+            "hits": [_hit],
+            "n": 1,
+            "reliable_matches": True,
+        }
+        if _rad > 0:
+            _resp_ev["neighbours"] = _detail.get("neighbours") or []
+        return _resp_ev
     if not req.query_vector or len(req.query_vector) != 768:
         # no/invalid vector used to crash the worker inside HNSW (502); text goes through semantic+FTS
         _date = getattr(req, "date", None)

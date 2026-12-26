@@ -870,7 +870,7 @@ def _board_gate(key, user, note, saving, source, agent_token, session_id, user_m
         return None
 
 
-def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update=""):
+def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update="", ack=""):
     if not isinstance(res, dict) or res.get("board_note_blocked"):
         return res
     try:
@@ -880,8 +880,9 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         if not uid or not _bd.shelf_exists(uid):
             return res
         mutating = bool(str(map_update or "").strip()) or _bd.parse_note(_bd.coerce_note(note, source)).get("op") != "noop"
-        who = _board_who(key, agent_token, session_id) if mutating else {
-            "actor": "", "implicit": not bool(str(agent_token or "").strip()), "has_agents": False,
+        has_token = bool(str(agent_token or "").strip())
+        who = _board_who(key, agent_token, session_id) if (mutating or has_token) else {
+            "actor": "", "implicit": True, "has_agents": False,
             "chain": (info or {}).get("chain_id") or "", "key_id": (info or {}).get("key_id") or "", "role": "",
         }
         painted = _bd.paint_turn(
@@ -892,7 +893,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
             author_kind="human" if who.get("role") == "human" else "agent", source=source or "",
             compressed=bool(compressed), context_state=context_state or "",
             event_id=res.get("event_id") or "", draft=draft or "", answer=answer or "",
-            map_update=str(map_update or ""),
+            map_update=str(map_update or ""), ack=str(ack or ""),
         )
         if isinstance(painted, dict) and isinstance(painted.get("step_one_context"), dict):
             s1 = painted["step_one_context"]
@@ -1015,7 +1016,13 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source=source, task_done=bool(task_done))
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
-            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update)
+            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update, ack=ack)
+            if isinstance(res, dict):
+                try:
+                    from app.turn_layer import polish_json as _polish_json
+                    _polish_json(res)
+                except Exception:
+                    pass
             _ans_txt = str(answer or draft or "").strip()
             if _ans_txt and isinstance(res, dict):
                 try:
@@ -1237,7 +1244,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             pass
         return payload
 
-    _ack = bool(const_ack) or (str(ack or "").strip().lower() == "const")
+    _ack = bool(const_ack) or ("const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()])
     _reset = bool(context_reset)
     _wrote = bool(draft)
     def _hb(res):
