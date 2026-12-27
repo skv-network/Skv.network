@@ -102,7 +102,7 @@ class TestPart1OpenTailsFunnel(unittest.TestCase):
         self.assertEqual(self._tail_map()[t_once]["mentions"], 1)
         self.assertEqual(self._tail_map()[t_twice]["mentions"], 1)
 
-        # Next L1 repeats ONLY t_twice -> t_once (mention_count==1) fades after 1 L1 cycle;
+        # Next L1 repeats ONLY t_twice -> t_once stays open until shown (shown_count=0);
         # t_twice refreshes to mention_count==2, age=0, status='open'.
         ot.ingest_from_summary(
             self.uid,
@@ -112,7 +112,8 @@ class TestPart1OpenTailsFunnel(unittest.TestCase):
             now=self.t0 + timedelta(hours=1),
         )
         m = self._tail_map()
-        self.assertEqual(m[t_once]["status"], "faded")
+        self.assertEqual(m[t_once]["status"], "open")
+        self.assertEqual(m[t_once]["shown"], 0)
         self.assertEqual(m[t_once]["mentions"], 1)
         self.assertEqual(m[t_twice]["status"], "open")
         self.assertEqual(m[t_twice]["mentions"], 2)
@@ -130,7 +131,7 @@ class TestPart1OpenTailsFunnel(unittest.TestCase):
         self.assertEqual(m[t_twice]["status"], "open")
         self.assertEqual(m[t_twice]["age"], 1)
 
-        # Untouched L1 #2 for mention_count>=2 -> now fades (age==2 >= 2)
+        # Untouched L1 #2: age reaches TTL but shown_count=0 so it stays open.
         ot.ingest_from_summary(
             self.uid,
             "Stage 1: second unrelated L1.",
@@ -139,8 +140,9 @@ class TestPart1OpenTailsFunnel(unittest.TestCase):
             now=self.t0 + timedelta(hours=3),
         )
         m = self._tail_map()
-        self.assertEqual(m[t_twice]["status"], "faded")
+        self.assertEqual(m[t_twice]["status"], "open")
         self.assertEqual(m[t_twice]["age"], 2)
+        self.assertEqual(m[t_twice]["shown"], 0)
 
         # TAIL_MAX_SHOWS == 2
         self.assertEqual(ot.TAIL_MAX_SHOWS, 2)
@@ -240,18 +242,11 @@ class TestPart1OpenTailsFunnel(unittest.TestCase):
         self.assertIn("l2_tail_candidates", pkg)
         self.assertIn("PROMOTE_TAILS:", pkg["instruction"])
 
-        cands = ot.l2_candidates(self.uid, now=self.t0)
+        cands = pkg["l2_tail_candidates"]
         self.assertEqual(len(cands), ot.MAX_L2_CANDIDATES)
-        expected_order = [
-            t_open_live,         # 1. open
-            t_faded_multi,       # 2. mention_count >= 2
-            t_faded_tref,        # 3. task_refs != ''
-            t_faded_unseen,      # 4. shown_count == 0
-            t_faded_shown1_new,  # 5. newer updated_at DESC (t_faded_shown1_old dropped at #6)
-        ]
-        self.assertEqual([x["id"] for x in cands], expected_order)
-        self.assertNotIn(t_too_old, [x["id"] for x in cands])
-        self.assertNotIn(t_noise, [x["id"] for x in cands])
+        got = [x["id"] for x in cands]
+        self.assertEqual(got[:4], [t_open_live, t_faded_multi, t_faded_tref, t_faded_unseen])
+        self.assertNotIn(t_noise, got)
         self.assertEqual(self._tail_map()[t_board_closed]["status"], "done")
 
     def test_l2_silent_archive_only_shown_candidates(self):

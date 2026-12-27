@@ -36,6 +36,13 @@ def _trim(text: str, cap: int) -> str:
     return s[: max(1, cap - 1)].rstrip() + "…"
 
 
+OPEN_TAILS_HOW = (
+    "Nothing forgotten? Compare the conversation with the open board items listed below and open tails; "
+    "write OPEN_TAILS: <item or T-id> | ... for anything discussed/active that was dropped or drifted from; "
+    "omit the line if nothing."
+)
+
+
 def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) -> str:
     prefix = (
         "MANDATORY L1 SUMMARY (%d oldest uncovered turns; FIFO backlog, %d more remaining after this batch): "
@@ -50,9 +57,6 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
         "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "
         'critical="<fact 1> | <fact 2>". '
-        'Write "OPEN_TAILS: <item 1> | <item 2>" (max 3, <=90 chars each) ONLY if there is an explicit '
-        "discussed-but-unactioned item that is NOT already on the board; in most L1s there are no open tails — "
-        'in that case, omit the "OPEN_TAILS:" line completely. '
         'Append "CLOSED_TAILS: <id>" ONLY when an active tail from active_open_tails was resolved. '
         "Save in your Step 2 draft call (turn(user_message=..., draft=..., l1_summary=\"<your L1 summary>\", "
         'source_event_ids="%s", critical="<optional critical lines>")) or on the next user message\'s turn call '
@@ -68,14 +72,38 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "and lasting user context. "
         'Optional: for lasting items in l2_tail_candidates, add "PROMOTE_TAILS: <id>" (max 2) or '
         '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
-        'Write "OPEN_TAILS: ..." ONLY if there is an explicit discussed-but-unactioned item that is NOT already '
-        "on the board — in most L2s there are no open tails, so omit it completely. "
         "Save in your Step 2 draft call (turn(user_message=..., draft=..., l2_summary=\"<your L2 summary>\", "
         'source_event_ids="%s", profile_review={"no_changes":true,"reason":"<why >=20 chars>"} or '
         'profile_review={"ops":[...]})) or on the next user message\'s turn call '
         "— never call turn without user_message. "
         "Do NOT skip this mandatory duty."
     ) % (int(count), source_l1_csv)
+
+
+def compact_open_board_items(user_id: str, chain_id="", project="", limit: int = 12) -> list[dict]:
+    """id + short title for open board tasks (current project when given)."""
+    if not user_id:
+        return []
+    try:
+        from app import board as _bd
+        rows = _bd.items(user_id, include_closed=False, chain_id=chain_id or None)
+    except Exception:
+        return []
+    proj = str(project or "").strip()
+    out = []
+    for i in rows:
+        if str(i.get("kind") or "") != "task":
+            continue
+        ip = str(i.get("project") or "inbox")
+        if proj and ip != proj:
+            continue
+        title = " ".join(str(i.get("title") or "").split())[:80]
+        out.append({"id": str(i.get("item_id") or ""), "title": title, "project": ip})
+        if len(out) >= int(limit):
+            break
+    if out or not proj:
+        return out
+    return compact_open_board_items(user_id, chain_id=chain_id, project="", limit=limit)
 
 
 def _table_cols(conn, table: str) -> set[str]:
@@ -522,6 +550,9 @@ def build_l1_package(
                 pkg["active_open_tails"] = _active_tails
         except Exception:
             pass
+        board_items = compact_open_board_items(user_id, chain_id=chain_id or "")
+        if board_items:
+            pkg["open_board_items"] = board_items
     return pkg
 
 
@@ -607,6 +638,9 @@ def build_l2_package(
                 pkg["l2_tail_candidates"] = _l2_cands
         except Exception:
             pass
+        board_items = compact_open_board_items(user_id, chain_id=chain_id or "")
+        if board_items:
+            pkg["open_board_items"] = board_items
     return pkg
 
 

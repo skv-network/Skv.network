@@ -685,8 +685,16 @@ def _render(item, state, queued, author=""):
     reminded = int((state.get("miss") or {}).get(kind) or 0)
     draft = {}
     if kind in ("l1", "l2", "rejected"):
+        how = list(item.get("how") or _how(2 if kind == "l2" else 1))
+        if kind in ("l1", "l2"):
+            try:
+                from app.summary_package import OPEN_TAILS_HOW as _OTH
+                if _OTH not in how:
+                    how.append(_OTH)
+            except Exception:
+                pass
         draft = {
-            "how": item.get("how") or _how(2 if kind == "l2" else 1),
+            "how": how,
             "marks": list(item.get("marks") or []),
             "source_event_ids": list(item.get("source_event_ids") or []),
         }
@@ -700,6 +708,8 @@ def _render(item, state, queued, author=""):
             draft["instruction"] = pkg.get("instruction") or ""
             if pkg.get("active_open_tails"):
                 draft["active_open_tails"] = list(pkg["active_open_tails"])
+            if pkg.get("open_board_items"):
+                draft["open_board_items"] = list(pkg["open_board_items"])
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True
@@ -708,6 +718,8 @@ def _render(item, state, queued, author=""):
             draft["instruction"] = pkg.get("instruction") or ""
             if pkg.get("l2_tail_candidates"):
                 draft["l2_tail_candidates"] = list(pkg["l2_tail_candidates"])
+            if pkg.get("open_board_items"):
+                draft["open_board_items"] = list(pkg["open_board_items"])
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}

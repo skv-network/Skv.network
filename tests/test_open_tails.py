@@ -60,14 +60,14 @@ class TestOpenTails(unittest.TestCase):
     # 2. L1/L2 instructions (Amendment 1) & omit-when-empty in packages
     def test_l1_l2_instructions_and_packages(self):
         l1_inst = sp.l1_instruction(10, "e1,e2")
-        self.assertIn("OPEN_TAILS:", l1_inst)
-        self.assertIn("ONLY if there is an explicit discussed-but-unactioned item", l1_inst)
-        self.assertIn("omit the", l1_inst)
+        self.assertNotIn("ONLY if there is an explicit", l1_inst)
         self.assertIn("CLOSED_TAILS:", l1_inst)
+        self.assertIn("Nothing forgotten?", sp.OPEN_TAILS_HOW)
+        self.assertIn("T-id", sp.OPEN_TAILS_HOW)
 
         l2_inst = sp.l2_instruction(10, "l1:1,l1:2")
         self.assertIn("CLOSED_TAILS:", l2_inst)
-        self.assertIn("omit it completely", l2_inst)
+        self.assertNotIn("ONLY if there is an explicit", l2_inst)
 
         # Build a minimal event DB to test build_l1_package with and without active_open_tails
         c = shelves.connect(self.uid)
@@ -173,6 +173,11 @@ class TestOpenTails(unittest.TestCase):
         tid_ok, act_ok = ot.add_tail(self.uid, "закрыть T184 после проверки деплоя", project="skv", now=self.t0)
         self.assertEqual(act_ok, "added")
         self.assertTrue(tid_ok.startswith("tl_"))
+
+        # Drifted open board work cited by T-id is allowed.
+        tid_drift, act_drift = ot.add_tail(self.uid, "T184 drifted after the deploy check", project="skv", now=self.t0)
+        self.assertEqual(act_drift, "added")
+        self.assertTrue(tid_drift.startswith("tl_"))
 
     # 6. Auto-close on board done/cancel & auto-promote on board add
     def test_board_act_hooks_auto_close_and_promote(self):
@@ -289,16 +294,19 @@ class TestOpenTails(unittest.TestCase):
         faded_n = ot.expire_stale(self.uid, now=self.t0 + timedelta(minutes=20))
         self.assertEqual(faded_n, 3)
 
-        # Remaining 2 single-mention open tails fade after 1 L1 cycle
+        # Remaining 2 single-mention open tails were never shown: they stay open.
         ot.ingest_from_summary(self.uid, "Обычный L1 номер 0", is_l1=True, now=self.t0 + timedelta(hours=1))
-        self.assertEqual(ot.active_for_review(self.uid, now=self.t0 + timedelta(hours=5)), [])
+        leftover = ot.active_for_review(self.uid, now=self.t0 + timedelta(hours=5))
+        self.assertEqual(len(leftover), 2)
 
-        # 7-day TTL fade
+        # 7-day TTL does not fade a tail that was never shown.
         tid_old, _ = ot.add_tail(self.uid, "старый хвост недельной давности", now=self.t0)
-        self.assertEqual(len(ot.active_for_review(self.uid, now=self.t0 + timedelta(days=6))), 1)
-        self.assertEqual(ot.active_for_review(self.uid, now=self.t0 + timedelta(days=7, seconds=1)), [])
+        self.assertGreaterEqual(len(ot.active_for_review(self.uid, now=self.t0 + timedelta(days=6))), 1)
+        still = {r["id"] for r in ot.active_for_review(self.uid, now=self.t0 + timedelta(days=7, seconds=1))}
+        self.assertIn(tid_old, still)
         rows = {r[0]: r for r in self._all_rows()}
-        self.assertEqual(rows[tid_old][4], "faded")
+        self.assertEqual(rows[tid_old][4], "open")
+        self.assertEqual(rows[tid_old][7], 0)
 
     # 10. 0 tokens on normal mid-task turns & Step 2; surfacing on 4 boundary triggers + cooldown/fatigue
     def test_boundary_triggers_zero_noise_and_fatigue(self):

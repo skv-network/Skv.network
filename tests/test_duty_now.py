@@ -238,7 +238,10 @@ class DutyNow(unittest.TestCase):
         before = len(json.dumps(fat, ensure_ascii=False))
         out = D.apply(json.loads(json.dumps(fat)), {"state": {}, "message": "hi"})
         after = len(json.dumps(out, ensure_ascii=False))
-        self.assertLess(after, before)
+        from app.summary_package import OPEN_TAILS_HOW
+        # Duplicate blocks drop; OPEN_TAILS how is added whole (never trimmed).
+        self.assertLess(after, before + len(OPEN_TAILS_HOW) + 80)
+        self.assertNotIn("profile_check", out)
         self.assertIn("duty_now", out)
 
     def test_finish_rate_hint_across_http_and_shared_db(self):

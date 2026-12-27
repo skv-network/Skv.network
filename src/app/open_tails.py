@@ -45,7 +45,7 @@ _OPEN_TAILS_LINE_RE = re.compile(r"(?im)^\s*OPEN_TAILS\s*:\s*(.+?)\s*$")
 _CLOSED_TAILS_LINE_RE = re.compile(r"(?im)^\s*CLOSED_TAILS\s*:\s*(.+?)\s*$")
 _PROMOTE_TAILS_LINE_RE = re.compile(r"(?im)^\s*PROMOTE_TAILS\s*:\s*(.+?)\s*$")
 _TAIL_ID_RE = re.compile(r"\btl_[a-f0-9]{6}\b", re.I)
-_TASK_ID_RE = re.compile(r"\bT\d+\b")
+_TASK_ID_RE = re.compile(r"\bT[A-Za-z0-9_]{1,40}\b")
 
 _CLOSE_TASK_VERB_RE = re.compile(
     r"(?i)(?:\b(?:close|done|finish|complete|mark\s+done|cancel)\b|"
@@ -271,11 +271,8 @@ def _board_suppression_resolution(
         if bstatus in _CLOSED_BOARD_STATUSES:
             return "done", ""
         if bstatus in _OPEN_BOARD_STATUSES:
-            if has_close_verb:
-                continue
-            btoks = _tokenize(f"{brow[2]} {brow[3]} {brow[0]}")
-            if _jaccard(tokens, btoks) >= DEDUP_JACCARD:
-                return "promoted", str(brow[0])
+            # Explicit T-id citation is allowed (drifted/dropped board work).
+            continue
 
     # 2. Token-based Jaccard dedup against all open board items in the same chain.
     for item_id, kind, title, body, bstatus in rows:
@@ -360,14 +357,14 @@ def expire_stale(c_or_uid, chain_id: str | None = None, now: Any = None) -> int:
             ch = _norm_chain(chain_id)
             cur = c.execute(
                 "UPDATE open_tails SET status='faded' "
-                f"WHERE status='open' AND chain_id=? AND ("
+                f"WHERE status='open' AND COALESCE(shown_count, 0) >= 1 AND chain_id=? AND ("
                 f"updated_at <= ? OR {age_clause} OR shown_count >= ?)",
                 (ch, cutoff_str, TAIL_TTL_L1_SINGLE, TAIL_TTL_L1_PERSISTENT, TAIL_MAX_SHOWS),
             )
         else:
             cur = c.execute(
                 "UPDATE open_tails SET status='faded' "
-                f"WHERE status='open' AND ("
+                f"WHERE status='open' AND COALESCE(shown_count, 0) >= 1 AND ("
                 f"updated_at <= ? OR {age_clause} OR shown_count >= ?)",
                 (cutoff_str, TAIL_TTL_L1_SINGLE, TAIL_TTL_L1_PERSISTENT, TAIL_MAX_SHOWS),
             )
@@ -675,7 +672,25 @@ def ingest_from_summary(
                     "status='faded' OR (status='open' AND l1_cycles_age >= 1))",
                     (ch,),
                 ).fetchall()
-                to_archive = [str(r[0]) for r in cand_rows if str(r[0]) not in keep_ids and str(r[0]) in shown]
+                if shown:
+                    c.execute(
+                        "UPDATE open_tails SET shown_count=CASE WHEN COALESCE(shown_count,0)<1 THEN 1 ELSE shown_count END "
+                        "WHERE id IN (%s)" % ",".join("?" * len(shown)),
+                        list(shown),
+                    )
+                shown_n = {
+                    str(r[0]): int(r[1] or 0)
+                    for r in c.execute(
+                        "SELECT id, COALESCE(shown_count, 0) FROM open_tails WHERE chain_id=?", (ch,)
+                    ).fetchall()
+                }
+                to_archive = [
+                    str(r[0])
+                    for r in cand_rows
+                    if str(r[0]) not in keep_ids
+                    and str(r[0]) in shown
+                    and shown_n.get(str(r[0]), 0) >= 1
+                ]
                 if to_archive:
                     q = "UPDATE open_tails SET status='archived', updated_at=? WHERE id IN (%s)" % ",".join(
                         "?" * len(to_archive)
@@ -791,7 +806,9 @@ def l2_candidates(uid: str, chain_id: str = "", project: str = "", now: Any = No
                 c2.execute("UPDATE open_tails SET l2_shown=0 WHERE chain_id=? AND l2_shown<>0", (ch,))
                 if top:
                     c2.execute(
-                        "UPDATE open_tails SET l2_shown=1 WHERE id IN (%s)" % ",".join("?" * len(top)),
+                        "UPDATE open_tails SET l2_shown=1, "
+                        "shown_count=CASE WHEN COALESCE(shown_count,0)<1 THEN 1 ELSE shown_count END "
+                        "WHERE id IN (%s)" % ",".join("?" * len(top)),
                         [item[0] for item in top],
                     )
                 c2.commit()

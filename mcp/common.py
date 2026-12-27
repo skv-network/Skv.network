@@ -9,6 +9,8 @@ _L1_L2_KEYS = frozenset({
     "l1", "l2", "recent_l1", "recent_l2",
     "l1_draft", "l2_draft", "l1_summary", "l2_summary", "l1_map", "l2_map",
 })
+# L1/L2 duty instructions must stay whole; shorten the source text, never cut with …(trimmed).
+_DUTY_INSTR_KEYS = frozenset({"do", "instruction", "how"})
 
 
 def _is_l1_l2_text(text: str) -> bool:
@@ -40,7 +42,10 @@ def _shrink(o: Any, cap: int, _protect_l1_l2: bool = False) -> Any:
     if isinstance(o, dict):
         in_l12 = _protect_l1_l2 or _is_l1_l2_dict(o)
         return {
-            k: _shrink(v, cap, _protect_l1_l2=(in_l12 or str(k).lower() in _L1_L2_KEYS))
+            k: (
+                v if str(k).lower() in _DUTY_INSTR_KEYS
+                else _shrink(v, cap, _protect_l1_l2=(in_l12 or str(k).lower() in _L1_L2_KEYS))
+            )
             for k, v in o.items()
         }
     return o
@@ -106,7 +111,10 @@ def _hard_shrink(o: Any, cap: int) -> Any:
     if isinstance(o, list):
         return [_hard_shrink(x, cap) for x in o]
     if isinstance(o, dict):
-        return {k: _hard_shrink(v, cap) for k, v in o.items()}
+        return {
+            k: (v if str(k).lower() in _DUTY_INSTR_KEYS else _hard_shrink(v, cap))
+            for k, v in o.items()
+        }
     return o
 
 
