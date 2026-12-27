@@ -724,6 +724,7 @@ from common import (
     _dumps_step_zero,
     _dumps_skill,
     _dumps,
+    _dumps_turn,
     _dumps_keep,
     _cut_at,
     _chunks,
@@ -2006,15 +2007,11 @@ def _sz_auto_attach(res: str, due: Optional[bool] = None) -> str:
     except Exception as e:
         _sz_seen_mark()
         o["step_zero"] = {"note": SZ_AUTO_NOTE, "error": "auto step_zero failed: %s; call step_zero(page=1)" % str(e)[:120]}
-        return _dumps(o)
+        return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
     _sz_seen_mark(auto=True)
+    # The turn body is not cut to _SZ_AUTO_LIMIT. Step_zero text stays whole, and so does the turn.
     out = {"step_zero": sz, **{k: v for k, v in o.items() if k != "step_zero"}}
-    s = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
-    cap = 2000
-    while len(s) > _SZ_AUTO_LIMIT and cap >= 100:   # trim the turn part, never the step_zero package
-        out = {"step_zero": sz, **{k: _shrink(v, cap) for k, v in o.items() if k != "step_zero"}}
-        s = json.dumps(out, ensure_ascii=False, separators=(",", ":")); cap //= 2
-    return s
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
 def _rate_seal_suffix(duty: str = "", duty_reason: str = "") -> str:
@@ -2274,6 +2271,14 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
     try:
         from app import turn_pack as _tp
         _tp_user, _tp_chain = _turn_user_and_chain()
+        _actor_named = actor or ""
+        try:
+            from app.l1_letter import canonical_actor as _canon_actor
+            _resolved = _canon_actor(_tp_user or _caller_id() or "", actor or "")
+            if _resolved and _resolved != (actor or "") and not str(_resolved).startswith("tok:"):
+                _actor_named = _resolved
+        except Exception:
+            _actor_named = actor or ""
         _ctx = {
             "user": _tp_user or _caller_id() or "",
             "chain": _tp_chain or "",
@@ -2308,7 +2313,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "reminder_status": reminder_status or "",
             "note_event_id": _sid(_tr().get("last_eid") or ""),
             "load_portfolio": True,
-            "actor": actor or "",
+            "actor": _actor_named,
             "harvest": bool(actor),
             "when": when if when not in ("", None) else None,
             "_vaulted": list(_vaulted) if isinstance(_vaulted, list) else [],
@@ -2367,7 +2372,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             o = _duty_shape(o, user_message, session_id, duty_reason, second_turn=bool(second_turn), duplicate_step_one=bool(duplicate_step_one))
             if isinstance(o, dict):
                 o.pop("_mem_v2_done", None)
-        return res if isinstance(res, str) else _dumps(o)
+        return res if isinstance(res, str) else _dumps_turn(o)
     _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     try:
         from app.t89_rules import pin_last as _pin_last
@@ -2390,7 +2395,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             except Exception:
                 o.pop("facts", None)
                 o.pop("memory", None)
-    return _dumps(o)
+    return _dumps_turn(o)
 
 
 def _duty_shape(obj, user_message, session_id, duty_reason, second_turn=False, duplicate_step_one=False):

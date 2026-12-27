@@ -455,7 +455,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
                 _parsed = json.loads(_res_t93)
                 if isinstance(_parsed, dict):
                     _shape_2nd(_parsed, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_parsed.get("event_id") or ""), chain_id=_ch2, strip_context=_had_first_turn)
-                    _res_t93 = _dumps(_parsed)
+                    _res_t93 = _dumps_turn(_parsed)
             elif isinstance(_res_t93, dict):
                 _shape_2nd(_res_t93, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_res_t93.get("event_id") or ""), chain_id=_ch2, strip_context=_had_first_turn)
         except Exception as _exc:
@@ -502,7 +502,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     if _g: return _g
     _blocked = _board_gate(user_message, note, session_id, search_as, agent_token, bool((draft or answer or "").strip()))
     if _blocked:
-        return _dumps(_blocked)
+        return _dumps_turn(_blocked)
     try:
         from app.turn_pack import system_skip_refs as _ssr
         _tw_cover(_ssr(recap))
@@ -530,7 +530,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     if _rc is not None and not (draft or answer) and not _single:
         _recap_body = _with_gap({"mode": "recap", **_rc, "next": "recaps saved; call turn(user_message, answer=<final>) for the current answer"})
         _recap_body = _accept_summary_on_context(_recap_body, session_id, l1_summary, l2_summary, source_event_ids)
-        return _dumps(_recap_body)
+        return _dumps_turn(_recap_body)
     _rsx = {}
     if _single:
         _rdu, _rpr, _rn = _rc.pop("_duties", None), _rc.pop("_prof", None) or {}, _rc.pop("_n_sealed", 0)
@@ -544,7 +544,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     t = _tr()
     t["last_msg"] = user_message or ""; t["last_msg_t"] = _time.time()
     if not draft and event_id:
-        return _dumps({"mode": "event", "event": _req("GET", f"/event/{_full_eid(event_id)}", params={"lines": "all"})})
+        return _dumps_turn({"mode": "event", "event": _req("GET", f"/event/{_full_eid(event_id)}", params={"lines": "all"})})
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
     _now_ctx = _time.time()
     _ref_c = str(msg_ref or "").strip()
@@ -705,8 +705,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         pass
         except Exception:
             pass
-        # Shrink once in _t84_pack after finish() attaches letter_from_past.
-        # An early _dumps can step-4 the payload to seal-only and skip attach.
+        # Step 1 is not sized here. _t84_pack returns _dumps_turn after letter_from_past.
         return json.dumps(_plain, ensure_ascii=False, separators=(",", ":"))
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
@@ -775,7 +774,7 @@ def _turn_core_write(state):
         pc = pc if isinstance(pc, dict) else {"ok": False, "error": "profile precheck failed"}
         _prev = profile_revise_response(profile, pc, profile_review)
         if _prev:
-            return _dumps(_with_gap(_prev))
+            return _dumps_turn(_with_gap(_prev))
     _gloss_revise = False
     try:
         from app import turn_context as _tc_plan
@@ -802,7 +801,7 @@ def _turn_core_write(state):
         t["last_eid"] = eid or t.get("last_eid") or ""
         t["verdict"] = "revise"
         t["last_final"] = clean
-        return _dumps(_with_gap({
+        return _dumps_turn(_with_gap({
             "verdict": "revise", "status": "revise", "saved": bool(eid), "seal": None, "facts": [],
             "event_id": eid or None, "reason": reason, "next": reason,
         }))
@@ -815,7 +814,7 @@ def _turn_core_write(state):
     drawn = [m.group(0) for m in re.finditer(r"🔐\s*SKV[^\n]*", draft or "")]
     gap = (not same) and t.get("seal") is not None and t.get("saved_t") and _time.time() - t["saved_t"] > 0 and bool(drawn)
     if invalid and not _gloss_revise:
-        return _dumps(_with_gap({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
+        return _dumps_turn(_with_gap({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
                        "fixes": ["[ev:%s] does not exist in your memory: remove it, cite a real id from facts, or say the fact is unknown" % x for x in invalid],
                        "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}))
     _ref_clean = str(msg_ref or "").strip()
@@ -1001,7 +1000,7 @@ def _turn_core_render(state):
     except Exception:
         pass
     _HAD_FIRST_TURN.set(bool(state.get("had_first_turn") or r.get("updated")))
-    return _dumps(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
+    return _dumps_turn(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
 
 
 def turn_stats(days: float = 1.0) -> str:

@@ -153,7 +153,22 @@ async def remember(req: RememberRequest, request: Request = None):
     _actor_scope = _actor
     if not _actor_scope and getattr(req, "agent_token", ""):
         import hashlib as _hl
-        _actor_scope = "tok:" + _hl.sha256(str(req.agent_token).encode()).hexdigest()[:16]
+        _raw_tok = str(req.agent_token)
+        _tok_label = "tok:" + _hl.sha256(_raw_tok.encode()).hexdigest()[:16]
+        _named = ""
+        try:
+            from app.l1_letter import canonical_actor as _canon
+            _uid_m = getattr(req, "user_id", "") or ""
+            if _uid_m:
+                _named = _canon(_uid_m, _raw_tok)
+                if not _named or _named == _raw_tok or str(_named).startswith("tok:"):
+                    _named = _canon(_uid_m, _tok_label)
+        except Exception:
+            _named = ""
+        if _named and _named != _raw_tok and not str(_named).startswith("tok:"):
+            _actor_scope = _named
+        else:
+            _actor_scope = _tok_label
     _req_chain_early = ""
     if request is not None:
         try:

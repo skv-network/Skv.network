@@ -234,6 +234,21 @@ def _letter_restore(obj: Any, snap: dict) -> Any:
     return obj
 
 
+def _dumps_turn(obj: Any) -> str:
+    """Turn JSON goes out whole. No _trimmed, no end-cut, no RESP_LIMIT.
+
+    Size belongs at the source (fewer hits, short fields). Duties, letter_from_past,
+    inbox, the seal and memory hits must survive this function unchanged.
+    Other tools still use _dumps.
+    """
+    try:
+        from app.turn_pack import seal_first
+        obj = seal_first(obj)
+    except Exception:
+        pass
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
 def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
     """Valid compact JSON always: over the limit, trim long strings (keeps every key).
 

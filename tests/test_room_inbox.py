@@ -331,6 +331,37 @@ class TestRoomInboxBoardAndTurnIntegration(unittest.TestCase):
         self.assertEqual(len(p_ctx["inbox"]), 1)
         self.assertIn("run pytest now", p_ctx["inbox"][0])
 
+        # Trimmed turn (no mode, no saved) still enqueues "to <agent>: text" and says so.
+        p_bare = board.paint_turn(
+            {"verdict": "pass", "seal": "SKV | #9 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"},
+            self.uid,
+            note="to gemini: count the letters and reply",
+            actor_id="grok-bot",
+            chain_id="ch1",
+            key_id="k1",
+        )
+        self.assertNotIn("board_error", p_bare)
+        self.assertEqual(p_bare["inbox_sent"]["to"], "gemini")
+        self.assertEqual(p_bare["inbox_sent"]["from"], "grok-bot")
+        self.assertTrue(p_bare["inbox_sent"]["msg_id"])
+        self.assertNotIn("_trimmed", p_bare)
+        c = shelves.connect(self.uid)
+        try:
+            row = c.execute(
+                "SELECT from_actor, to_actor, body FROM room_inbox WHERE msg_id=?",
+                (p_bare["inbox_sent"]["msg_id"],),
+            ).fetchone()
+        finally:
+            c.close()
+        self.assertEqual(row[0], "grok-bot")
+        self.assertEqual(row[1], "gemini")
+        self.assertIn("count the letters", row[2])
+
+        p_bad = board.paint_turn(
+            {}, self.uid, note="to gemini:", actor_id="grok-bot", chain_id="ch1", key_id="k1",
+        )
+        self.assertTrue(p_bad.get("board_error"))
+
         # Second turn shape strips 'inbox' if present
         p_2nd = shape_second_turn(
             {"saved": True, "verdict": "pass", "inbox": ["should be stripped"]},

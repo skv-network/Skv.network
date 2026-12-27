@@ -2498,12 +2498,14 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
     saved = payload.get("saved") is True
     mode = str(payload.get("mode") or "")
     context = mode == "context" or mode.startswith("context+")
-    if not saved and not context:
+    note_op = parse_note(coerce_note(note, source)).get("op")
+    inbox_note = note_op in ("inbox_to", "inbox_re", "inbox_ack")
+    # A trimmed payload can lose mode/saved. An inbox note still has to land.
+    if not saved and not context and not inbox_note:
         return payload
     try:
         ch_opt = None if _norm_chain(chain_id) in ("", "session") else _norm_chain(chain_id)
-        note_op = parse_note(coerce_note(note, source)).get("op")
-        if (saved and saving) or (context and note_op not in ("noop", "", None)):
+        if (saved and saving) or (context and note_op not in ("noop", "", None)) or inbox_note:
             _cap_blk = gate_note(
                 uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
                 actor_id=actor_id, user_message=user_message, search_as=search_as,
@@ -2522,6 +2524,20 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
                 )
                 if isinstance(wrote, dict) and wrote.get("error"):
                     payload["board_error"] = wrote["error"]
+                elif isinstance(wrote, dict) and note_op in ("inbox_to", "inbox_re", "inbox_ack"):
+                    res = wrote.get("result") if isinstance(wrote.get("result"), dict) else {}
+                    sent = {"op": note_op, "status": str((res or {}).get("status") or "queued")}
+                    if (res or {}).get("msg_id"):
+                        sent["msg_id"] = res["msg_id"]
+                    if (res or {}).get("to_actor"):
+                        sent["to"] = res["to_actor"]
+                    if (res or {}).get("from_actor"):
+                        sent["from"] = res["from_actor"]
+                    if (res or {}).get("reply_to"):
+                        sent["reply_to"] = res["reply_to"]
+                    if wrote.get("warning"):
+                        sent["warning"] = wrote["warning"]
+                    payload["inbox_sent"] = sent
                 if isinstance(wrote, dict) and wrote.get("warning"):
                     payload["room_warning"] = wrote["warning"]
         if str(ack or "").strip():

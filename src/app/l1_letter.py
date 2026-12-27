@@ -114,8 +114,26 @@ def _token_hash(token):
     return hashlib.sha256((token or "").encode()).hexdigest()
 
 
+def _alias_name(conn, actor):
+    """Resolve a raw token or tok: label via agents.token_hash, then actor_alias."""
+    from app.room.identity import lookup_actor_alias
+    actor = _norm_actor(actor)
+    if not actor:
+        return ""
+    if actor.startswith("tok:"):
+        return _norm_actor(lookup_actor_alias(conn, actor))
+    th = _token_hash(actor)
+    row = conn.execute(
+        "SELECT id, name FROM agents WHERE token_hash=? ORDER BY rowid DESC LIMIT 1",
+        (th,),
+    ).fetchone()
+    if row:
+        return _norm_actor(row[1] or row[0] or "")
+    return _norm_actor(lookup_actor_alias(conn, "tok:" + th[:16]))
+
+
 def canonical_actor(uid, actor=""):
-    """Map an identify token to the stable agent name (grok-bot). Leave names as-is."""
+    """Map an identify token or tok: label to the stable agent name (grok-bot). Leave names as-is."""
     actor = _norm_actor(actor)
     if not actor or not uid:
         return actor
@@ -128,27 +146,31 @@ def canonical_actor(uid, actor=""):
     try:
         c = _conn(uid)
         try:
-            row = c.execute(
-                "SELECT id, name FROM agents WHERE token_hash=? ORDER BY rowid DESC LIMIT 1",
-                (_token_hash(actor),),
-            ).fetchone()
+            named = _alias_name(c, actor)
         finally:
             c.close()
-        if row:
-            return _norm_actor(row[1] or row[0] or "") or actor
+        if named:
+            return named
     except Exception:
         pass
     return actor
 
 
 def actor_aliases(uid, actor=""):
-    """Token and resolved name so save/attach still meet after a rotate or raw-token write."""
+    """Token, tok: label and resolved name so save/attach still meet after a rotate or raw-token write."""
     actor = _norm_actor(actor)
     names = []
-    for item in (actor, canonical_actor(uid, actor)):
+    extra = []
+    if actor and not actor.startswith("tok:"):
+        extra.append("tok:" + _token_hash(actor)[:16])
+    for item in (actor, canonical_actor(uid, actor), *extra):
         item = _norm_actor(item)
         if item and item not in names:
             names.append(item)
+    if actor.startswith("tok:") and uid:
+        named = canonical_actor(uid, actor)
+        if named and named not in names:
+            names.append(named)
     if actor and uid:
         try:
             c = _conn(uid)

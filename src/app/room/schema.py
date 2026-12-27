@@ -64,6 +64,12 @@ def ensure(conn):
     )
     _add(conn, "agents", (("status", "TEXT DEFAULT 'active'"), ("status_note", "TEXT DEFAULT ''")))   # T93-ORIENT, additive
     conn.execute(
+        """CREATE TABLE IF NOT EXISTS actor_alias (
+            label TEXT PRIMARY KEY,
+            actor_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT '')"""
+    )
+    conn.execute(
         """CREATE TABLE IF NOT EXISTS step_zero_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             actor_id TEXT,

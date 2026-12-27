@@ -190,6 +190,135 @@ class LetterNeverTrimmed(unittest.TestCase):
             self.assertEqual(draft["prev_letter"]["points"][0]["text"], letter["points"][0]["text"])
         self.assertTrue(parsed.get("_trimmed") or len(raw) <= C.RESP_LIMIT + 4000)
 
+    def test_dumps_turn_keeps_realistic_payload_whole(self):
+        """Turn path must not set _trimmed or cut seal, letter, inbox, duties, or hits."""
+        import sys
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
+        import common as C
+        seal = "🔐 SKV | #3184·b6b2 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+        letter = {
+            "from_l1": "s-live",
+            "points": [{"text": "unfinished promise stays whole", "status": "open", "carry": 0}],
+            "created_turn": 1,
+        }
+        turn_text = "[grok-bot] Q: Это " + ("полный ход агента " * 40)
+        duty_do = "MANDATORY L1 write every stage " + ("done " * 80)
+        obj = {
+            "seal": seal,
+            "mode": "context",
+            "saved": False,
+            "duty_now": {
+                "kind": "l1",
+                "do": duty_do,
+                "draft": {"how": [SP.OPEN_TAILS_HOW], "prev_letter": letter},
+            },
+            "summary_due": {
+                "l1": "due",
+                "l1_package": {"turns": [{"agent_id": "grok-bot", "text": turn_text}]},
+            },
+            "letter_from_past": letter,
+            "inbox": ["m_abc12345! grok-bot->gemini count the letters and reply in full"],
+            "inbox_sent": {"op": "inbox_to", "to": "gemini", "msg_id": "m_abc12345", "status": "open"},
+            "facts": [{"ev": "remember_%d" % i, "fact": "memory hit " + ("kept " * 80)} for i in range(12)],
+            "project_map_text": {"id": "MAP", "text": "map " + ("node " * 400)},
+        }
+        raw = C._dumps_turn(obj)
+        parsed = json.loads(raw)
+        self.assertNotIn("_trimmed", parsed)
+        self.assertNotIn("_dropped_keys", parsed)
+        self.assertGreater(len(raw), C.RESP_LIMIT)
+        self.assertEqual(parsed["seal"], seal)
+        self.assertNotIn("…", parsed["seal"])
+        self.assertEqual(parsed["letter_from_past"]["points"][0]["text"], letter["points"][0]["text"])
+        self.assertEqual(parsed["inbox"], obj["inbox"])
+        self.assertEqual(parsed["inbox_sent"]["msg_id"], "m_abc12345")
+        self.assertEqual(parsed["duty_now"]["do"], duty_do)
+        self.assertEqual(parsed["summary_due"]["l1_package"]["turns"][0]["text"], turn_text)
+        self.assertEqual(parsed["summary_due"]["l1_package"]["turns"][0]["agent_id"], "grok-bot")
+        self.assertEqual(parsed["facts"][0]["fact"], obj["facts"][0]["fact"])
+        self.assertEqual(parsed["project_map_text"]["text"], obj["project_map_text"]["text"])
+
+
+class LetterAlias(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._orig = shelves.BASE_DIR
+        shelves.BASE_DIR = self.tmp
+        shelves._ready.clear()
+        self.uid = "u_alias"
+
+    def tearDown(self):
+        shelves.BASE_DIR = self._orig
+        shelves._ready.clear()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_tok_alias_resolves_name_and_attach_finds_letter(self):
+        import sqlite3
+        from app.room.identity import bind_actor_alias, find_by_token, token_hash
+        from app.room.schema import ensure
+        token = "unit_test_token_NOT_a_name"
+        label = "tok:" + hashlib.sha256(token.encode()).hexdigest()[:16]
+        c = L._conn(self.uid)
+        try:
+            ensure(c)
+            c.execute(
+                "INSERT INTO agents (id, key_id, chain_id, name, display_name, role, token_hash, created_at, last_seen_at) "
+                "VALUES ('grok-bot','k1','ch_bot','grok-bot','grok-bot','assistant','', '2026-12-01','2026-12-01')"
+            )
+            bind_actor_alias(c, label, "grok-bot")
+            c.commit()
+        finally:
+            c.close()
+        self.assertEqual(L.canonical_actor(self.uid, token), "grok-bot")
+        self.assertEqual(L.canonical_actor(self.uid, label), "grok-bot")
+        L.save(self.uid, actor="grok-bot", chain="ch_api", l1_sid="s-live", letter=["whole point"], turn_no=1)
+        pending = L._conn(self.uid).execute(
+            "SELECT shown_first, shown_fifth FROM l1_letter WHERE actor_id='grok-bot'"
+        ).fetchone()
+        self.assertEqual((pending[0], pending[1]), (0, 0))
+        got = {}
+        L.attach(got, self.uid, actor=token, chain="ch_api", turn_no=2, is_step1=True)
+        self.assertEqual(got["letter_from_past"]["points"][0]["text"], "whole point")
+        ac = sqlite3.connect(":memory:")
+        try:
+            ensure(ac)
+            ac.execute(
+                "INSERT INTO agents (id, key_id, chain_id, name, display_name, role, token_hash, created_at, last_seen_at) "
+                "VALUES ('lined','k-old','ch_line','lined','lined','assistant',?, '2026-12-01','2026-12-01')",
+                (token_hash("line-token"),),
+            )
+            ac.commit()
+            self.assertIsNone(find_by_token(ac, "k-old", "ch_other", token_hash("line-token")))
+        finally:
+            ac.close()
+        shelf = L._conn(self.uid)
+        try:
+            hit = find_by_token(shelf, "k-public", "ch_api", hashlib.sha256(token.encode()).hexdigest())
+            self.assertEqual(hit[0], "grok-bot")
+        finally:
+            shelf.close()
+
+    def test_l1_turn_text_is_whole_and_tok_label_becomes_name(self):
+        import sqlite3
+        from app.room.identity import bind_actor_alias
+        body = "Q: Это " + ("длинный ход " * 80)
+        text = SP.format_l1_turn_text(body, "grok-bot")
+        self.assertGreater(len(text), SP.L1_TURN_TEXT_CLIP)
+        self.assertNotIn("…", text)
+        self.assertTrue(text.startswith("[grok-bot] Q: Это"))
+        self.assertIn("длинный ход", text)
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE event_metadata (event_id TEXT, actor_agent_id TEXT)")
+            conn.execute(
+                "INSERT INTO event_metadata (event_id, actor_agent_id) VALUES ('e1', 'tok:c1987a6d066f7f69')"
+            )
+            bind_actor_alias(conn, "tok:c1987a6d066f7f69", "grok-bot")
+            out = SP._lookup_batch_agents(conn, [(1, "e1")])
+            self.assertEqual(out.get(1), "grok-bot")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

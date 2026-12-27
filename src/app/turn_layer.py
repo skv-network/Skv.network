@@ -1074,7 +1074,7 @@ def _fetch_birthday_facts(db, user, today, chain_id="", events_db=""):
 
 
 def apply_payload(resp, ctx=None):
-    """Cap facts/cubes, merge birthdays, optionally mark step_one, then token-cap."""
+    """Cap facts/cubes at the source, merge birthdays, mark step_one. Do not cut the assembled turn."""
     if not isinstance(resp, dict):
         return resp
     ctx = ctx or {}
@@ -1157,7 +1157,13 @@ def apply_payload(resp, ctx=None):
             except Exception:
                 pass
     polish_json(resp)
-    return apply_token_cap(resp, step_one=step_one)
+    # Assembled turn is not clipped. apply_token_cap remains for callers that ask for it.
+    try:
+        resp["layer_tokens"] = round(estimate_tokens(resp), 2)
+    except Exception:
+        pass
+    resp["layer_mode"] = "step_one" if step_one else "normal"
+    return resp
 
 
 _PROF_ID = re.compile(r"\[prof:([a-z0-9_]+)\]", re.I)

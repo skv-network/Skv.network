@@ -36,6 +36,18 @@ def _trim(text: str, cap: int) -> str:
     return s[: max(1, cap - 1)].rstrip() + "…"
 
 
+def format_l1_turn_text(raw_body: str, ev_agent: str = "") -> str:
+    """One L1 turn, whole. Whitespace is collapsed. The body is not clipped."""
+    raw_body = str(raw_body or "")
+    agent = str(ev_agent or "").strip()
+    if agent:
+        tag = f"[{agent}]"
+        stripped = raw_body.lstrip()
+        if not stripped.startswith(tag) and not stripped.startswith(f"[{agent} "):
+            raw_body = f"{tag} {stripped}" if stripped else tag
+    return " ".join(raw_body.split())
+
+
 OPEN_TAILS_HOW = (
     "First close each point of the previous letter: done / carried / dropped, then write a new letter "
     "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — unfinished promises, "
@@ -288,6 +300,15 @@ def _lookup_batch_agents(conn, batch) -> dict[int, str]:
                     out[rid] = s
         except Exception:
             pass
+    try:
+        from app.room.identity import lookup_actor_alias
+        for rid, s in list(out.items()):
+            if str(s).startswith("tok:"):
+                named = lookup_actor_alias(conn, s)
+                if named:
+                    out[rid] = named
+    except Exception:
+        pass
     return out
 
 
@@ -483,12 +504,7 @@ def build_l1_package(
         sid = _short_eid(eid)
         ev_agent = agent_by_rowid.get(int(rowid), "")
         raw_body = str(raw or ess or "")
-        if ev_agent:
-            tag = f"[{ev_agent}]"
-            stripped = raw_body.lstrip()
-            if not stripped.startswith(tag) and not stripped.startswith(f"[{ev_agent} "):
-                raw_body = f"{tag} {stripped}" if stripped else tag
-        text = _trim(raw_body, L1_TURN_TEXT_CLIP)
+        text = format_l1_turn_text(raw_body, ev_agent)
         turn_entry = {
             "event_id": sid,
             "time": str(tstr or ""),

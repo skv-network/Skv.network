@@ -10,7 +10,12 @@ base = json.dumps({"verdict": "pass", "saved": True, "seal": "S", "facts": [{"fa
 ok = {}
 r = json.loads(m._sz_auto_attach(base)); ok["first_has_sz"] = "step_zero" in r and r["step_zero"]["note"].startswith("auto: new key") and r["step_zero"]["text"].startswith("PAGE1") and r["step_zero"]["pages"] == 2
 ok["first_sz_whole"] = len(r["step_zero"]["text"]) > 7000 and r["seal"] == "S" and list(r)[0] == "step_zero"
-ok["first_within_limit"] = len(m._sz_auto_attach.__globals__["json"].dumps(r, ensure_ascii=False, separators=(",", ":"))) <= m._SZ_AUTO_LIMIT
+ok["turn_not_cut"] = (
+    r["facts"][0]["fact"] == "y" * 4000
+    and r["duties"][0] == "z" * 3000
+    and "_trimmed" not in r
+    and "…(trimmed)" not in json.dumps(r, ensure_ascii=False)
+)
 ok["second_unchanged"] = m._sz_auto_attach(base) == base
 key["v"] = "sk_test_B"; ok["new_key_again"] = "step_zero" in json.loads(m._sz_auto_attach(base))
 key["v"] = "sk_test_C"; m._sz_seen_mark(); ok["after_step_zero_no_auto"] = m._sz_auto_attach(base) == base
@@ -28,6 +33,7 @@ _wrap_p = [
     "used_fact_ids", "context_compacted", "last_seal", "when", "used_ids",
     "reminder_status", "associations", "l1_ok", "l1_edit", "l2_ok", "l2_edit",
     "duty_status", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context",
+    "map_update", "letter",
 ]
 ok["turn_signature"] = (
     _turn_p == _core_p + _wrap_p

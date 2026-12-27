@@ -161,30 +161,96 @@ def _touch_seen(conn, key_id, agent_id, session_id, now):
     )
 
 
+def ensure_actor_alias(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS actor_alias ("
+        "label TEXT PRIMARY KEY, actor_id TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')"
+    )
+
+
+def bind_actor_alias(conn, label, actor_id, commit=True):
+    """Remember tok:<hash prefix> -> stable agent name. Does not touch letters."""
+    label = (label or "").strip()
+    actor_id = (actor_id or "").strip()
+    if not label or not actor_id or label == actor_id:
+        return
+    ensure_actor_alias(conn)
+    conn.execute(
+        "INSERT INTO actor_alias (label, actor_id, updated_at) VALUES (?,?,datetime('now')) "
+        "ON CONFLICT(label) DO UPDATE SET actor_id=excluded.actor_id, updated_at=excluded.updated_at",
+        (label, actor_id),
+    )
+    if commit:
+        conn.commit()
+
+
+def lookup_actor_alias(conn, label):
+    label = (label or "").strip()
+    if not label or conn is None:
+        return ""
+    try:
+        ensure_actor_alias(conn)
+        row = conn.execute(
+            "SELECT actor_id FROM actor_alias WHERE label=?",
+            (label,),
+        ).fetchone()
+    except Exception:
+        return ""
+    return (row[0] or "").strip() if row else ""
+
+
+def _agent_row_for_alias(conn, label, chain_id=""):
+    name = lookup_actor_alias(conn, label)
+    if not name:
+        return None
+    sql = "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE (id=? OR name=?)"
+    chain_id = (chain_id or "").strip()
+    if chain_id:
+        row = conn.execute(
+            sql + " AND chain_id=? ORDER BY rowid DESC LIMIT 1",
+            (name, name, chain_id),
+        ).fetchone()
+        if row:
+            return row
+    return conn.execute(
+        sql + " ORDER BY rowid DESC LIMIT 1",
+        (name, name),
+    ).fetchone()
+
+
 def find_by_token(conn, key_id, chain_id, token_hash_value):
     """Agent row for this token. The memory line (chain_id) wins.
 
     key_id is only a fallback for rows that have no chain_id, or when the
-    caller has no chain_id. A token from another line does not match.
+    caller has no chain_id. A token registered on another line does not match.
+    An explicit actor_alias row (tok:<sha256 prefix> -> name) does match:
+    that label was bound on purpose, including when the live token was never stored.
     """
     sql = "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE "
     chain_id = (chain_id or "").strip()
     key_id = key_id or ""
-    if chain_id:
+    token_hash_value = token_hash_value or ""
+    row = None
+    if token_hash_value and chain_id:
         row = conn.execute(
             sql + "chain_id=? AND token_hash=?",
             (chain_id, token_hash_value),
         ).fetchone()
-        if row:
-            return row
-        return conn.execute(
-            sql + "key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
+        if not row:
+            row = conn.execute(
+                sql + "key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
+                (key_id, token_hash_value),
+            ).fetchone()
+    elif token_hash_value:
+        row = conn.execute(
+            sql + "key_id=? AND token_hash=?",
             (key_id, token_hash_value),
         ).fetchone()
-    return conn.execute(
-        sql + "key_id=? AND token_hash=?",
-        (key_id, token_hash_value),
-    ).fetchone()
+    if row:
+        return row
+    if not token_hash_value:
+        return None
+    return _agent_row_for_alias(conn, "tok:" + token_hash_value[:16], chain_id)
 
 
 def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id="", client_hint="", client_actor="", now=None):
@@ -198,6 +264,10 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
         row = find_by_token(conn, key_id, chain_id, th)
         if not row:
             return {"ok": False, "error": "BAD_TOKEN", "saved": False}
+        try:
+            bind_actor_alias(conn, "tok:" + th[:16], row[0] or row[2] or "", commit=False)
+        except Exception:
+            pass
         prev_seen, prev_session = row[4] or "", row[3] or ""
         _touch_seen(conn, row[5] or key_id, row[0], session_id, now_dt)
         conn.commit()
