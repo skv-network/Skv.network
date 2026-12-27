@@ -247,6 +247,32 @@ def send_message(
         elif require_known_recipient:
             return {"ok": False, "error": "UNKNOWN_RECIPIENT", "message": "unknown agent on line: %s" % target}
 
+    idem = hashlib.sha256(
+        ("%s|%s|%s|%s|%s|%s" % (ch, sender, target, task_id or "", reply_to or "", text)).encode("utf-8", "replace")
+    ).hexdigest()[:24]
+    prior = conn.execute(
+        "SELECT msg_id, to_actor, from_actor, prio, kind, task_id, reply_to, hop_count, status, expires_at "
+        "FROM room_inbox WHERE chain_id=? AND idem_hash=? AND status IN ('open','leased','held') "
+        "ORDER BY created_at DESC LIMIT 1",
+        (ch, idem),
+    ).fetchone()
+    if prior:
+        return {
+            "ok": True,
+            "msg_id": prior[0],
+            "chain_id": ch,
+            "from_actor": prior[2] or sender,
+            "to_actor": prior[1] or target,
+            "prio": prior[3],
+            "kind": prior[4] or "msg",
+            "task_id": prior[5] or "",
+            "reply_to": prior[6] or "",
+            "hop_count": prior[7] or 0,
+            "status": prior[8] or "open",
+            "expires_at": prior[9] or "",
+            "duplicate": True,
+        }
+
     rl = check_rate_limit(conn, ch, sender, target, author_kind=author_kind, now=now)
     if rl:
         return rl
@@ -260,10 +286,6 @@ def send_message(
 
     hop = compute_hop_count(conn, ch, sender, reply_to=reply_to, author_kind=author_kind, now=now_dt)
     status = "held" if ((author_kind or "agent") != "human" and hop >= MAX_HOPS) else "open"
-
-    idem = hashlib.sha256(
-        ("%s|%s|%s|%s|%s" % (ch, sender, target, task_id or "", text)).encode("utf-8", "replace")
-    ).hexdigest()[:24]
     msg_id = "m_" + secrets.token_hex(4)
 
     conn.execute(

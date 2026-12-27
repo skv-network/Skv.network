@@ -12,7 +12,6 @@ from app.room.events import list_events
 from app.room.schema import ensure
 
 _OVERFLOW = "+%d ещё с ev:%s — memory_search(since=%s, lines=all)"
-_MSK_HOURS = 3   # Europe/Moscow, no DST
 _ID_LIKE = re.compile(r"^\S*(?:remember|ev|evt)_\d{6,}$")
 
 
@@ -21,17 +20,30 @@ def short_id(event_id):
     return str(event_id or "").split("::")[-1]
 
 
-def _hhmm_msk(created_at):
+def _zone_label(uid=""):
+    from datetime import datetime, timezone
+    from app.server_time import account_zone
+    loc = datetime.now(timezone.utc).astimezone(account_zone(uid))
+    ab = loc.strftime("%Z") or "UTC"
+    if ab.startswith(("+", "-")):
+        ab = "UTC"
+    return ab
+
+
+def _hhmm_local(created_at, uid=""):
+    from datetime import timezone
+    from app.server_time import account_zone
     dt = parse_iso(created_at)
     if not dt:
         return "--:--"
-    return (dt + timedelta(hours=_MSK_HOURS)).strftime("%H:%M")
+    aware = dt.replace(tzinfo=timezone.utc)
+    return aware.astimezone(account_zone(uid)).strftime("%H:%M")
 
 
-def _entry(agent, created_at, gist, event_id):
-    """One stable line per foreign move: <agent> HH:MM MSK: <gist> [ev:id@agent]. The citation tail is never cut."""
+def _entry(agent, created_at, gist, event_id, uid=""):
+    """One stable line per foreign move: <agent> HH:MM <zone>: <gist> [ev:id@agent]. The citation tail is never cut."""
     ev = short_id(event_id)
-    head = "%s %s MSK: " % (agent, _hhmm_msk(created_at))
+    head = "%s %s %s: " % (agent, _hhmm_local(created_at, uid), _zone_label(uid))
     tail = " [ev:%s@%s]" % (ev, agent)
     g = re.sub(r"\s+", " ", gist or "").strip()
     if not g or _ID_LIKE.match(g):

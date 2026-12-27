@@ -105,7 +105,9 @@ def default_path():
 def actor_turns(user_id, token, conn=None):
     """How many turns this actor already has. None when the account cannot be read.
 
-    The token is hashed and never stored here. A missing actor is 0 (brand new).
+    `token` is the canonical actor label the turn already resolved (agent name, or tok:<hash16>
+    for an unregistered token). It is matched to event_metadata.actor_agent_id as is.
+    A missing actor is 0 (brand new).
     Legacy rows with an empty actor are not counted: they are not this actor.
     Read-only: this does not create an account file.
     """
@@ -127,13 +129,7 @@ def actor_turns(user_id, token, conn=None):
         except Exception:
             return None
     try:
-        from app.room.identity import token_hash
-        row = conn.execute(
-            "SELECT id FROM agents WHERE token_hash=?", (token_hash(token),)
-        ).fetchone()
-        if not row:
-            return 0
-        aid = row[0]
+        aid = token
         n = 0
         for sql in (
             "SELECT COUNT(*) FROM event_metadata WHERE actor_agent_id=?",

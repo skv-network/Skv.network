@@ -469,9 +469,10 @@ app.add_middleware(GZipMiddleware, minimum_size=256)
 
 @app.middleware("http")
 async def add_server_time(request: Request, call_next):
-    from datetime import datetime, timezone
+    from app.server_time import format_server_time
     response = await call_next(request)
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    uid = getattr(getattr(request, "state", None), "user_id", "") or ""
+    stamp = format_server_time(uid)
     response.headers["X-Server-Time"] = stamp
     ctype = response.headers.get("content-type", "")
     if "application/json" not in ctype or request.url.path.startswith("/.well-known/glama"):

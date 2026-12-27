@@ -145,30 +145,13 @@ async def remember(req: RememberRequest, request: Request = None):
     _actor, _akey = "", ""
     try:
         from app import cube_actor as _ca
-        if request is not None:
-            _akey = getattr(getattr(request, "state", None), "api_key", "") or ""
+        _akey = _ca.api_key_from_request(request)
         _actor = _ca.resolve_actor(_akey, getattr(req, "agent_token", "") or "", req.session_id or "")
     except Exception:
         _actor = ""
-    _actor_scope = _actor
-    if not _actor_scope and getattr(req, "agent_token", ""):
-        import hashlib as _hl
-        _raw_tok = str(req.agent_token)
-        _tok_label = "tok:" + _hl.sha256(_raw_tok.encode()).hexdigest()[:16]
-        _named = ""
-        try:
-            from app.l1_letter import canonical_actor as _canon
-            _uid_m = getattr(req, "user_id", "") or ""
-            if _uid_m:
-                _named = _canon(_uid_m, _raw_tok)
-                if not _named or _named == _raw_tok or str(_named).startswith("tok:"):
-                    _named = _canon(_uid_m, _tok_label)
-        except Exception:
-            _named = ""
-        if _named and _named != _raw_tok and not str(_named).startswith("tok:"):
-            _actor_scope = _named
-        else:
-            _actor_scope = _tok_label
+    # one stored label: the agent name, or tok:<hash16> for a token that resolves to nobody. Never a raw token.
+    from app.room.identity import actor_label as _actor_label
+    _actor_scope = _actor_label(_actor, getattr(req, "agent_token", "") or "")
     _req_chain_early = ""
     if request is not None:
         try:
@@ -427,10 +410,9 @@ async def remember(req: RememberRequest, request: Request = None):
                 if _l1_accepted and req.l1_summary:
                     try:
                         from app import l1_letter as _ll
-                        _raw_actor = str(getattr(req, "agent_token", None) or "")[:80]
                         _ll.save(
                             req.user_id,
-                            actor=_raw_actor,
+                            actor=_actor_scope,
                             chain=_req_chain_early or "",
                             l1_sid=str(_l1_sid or ""),
                             letter=getattr(req, "letter", None),
@@ -613,7 +595,7 @@ async def remember(req: RememberRequest, request: Request = None):
     if _prof_on:
         try:
             _peid = next((x for x in saved if isinstance(x, str) and x.startswith(req.user_id + "::remember_")), None)
-            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent", actor_id=_actor or getattr(req, "agent_token", "") or req.session_id or "", session_id=req.session_id or "", chain_id=_req_chain_early or "")
+            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent", actor_id=_actor_scope or req.session_id or "", session_id=req.session_id or "", chain_id=_req_chain_early or "")
             _out.update({k: v for k, v in (_pr or {}).items() if v not in (None, [], {})})
         except Exception as _e:
             print(f"[profile] apply failed: {_e}", flush=True)

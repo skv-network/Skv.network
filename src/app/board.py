@@ -2500,12 +2500,13 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
     context = mode == "context" or mode.startswith("context+")
     note_op = parse_note(coerce_note(note, source)).get("op")
     inbox_note = note_op in ("inbox_to", "inbox_re", "inbox_ack")
-    # A trimmed payload can lose mode/saved. An inbox note still has to land.
-    if not saved and not context and not inbox_note:
+    # Revise, blocked and unsaved retries must not enqueue. A saved turn still does.
+    # send_message is idempotent on the same open body, so a second save does not duplicate.
+    if str(payload.get("verdict") or "") == "revise" or (not saved and not context):
         return payload
     try:
         ch_opt = None if _norm_chain(chain_id) in ("", "session") else _norm_chain(chain_id)
-        if (saved and saving) or (context and note_op not in ("noop", "", None)) or inbox_note:
+        if (saved and saving) or (context and note_op not in ("noop", "", None) and not inbox_note):
             _cap_blk = gate_note(
                 uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
                 actor_id=actor_id, user_message=user_message, search_as=search_as,

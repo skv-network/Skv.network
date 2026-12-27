@@ -91,7 +91,8 @@ class LetterStore(unittest.TestCase):
         items = DN.collect({"summary_due": {"l1": "due", "l1_package": pkg, "l1_pending": 10}}, {})
         out = DN._render(items[0], {}, 0)
         self.assertIn(SP.OPEN_TAILS_HOW, out["draft"]["how"])
-        self.assertEqual(out["draft"]["prev_letter"]["points"][0]["text"], "focus next")
+        self.assertNotIn("prev_letter", out["draft"])
+        self.assertEqual(pkg["prev_letter"]["points"][0]["text"], "focus next")
 
     def test_token_save_name_attach_and_created_turn(self):
         token = "rdSvCbd5DRLQtFu0mjO_0XFEdj1Uw-o2FHUytHbBRuU"
@@ -114,17 +115,17 @@ class LetterStore(unittest.TestCase):
         row = L._conn(self.uid).execute(
             "SELECT actor_id, created_turn FROM l1_letter ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        self.assertEqual(row[0], "grok-bot")
+        self.assertNotEqual(row[0], token)
+        self.assertTrue(str(row[0]).startswith("tok:"))
         self.assertEqual(row[1], 42)
+        named = L.save(self.uid, actor="grok-bot", chain="ch_bot", l1_sid="s-name",
+                       letter=["named point"], turn_no=43)
+        self.assertIsNotNone(named)
         r_name, r_tok = {}, {}
         L.attach(r_name, self.uid, actor="grok-bot", chain="ch_bot", turn_no=43, is_step1=True)
         self.assertIn("letter_from_past", r_name)
-        # shown_first is now set; a second attach on the same turn must not be required
-        # for the first-show. Fresh row for token-path:
-        L.save(self.uid, actor=token, chain="ch_other", l1_sid="s-bot2",
-               letter=["risk next"], turn_no=50)
-        L.attach(r_tok, self.uid, actor=token, chain="ch_api", turn_no=51, is_step1=True)
-        self.assertIn("letter_from_past", r_tok)
+        L.attach(r_tok, self.uid, actor=token, chain="ch_bot", turn_no=44, is_step1=True)
+        self.assertNotIn("letter_from_past", r_tok)
 
 
 class LetterNeverTrimmed(unittest.TestCase):
@@ -267,33 +268,11 @@ class LetterAlias(unittest.TestCase):
         shelves._ready.clear()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_tok_alias_resolves_name_and_attach_finds_letter(self):
+    def test_alias_cannot_authenticate_and_letter_stays_on_its_chain(self):
         import sqlite3
-        from app.room.identity import bind_actor_alias, find_by_token, token_hash
+        from app.room.identity import find_by_token, token_hash
         from app.room.schema import ensure
         token = "unit_test_token_NOT_a_name"
-        label = "tok:" + hashlib.sha256(token.encode()).hexdigest()[:16]
-        c = L._conn(self.uid)
-        try:
-            ensure(c)
-            c.execute(
-                "INSERT INTO agents (id, key_id, chain_id, name, display_name, role, token_hash, created_at, last_seen_at) "
-                "VALUES ('grok-bot','k1','ch_bot','grok-bot','grok-bot','assistant','', '2026-12-01','2026-12-01')"
-            )
-            bind_actor_alias(c, label, "grok-bot")
-            c.commit()
-        finally:
-            c.close()
-        self.assertEqual(L.canonical_actor(self.uid, token), "grok-bot")
-        self.assertEqual(L.canonical_actor(self.uid, label), "grok-bot")
-        L.save(self.uid, actor="grok-bot", chain="ch_api", l1_sid="s-live", letter=["whole point"], turn_no=1)
-        pending = L._conn(self.uid).execute(
-            "SELECT shown_first, shown_fifth FROM l1_letter WHERE actor_id='grok-bot'"
-        ).fetchone()
-        self.assertEqual((pending[0], pending[1]), (0, 0))
-        got = {}
-        L.attach(got, self.uid, actor=token, chain="ch_api", turn_no=2, is_step1=True)
-        self.assertEqual(got["letter_from_past"]["points"][0]["text"], "whole point")
         ac = sqlite3.connect(":memory:")
         try:
             ensure(ac)
@@ -304,18 +283,19 @@ class LetterAlias(unittest.TestCase):
             )
             ac.commit()
             self.assertIsNone(find_by_token(ac, "k-old", "ch_other", token_hash("line-token")))
+            self.assertIsNone(find_by_token(ac, "k-public", "ch_api", hashlib.sha256(token.encode()).hexdigest()))
         finally:
             ac.close()
-        shelf = L._conn(self.uid)
-        try:
-            hit = find_by_token(shelf, "k-public", "ch_api", hashlib.sha256(token.encode()).hexdigest())
-            self.assertEqual(hit[0], "grok-bot")
-        finally:
-            shelf.close()
+        L.save(self.uid, actor="grok-bot", chain="ch_api", l1_sid="s-live", letter=["whole point"], turn_no=1)
+        other = {}
+        L.attach(other, self.uid, actor="grok-bot", chain="ch_other", turn_no=2, is_step1=True)
+        self.assertNotIn("letter_from_past", other)
+        same = {}
+        L.attach(same, self.uid, actor="grok-bot", chain="ch_api", turn_no=2, is_step1=True)
+        self.assertEqual(same["letter_from_past"]["points"][0]["text"], "whole point")
 
-    def test_l1_turn_text_is_whole_and_tok_label_becomes_name(self):
+    def test_l1_turn_text_is_whole_and_lookup_keeps_the_stored_name(self):
         import sqlite3
-        from app.room.identity import bind_actor_alias
         body = "Q: Это " + ("длинный ход " * 80)
         text = SP.format_l1_turn_text(body, "grok-bot")
         self.assertGreater(len(text), SP.L1_TURN_TEXT_CLIP)
@@ -326,9 +306,8 @@ class LetterAlias(unittest.TestCase):
         try:
             conn.execute("CREATE TABLE event_metadata (event_id TEXT, actor_agent_id TEXT)")
             conn.execute(
-                "INSERT INTO event_metadata (event_id, actor_agent_id) VALUES ('e1', 'tok:c1987a6d066f7f69')"
+                "INSERT INTO event_metadata (event_id, actor_agent_id) VALUES ('e1', 'grok-bot')"
             )
-            bind_actor_alias(conn, "tok:c1987a6d066f7f69", "grok-bot")
             out = SP._lookup_batch_agents(conn, [(1, "e1")])
             self.assertEqual(out.get(1), "grok-bot")
         finally:

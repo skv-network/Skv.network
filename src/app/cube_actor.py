@@ -9,6 +9,23 @@ import re
 _WINDOW = re.compile(r"^[bt]\d{1,4}-", re.I)
 
 
+def api_key_from_request(request):
+    """The caller's API key. /api/v7 skips the auth middleware, so request.state.api_key is never set
+    there: read the same headers the key check reads (Bearer, then X-API-Key)."""
+    if request is None:
+        return ""
+    key = getattr(getattr(request, "state", None), "api_key", "") or ""
+    if key:
+        return str(key).strip()
+    try:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return (request.headers.get("x-api-key") or "").strip()
+    except Exception:
+        return ""
+
+
 def resolve_actor(api_key, agent_token="", session_id=""):
     """Actor id from a real agent_token. Empty when the token is missing or bad."""
     agent_token = (agent_token or "").strip()

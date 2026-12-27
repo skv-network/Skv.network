@@ -659,7 +659,19 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="", task_done=False, second_turn=False, duplicate_step_one=False):
+def _rest_actor(api_key, agent_token, session):
+    """Canonical label for the REST turn. A raw token is never the stored actor."""
+    from app.room.identity import actor_label
+    named = ""
+    try:
+        from app.cube_actor import resolve_actor
+        named = resolve_actor(api_key or "", agent_token or "", session or "rest") or ""
+    except Exception:
+        named = ""
+    return actor_label(named, agent_token or "")
+
+
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="", task_done=False, second_turn=False, duplicate_step_one=False, api_key=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -700,7 +712,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "l1_summary": l1_summary or "",
             "l2_summary": l2_summary or "",
             "load_portfolio": True,
-            "actor": agent_token or "",
+            "actor": _rest_actor(api_key, agent_token, session),
             "harvest": bool(agent_token),
             "recall_exclude": _session_window(user) if user else [],
             "when": when,
@@ -1034,7 +1046,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             _is_step2 = bool(_ans_txt and _had_first_turn)
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
             _pack_chain = ((_lookup_ro(key) or {}).get("chain_id") or "") if key else ""
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source=source, task_done=bool(task_done), second_turn=_is_step2, duplicate_step_one=_dup_step1)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source=source, task_done=bool(task_done), second_turn=_is_step2, duplicate_step_one=_dup_step1, api_key=key or "")
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update, ack=ack, count_turn=(not _is_step2 and not _dup_step1))

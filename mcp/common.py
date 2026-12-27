@@ -10,13 +10,7 @@ _L1_L2_KEYS = frozenset({
     "l1_draft", "l2_draft", "l1_summary", "l2_summary", "l1_map", "l2_map",
 })
 # L1/L2 duty instructions must stay whole; shorten the source text, never cut with …(trimmed).
-# Do not list l1_package/l2_package here: protecting the whole package blows past RESP_LIMIT
-# and _fit_valid_json step 4 then drops letter_from_past with everything except seal.
-_DUTY_INSTR_KEYS = frozenset({
-    "do", "instruction", "how", "source_event_ids", "letter", "letter_from_past",
-    "prev_letter", "points",
-})
-_LETTER_HOLD_KEYS = frozenset({"letter_from_past", "prev_letter"})
+_DUTY_INSTR_KEYS = frozenset({"do", "instruction", "how"})
 
 
 def _is_l1_l2_text(text: str) -> bool:
@@ -105,7 +99,6 @@ _KEEP_KEYS = frozenset({
     "seal", "ok", "error", "status", "verdict", "mode", "turn_mode",
     "duty", "duties", "duty_now", "event_id", "saved", "updated",
     "next_step", "hint", "_trimmed", "_dropped_keys",
-    "summary_due", "letter_from_past", "letter", "prev_letter", "source_event_ids",
 })
 
 
@@ -168,70 +161,14 @@ def _fit_valid_json(obj: Any, limit: int, seal_first=None) -> str:
             s = _ser(work)
             if len(s) <= limit:
                 return s
-        # 4. Minimal valid JSON envelope preserving seal and letter keys.
+        # 4. Minimal valid JSON envelope preserving the seal.
         env: dict[str, Any] = {}
         if "seal" in obj:
             env["seal"] = obj["seal"]
-        for k in _LETTER_HOLD_KEYS:
-            if k in work:
-                env[k] = work[k]
-            elif k in obj:
-                env[k] = obj[k]
         env["_trimmed"] = True
         env["hint"] = "narrow with status/project/query filters"
         return _ser(env)
     return _ser({"_trimmed": True, "hint": "narrow with status/project/query filters"})
-
-
-def _letter_snapshot(obj: Any) -> dict:
-    snap: dict[str, Any] = {}
-    if not isinstance(obj, dict):
-        return snap
-    for k in _LETTER_HOLD_KEYS:
-        if k in obj:
-            snap[k] = obj[k]
-    dn = obj.get("duty_now")
-    if isinstance(dn, dict):
-        draft = dn.get("draft") if isinstance(dn.get("draft"), dict) else dn
-        if isinstance(draft, dict) and "prev_letter" in draft:
-            snap["_duty_prev_letter"] = draft["prev_letter"]
-    sd = obj.get("summary_due")
-    if isinstance(sd, dict):
-        pkg = sd.get("l1_package")
-        if isinstance(pkg, dict) and "prev_letter" in pkg:
-            snap["_pkg_prev_letter"] = pkg["prev_letter"]
-        if "prev_letter" in sd:
-            snap["_sd_prev_letter"] = sd["prev_letter"]
-    return snap
-
-
-def _letter_restore(obj: Any, snap: dict) -> Any:
-    if not isinstance(obj, dict) or not snap:
-        return obj
-    if "letter_from_past" in snap:
-        obj["letter_from_past"] = snap["letter_from_past"]
-    if "prev_letter" in snap:
-        obj["prev_letter"] = snap["prev_letter"]
-    if "_duty_prev_letter" in snap:
-        dn = obj.get("duty_now")
-        if isinstance(dn, dict):
-            if isinstance(dn.get("draft"), dict):
-                dn["draft"]["prev_letter"] = snap["_duty_prev_letter"]
-            else:
-                dn["prev_letter"] = snap["_duty_prev_letter"]
-    if "_pkg_prev_letter" in snap:
-        sd = obj.get("summary_due")
-        if isinstance(sd, dict):
-            pkg = sd.get("l1_package")
-            if isinstance(pkg, dict):
-                pkg["prev_letter"] = snap["_pkg_prev_letter"]
-            else:
-                sd["prev_letter"] = snap["_pkg_prev_letter"]
-    if "_sd_prev_letter" in snap:
-        sd = obj.get("summary_due")
-        if isinstance(sd, dict):
-            sd["prev_letter"] = snap["_sd_prev_letter"]
-    return obj
 
 
 def _dumps_turn(obj: Any) -> str:
@@ -255,29 +192,25 @@ def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
     A cube reminder that carries AUTHOR CUBE CORE is allowed one extra block so the
     manual is not hard-cut. Strings without that marker still shrink.
     A compact turn object keeps seal as the first key, including after a shrink.
-    letter_from_past / prev_letter are restored after shrink so a KEEP overflow
-    cannot drop them.
+    Turns do not use this function: see _dumps_turn.
     """
     try:
         from app.turn_pack import seal_first
         obj = seal_first(obj)
     except Exception:
         seal_first = None
-    snap = _letter_snapshot(obj)
     limit = min(int(limit), RESP_LIMIT)
     ceiling = _core_ceiling(obj, limit)
     s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     cap = 3000
     while len(s) > ceiling and cap >= 100:
         obj = _shrink(obj, cap)
-        obj = _letter_restore(obj, snap)
         if seal_first is not None:
             obj = seal_first(obj)
         s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         cap //= 2
     if len(s) > ceiling:
         if ceiling > limit:
-            obj = _letter_restore(obj, snap)
             if seal_first is not None:
                 obj = seal_first(obj)
             return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -286,7 +219,6 @@ def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
             parsed = json.loads(fitted)
         except Exception:
             return fitted
-        parsed = _letter_restore(parsed, snap)
         if seal_first is not None and isinstance(parsed, dict):
             parsed = seal_first(parsed)
         return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))

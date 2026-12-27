@@ -131,20 +131,15 @@ def check_turn_signal(conn, key_id: str, actor_id: str, context_state: str = "no
         return ""
     _ensure_state(conn)
     now_dt = _now_dt(now)
-    peers = [actor_id]
+    st = get_agent_state(conn, key_id, actor_id)
+    prevs = [d for d in (_parse_dt(st.get("last_turn_at")), _parse_dt(st.get("last_seen_at"))) if d is not None]
     try:
-        from app.room.identity import alias_labels, latest_actor_time
-        peers = alias_labels(conn, actor_id) or [actor_id]
-        ev_at = latest_actor_time(conn, actor_id)
+        from app.room.identity import latest_event_time
+        ev_dt = _parse_dt(latest_event_time(conn, actor_id))
+        if ev_dt is not None:
+            prevs.append(ev_dt)
     except Exception:
-        ev_at = ""
-    prevs = []
-    for peer in peers:
-        st = get_agent_state(conn, key_id, peer)
-        prevs.extend(d for d in (_parse_dt(st.get("last_turn_at")), _parse_dt(st.get("last_seen_at"))) if d is not None)
-    ev_dt = _parse_dt(ev_at)
-    if ev_dt is not None:
-        prevs.append(ev_dt)
+        pass
     prev_ref = max(prevs) if prevs else None
     hint = ""
     if str(context_state or "").strip().lower() in _RESET_STATES:

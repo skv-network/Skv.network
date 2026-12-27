@@ -803,7 +803,8 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
             resp.pop(k, None)
     resp["updated"] = bool(resp.get("updated", False))
     if not resp.get("server_time"):
-        resp["server_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        from app.server_time import format_server_time
+        resp["server_time"] = format_server_time(user)
     resp.pop("answer_check", None)
     resp.pop("review_needed", None)
     resp.pop("review_reason", None)

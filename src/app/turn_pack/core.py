@@ -11,13 +11,32 @@ import os
 import re
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone, tzinfo
 
-try:
-    from zoneinfo import ZoneInfo
-    _MSK = ZoneInfo("Europe/Moscow")
-except Exception:  # pragma: no cover
-    _MSK = None
+class _LiveZone(tzinfo):
+    """tzinfo that reads the account zone on each use. Copied into window.py by reference."""
+
+    def _z(self):
+        from app.server_time import account_zone
+        return account_zone("")
+
+    def utcoffset(self, dt):
+        return self._z().utcoffset(dt)
+
+    def dst(self, dt):
+        return self._z().dst(dt)
+
+    def tzname(self, dt):
+        return self._z().tzname(dt)
+
+    def fromutc(self, dt):
+        if dt.tzinfo is not self:
+            raise ValueError("dt.tzinfo is not self")
+        utc = dt.replace(tzinfo=timezone.utc)
+        return utc.astimezone(self._z()).replace(tzinfo=self)
+
+
+_MSK = _LiveZone()
 
 _DEFAULT_DB = "/data/skv/metadata_store/turn_pack.db"
 _SESSION_TAIL = 50
@@ -2294,7 +2313,7 @@ def _finish(resp, ctx):
                 _ll.attach(
                     resp,
                     user,
-                    actor=str(ctx.get("actor") or ctx.get("agent_token") or "")[:80],
+                    actor=str(ctx.get("actor") or ""),
                     chain=str(ctx.get("chain") or ctx.get("chain_id") or ""),
                     turn_no=int(turn_no or 0),
                     is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)),

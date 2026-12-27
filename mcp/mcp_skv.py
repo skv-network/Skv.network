@@ -304,48 +304,20 @@ def _tw_cover(refs) -> None:
         pass
 
 
-def _tw_peer_keys(k: str) -> list:
-    """Turn-watch keys that are this same actor: the suffixed key, tok: aliases, and the
-    unsuffixed key when this call resolved only through actor_alias (those turns were saved there)."""
-    keys = [k]
-    try:
-        who = _tr().get("room_who") if isinstance(_tr().get("room_who"), dict) else {}
-        base = k.split("#", 1)[0] if "#" in k else k
-        if who.get("via_alias"):
-            keys.append(base)
-        for name in who.get("alias_ids") or []:
-            name = str(name or "").strip()
-            if name:
-                keys.append("%s#%s" % (base, name))
-    except Exception:
-        pass
-    out = []
-    for key in keys:
-        if key and key not in out:
-            out.append(key)
-    return out
-
-
 def _tw_ref(k: str, ref, saved: bool):
     """Returns (previous saved ref, gap, missing refs). ref = int or (lo, hi). Gap = client messages skipped
     between the previous saved turn and lo, minus messages covered by recaps. On save the high end is stored.
-    Alias keys and the pre-alias base key share one sequence, so a rename is not a gap."""
+    The key is the canonical actor (name); old tok: keys are moved by ops/decrutch_migrate_20261227.py."""
     lo, hi = (ref if isinstance(ref, tuple) else (ref, ref))
     if not hi:
         return 0, 0, []
     c = _tw_cov_db()
-    keys = _tw_peer_keys(k)
-    prev = 0
-    for key in keys:
-        r = c.execute("select last_ref from tw_ref where k=?", (key,)).fetchone()
-        if r and r[0]:
-            prev = max(prev, int(r[0]))
+    r = c.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
+    prev = int(r[0]) if r and r[0] else 0
     missing = []
     if prev and lo > prev + 1:
-        cov = set()
-        for key in keys:
-            cov.update(int(x[0]) for x in c.execute(
-                "select ref from tw_cov where k=? and ref>? and ref<?", (key, prev, lo)))
+        cov = {int(x[0]) for x in c.execute(
+            "select ref from tw_cov where k=? and ref>? and ref<?", (k, prev, lo))}
         missing = [n for n in range(prev + 1, lo) if n not in cov]
     if saved and hi >= prev:
         c.execute("insert or replace into tw_ref values(?,?,?)", (k, hi, _time.time()))
@@ -398,11 +370,8 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0, count=None) -> dict:
                 lo = ref[0] if isinstance(ref, tuple) else ref
                 cc = _tw_cov_db()
                 try:
-                    prev_ack = 0
-                    for key in _tw_peer_keys(k):
-                        row = cc.execute("select last_ref from tw_ref where k=?", (key,)).fetchone()
-                        if row and row[0]:
-                            prev_ack = max(prev_ack, int(row[0]))
+                    row = cc.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
+                    prev_ack = int(row[0]) if row and row[0] else 0
                 finally:
                     cc.close()
                 if prev_ack and lo and lo > prev_ack + 1:
@@ -2047,7 +2016,13 @@ def _sz_auto_attach(res: str, due: Optional[bool] = None) -> str:
         o["step_zero"] = {"note": SZ_AUTO_NOTE, "error": "auto step_zero failed: %s; call step_zero(page=1)" % str(e)[:120]}
         return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
     _sz_seen_mark(auto=True)
-    # The turn body is not cut to _SZ_AUTO_LIMIT. Step_zero text stays whole, and so does the turn.
+    # Budget at the source: a page over the limit is not attached. The turn
+    # body is not sliced, and the text is not cut with an ellipsis.
+    text = str(sz.get("text") or "")
+    if len(text) > _SZ_AUTO_LIMIT:
+        sz["text"] = ""
+        sz["over_budget"] = True
+        sz["note"] = (SZ_AUTO_NOTE + " page 1 is over the auto-attach budget; call step_zero(page=1)").strip()
     out = {"step_zero": sz, **{k: v for k, v in o.items() if k != "step_zero"}}
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
@@ -2309,14 +2284,13 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
     try:
         from app import turn_pack as _tp
         _tp_user, _tp_chain = _turn_user_and_chain()
-        _actor_named = actor or ""
-        try:
-            from app.l1_letter import canonical_actor as _canon_actor
-            _resolved = _canon_actor(_tp_user or _caller_id() or "", actor or "")
-            if _resolved and _resolved != (actor or "") and not str(_resolved).startswith("tok:"):
-                _actor_named = _resolved
-        except Exception:
-            _actor_named = actor or ""
+        # the actor was resolved once, at the identity gate (_room_block); the raw token stops here
+        from app.room.identity import actor_label as _actor_label
+        _who = _tr().get("room_who") if isinstance(_tr().get("room_who"), dict) else {}
+        _gate_name = ""
+        if _who.get("ok") and not _who.get("implicit") and not _who.get("unidentified"):
+            _gate_name = str(_who.get("name") or _who.get("actor_id") or "")
+        _actor_named = _actor_label(_gate_name, actor or "")
         _ctx = {
             "user": _tp_user or _caller_id() or "",
             "chain": _tp_chain or "",
@@ -2385,24 +2359,6 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         except Exception:
             pass
         _tp.finish(o, _ctx)
-        if (
-            isinstance(o, dict)
-            and "letter_from_past" not in o
-            and not bool(second_turn)
-            and not bool(duplicate_step_one)
-        ):
-            try:
-                from app import l1_letter as _ll
-                _ll.attach(
-                    o,
-                    _ctx.get("user") or "",
-                    actor=str(_ctx.get("actor") or "")[:80],
-                    chain=str(_ctx.get("chain") or ""),
-                    turn_no=0,
-                    is_step1=True,
-                )
-            except Exception:
-                pass
     except Exception as exc:
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
         if isinstance(o, dict):
@@ -2427,6 +2383,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         o.pop("_mem_v2_done", None)
         # A single call (draft + search_as, no earlier step 1) must keep the
         # memory hits. Only a real second turn drops the heavy context.
+        # finish() puts facts and memory back after shape_second_turn, so this
+        # strip stays here. It is not a trim of the response or of the hits.
         if second_turn and str(answer or "").strip() and not context_reset:
             try:
                 from app.turn_layer import SECOND_TURN_STRIP_KEYS as _ST_KEYS
@@ -4456,12 +4414,11 @@ def _with_time(fn, name=""):
             t = _tr()
             prev = _tool_text()
             t["tool_text"] = (prev + " " + r)[-60000:]; t["tool_t"] = _time.time()
-        st = _time.strftime("%Y-%m-%d %H:%M:%S UTC", _time.gmtime())
-        if name in _TIME_TOOLS:
-            try:
-                st = _local_times(st, _user_tz())
-            except Exception:
-                pass
+        try:
+            from app.server_time import format_server_time
+            st = format_server_time(_caller_id() or "")
+        except Exception:
+            st = _time.strftime("%Y-%m-%d %H:%M:%S UTC", _time.gmtime())
         # step_zero pages are the pack. Rewriting REST paths inside them would make
         # the joined text differ from the document.
         if isinstance(r, str) and name not in ("memory_event", "memory_search", "memory_consult", "step_zero"):
@@ -4472,18 +4429,9 @@ def _with_time(fn, name=""):
             try:
                 o = json.loads(r)
                 if isinstance(o, dict):
-                    cur = o.get("server_time")
-                    if isinstance(cur, str) and re.search(r"UTC|\bZ\b|\+00:00", cur):
-                        try:
-                            loc = _local_times(cur, _user_tz())
-                            if loc and "UTC" not in loc:
-                                o["server_time"] = loc
-                            else:
-                                o.setdefault("server_time", st)
-                        except Exception:
-                            o.setdefault("server_time", st)
-                    else:
-                        o.setdefault("server_time", st)
+                    # The stamp is written by format_server_time. Do not regex-rewrite it
+                    # and do not append an age such as "(Nh ago)".
+                    o.setdefault("server_time", st)
                     if name in ("step_zero", "constitution", "memory_start", "constitution_status", "constitution_get", "constitution_install"):
                         o.setdefault("constitution_version", _const_version())
                     return json.dumps(o, ensure_ascii=False, separators=(",", ":"))

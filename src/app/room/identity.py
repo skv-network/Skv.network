@@ -2,6 +2,7 @@
 import hashlib
 import re
 import secrets
+from datetime import datetime
 
 from app.room.clock import as_dt, iso, parse_iso
 from app.room.copy import RESERVED_NAMES, ROLES
@@ -130,10 +131,14 @@ def identify(
     th = token_hash(token)
     stamp = iso(now_dt)
     if cur:
+        # The row found by chain may belong to another key. Update that pair.
+        # An empty stored key_id is real: substituting the request key would
+        # touch a different agent's row or update nothing.
+        row_key = cur["key_id"] if cur.get("key_id") is not None else (key_id or "")
         conn.execute(
             "UPDATE agents SET token_hash=?, session_id=?, last_seen_at=?, client_hint=?, role=?, display_name=?, chain_id=? "
-            "WHERE id=?",
-            (th, session_id, stamp, (client_hint or "")[:200], role, (display_name or name)[:80], chain_id, cur["id"]),
+            "WHERE key_id=? AND id=?",
+            (th, session_id, stamp, (client_hint or "")[:200], role, (display_name or name)[:80], chain_id, row_key, cur["id"]),
         )
         agent_id = cur["id"]
     else:
@@ -154,132 +159,73 @@ def identify(
 
 
 def _touch_seen(conn, key_id, agent_id, session_id, now):
-    """key_id is unused. The row is the actor; chain_id already binds it across keys."""
+    """The row is (key_id, id). The same name under another key is another row and is not touched."""
     conn.execute(
-        "UPDATE agents SET last_seen_at=?, session_id=? WHERE id=?",
-        (iso(now), session_id or "", agent_id),
+        "UPDATE agents SET last_seen_at=?, session_id=? WHERE key_id=? AND id=?",
+        (iso(now), session_id or "", key_id, agent_id),
     )
 
 
-def ensure_actor_alias(conn):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS actor_alias ("
-        "label TEXT PRIMARY KEY, actor_id TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')"
-    )
+def _utc_naive(val):
+    """last_seen_at (ISO) and event time_str (YYYY-MM-DD HH:MM) as naive UTC."""
+    s = str(val or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1]
+    if "+" in s[10:]:
+        s = s[: s.rfind("+")]
+    s = s.replace("T", " ").strip()
+    for fmt, n in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16)):
+        try:
+            return datetime.strptime(s[:n], fmt)
+        except ValueError:
+            continue
+    return None
 
 
-def bind_actor_alias(conn, label, actor_id, commit=True):
-    """Remember tok:<hash prefix> -> stable agent name. Does not touch letters."""
-    label = (label or "").strip()
-    actor_id = (actor_id or "").strip()
-    if not label or not actor_id or label == actor_id:
-        return
-    ensure_actor_alias(conn)
-    conn.execute(
-        "INSERT INTO actor_alias (label, actor_id, updated_at) VALUES (?,?,datetime('now')) "
-        "ON CONFLICT(label) DO UPDATE SET actor_id=excluded.actor_id, updated_at=excluded.updated_at",
-        (label, actor_id),
-    )
-    if commit:
-        conn.commit()
+def latest_event_time(conn, actor):
+    """Newest event_metadata.time_str for this canonical actor name. Empty when none.
 
-
-def lookup_actor_alias(conn, label):
-    label = (label or "").strip()
-    if not label or conn is None:
-        return ""
-    try:
-        ensure_actor_alias(conn)
-        row = conn.execute(
-            "SELECT actor_id FROM actor_alias WHERE label=?",
-            (label,),
-        ).fetchone()
-    except Exception:
-        return ""
-    return (row[0] or "").strip() if row else ""
-
-
-def alias_labels(conn, actor):
-    """Name and tok: labels that are one actor, both directions. The name itself is always included."""
+    No alias list and no new index. MAX(time_str) is safe while the stamps share one format.
+    """
     actor = (actor or "").strip()
-    out = []
-
-    def add(value):
-        value = (value or "").strip()
-        if value and value not in out:
-            out.append(value)
-
-    add(actor)
     if conn is None or not actor:
-        return out
-    try:
-        ensure_actor_alias(conn)
-        named = lookup_actor_alias(conn, actor) if actor.startswith("tok:") else ""
-        add(named)
-        owner = named or actor
-        for (lab,) in conn.execute(
-            "SELECT label FROM actor_alias WHERE actor_id=?",
-            (owner,),
-        ):
-            add(lab)
-        if named:
-            for (lab,) in conn.execute(
-                "SELECT label FROM actor_alias WHERE actor_id=?",
-                (named,),
-            ):
-                add(lab)
-    except Exception:
-        return out
-    return out
-
-
-def same_actor(conn, left, right):
-    """True when both strings are the same agent, including a tok: label bound to the name."""
-    left = (left or "").strip()
-    right = (right or "").strip()
-    if not left or not right:
-        return False
-    if left == right:
-        return True
-    return right in alias_labels(conn, left) or left in alias_labels(conn, right)
-
-
-def latest_actor_time(conn, actor):
-    """Newest event_metadata.time_str for this actor or any alias. Empty when none."""
-    labels = alias_labels(conn, actor)
-    if conn is None or not labels:
         return ""
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
         if "actor_agent_id" not in cols or "time_str" not in cols:
             return ""
-        marks = ",".join("?" * len(labels))
         row = conn.execute(
-            "SELECT MAX(time_str) FROM event_metadata WHERE actor_agent_id IN (%s)" % marks,
-            tuple(labels),
+            "SELECT MAX(time_str) FROM event_metadata WHERE actor_agent_id=?",
+            (actor,),
         ).fetchone()
     except Exception:
         return ""
     return (row[0] or "").strip() if row else ""
 
 
-def _agent_row_for_alias(conn, label, chain_id=""):
-    name = lookup_actor_alias(conn, label)
-    if not name:
-        return None
-    sql = "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE (id=? OR name=?)"
-    chain_id = (chain_id or "").strip()
-    if chain_id:
-        row = conn.execute(
-            sql + " AND chain_id=? ORDER BY rowid DESC LIMIT 1",
-            (name, name, chain_id),
-        ).fetchone()
-        if row:
-            return row
-    return conn.execute(
-        sql + " ORDER BY rowid DESC LIMIT 1",
-        (name, name),
-    ).fetchone()
+def later_seen(prev_seen, event_time):
+    """The later of last_seen_at and an event time, as YYYY-MM-DD HH:MM:SS UTC. Naive stamps are UTC."""
+    ev_dt = _utc_naive(event_time)
+    seen_dt = _utc_naive(prev_seen)
+    if ev_dt is None:
+        return prev_seen or ""
+    if seen_dt is None or ev_dt > seen_dt:
+        return ev_dt.strftime("%Y-%m-%d %H:%M:%S")
+    return prev_seen or ""
+
+
+def actor_label(name="", agent_token=""):
+    """The one stored label for an actor. The agent name when resolved, else tok:<sha256 prefix>.
+    A raw token is never returned."""
+    name = (name or "").strip()
+    if name:
+        return name
+    agent_token = (agent_token or "").strip()
+    if agent_token:
+        return "tok:" + token_hash(agent_token)[:16]
+    return ""
 
 
 def find_by_token(conn, key_id, chain_id, token_hash_value):
@@ -287,15 +233,15 @@ def find_by_token(conn, key_id, chain_id, token_hash_value):
 
     key_id is only a fallback for rows that have no chain_id, or when the
     caller has no chain_id. A token registered on another line does not match.
-    An explicit actor_alias row (tok:<sha256 prefix> -> name) does match:
-    that label was bound on purpose, including when the live token was never stored.
+    Nothing else authenticates: a name, a tok: label or an alias is never a credential.
     """
     sql = "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE "
     chain_id = (chain_id or "").strip()
     key_id = key_id or ""
     token_hash_value = token_hash_value or ""
-    row = None
-    if token_hash_value and chain_id:
+    if not token_hash_value:
+        return None
+    if chain_id:
         row = conn.execute(
             sql + "chain_id=? AND token_hash=?",
             (chain_id, token_hash_value),
@@ -305,16 +251,11 @@ def find_by_token(conn, key_id, chain_id, token_hash_value):
                 sql + "key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
                 (key_id, token_hash_value),
             ).fetchone()
-    elif token_hash_value:
-        row = conn.execute(
-            sql + "key_id=? AND token_hash=?",
-            (key_id, token_hash_value),
-        ).fetchone()
-    if row:
         return row
-    if not token_hash_value:
-        return None
-    return _agent_row_for_alias(conn, "tok:" + token_hash_value[:16], chain_id)
+    return conn.execute(
+        sql + "key_id=? AND token_hash=?",
+        (key_id, token_hash_value),
+    ).fetchone()
 
 
 def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id="", client_hint="", client_actor="", now=None):
@@ -328,40 +269,18 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
         row = find_by_token(conn, key_id, chain_id, th)
         if not row:
             return {"ok": False, "error": "BAD_TOKEN", "saved": False}
-        direct = None
-        try:
-            if chain_id:
-                direct = conn.execute(
-                    "SELECT 1 FROM agents WHERE chain_id=? AND token_hash=?",
-                    (chain_id, th),
-                ).fetchone()
-            if not direct and key_id:
-                direct = conn.execute(
-                    "SELECT 1 FROM agents WHERE key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
-                    (key_id, th),
-                ).fetchone()
-        except Exception:
-            direct = None
-        via_alias = direct is None
-        try:
-            bind_actor_alias(conn, "tok:" + th[:16], row[0] or row[2] or "", commit=False)
-        except Exception:
-            pass
         prev_seen, prev_session = row[4] or "", row[3] or ""
         try:
-            ev_at = latest_actor_time(conn, row[0] or row[2] or "")
-            if ev_at and ev_at > prev_seen:
-                prev_seen = ev_at
+            prev_seen = later_seen(prev_seen, latest_event_time(conn, row[2] or row[0] or ""))
         except Exception:
             pass
-        _touch_seen(conn, row[5] or key_id, row[0], session_id, now_dt)
+        stored_key = row[5] if row[5] is not None else key_id
+        _touch_seen(conn, stored_key, row[0], session_id, now_dt)
         conn.commit()
-        labels = alias_labels(conn, row[0] or row[2] or "")
         return {
             "ok": True, "actor_id": row[0], "role": row[1], "name": row[2],
             "implicit": False, "multi": n_explicit > 0, "key_id": key_id, "chain_id": chain_id,
             "prev_seen_at": prev_seen, "prev_session": prev_session,
-            "via_alias": via_alias, "alias_ids": labels,
         }
     if n_explicit == 0:
         return {
@@ -376,12 +295,12 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
         }
     if chain_id:
         bound = conn.execute(
-            "SELECT id, role, name, last_seen_at FROM agents WHERE chain_id=? AND session_id=?",
+            "SELECT id, role, name, last_seen_at, key_id FROM agents WHERE chain_id=? AND session_id=?",
             (chain_id, session_id),
         ).fetchall()
     else:
         bound = conn.execute(
-            "SELECT id, role, name, last_seen_at FROM agents WHERE key_id=? AND session_id=?",
+            "SELECT id, role, name, last_seen_at, key_id FROM agents WHERE key_id=? AND session_id=?",
             (key_id, session_id),
         ).fetchall()
     live = []
@@ -391,7 +310,12 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
             live.append(r)
     if len(live) == 1:
         prev_seen = live[0][3] or ""
-        _touch_seen(conn, key_id, live[0][0], session_id, now_dt)
+        try:
+            prev_seen = later_seen(prev_seen, latest_event_time(conn, live[0][2] or live[0][0] or ""))
+        except Exception:
+            pass
+        stored_key = live[0][4] if live[0][4] is not None else key_id
+        _touch_seen(conn, stored_key, live[0][0], session_id, now_dt)
         conn.commit()
         return {"ok": True, "actor_id": live[0][0], "role": live[0][1], "name": live[0][2], "implicit": False, "multi": True, "key_id": key_id, "chain_id": chain_id, "bound": True, "prev_seen_at": prev_seen, "prev_session": session_id}
     row = conn.execute("SELECT n FROM identify_misses WHERE key_id=? AND session_id=?", (key_id, session_id)).fetchone()

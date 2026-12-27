@@ -331,7 +331,7 @@ class TestRoomInboxBoardAndTurnIntegration(unittest.TestCase):
         self.assertEqual(len(p_ctx["inbox"]), 1)
         self.assertIn("run pytest now", p_ctx["inbox"][0])
 
-        # Trimmed turn (no mode, no saved) still enqueues "to <agent>: text" and says so.
+        # An unsaved turn (revise, or a payload that lost saved) must not enqueue.
         p_bare = board.paint_turn(
             {"verdict": "pass", "seal": "SKV | #9 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"},
             self.uid,
@@ -340,25 +340,50 @@ class TestRoomInboxBoardAndTurnIntegration(unittest.TestCase):
             chain_id="ch1",
             key_id="k1",
         )
-        self.assertNotIn("board_error", p_bare)
-        self.assertEqual(p_bare["inbox_sent"]["to"], "gemini")
-        self.assertEqual(p_bare["inbox_sent"]["from"], "grok-bot")
-        self.assertTrue(p_bare["inbox_sent"]["msg_id"])
-        self.assertNotIn("_trimmed", p_bare)
+        self.assertNotIn("inbox_sent", p_bare)
         c = shelves.connect(self.uid)
         try:
-            row = c.execute(
-                "SELECT from_actor, to_actor, body FROM room_inbox WHERE msg_id=?",
-                (p_bare["inbox_sent"]["msg_id"],),
-            ).fetchone()
+            n_bare = c.execute(
+                "SELECT COUNT(*) FROM room_inbox WHERE from_actor='grok-bot'"
+            ).fetchone()[0]
         finally:
             c.close()
-        self.assertEqual(row[0], "grok-bot")
-        self.assertEqual(row[1], "gemini")
-        self.assertIn("count the letters", row[2])
+        self.assertEqual(n_bare, 0)
+
+        # The same note on a saved turn lands once, and a retry does not add another row.
+        p_ok = board.paint_turn(
+            {"saved": True, "verdict": "pass"},
+            self.uid,
+            note="to gemini: count the letters and reply",
+            actor_id="grok-bot",
+            chain_id="ch1",
+            key_id="k1",
+            draft="count them",
+        )
+        self.assertEqual(p_ok["inbox_sent"]["to"], "gemini")
+        self.assertEqual(p_ok["inbox_sent"]["from"], "grok-bot")
+        p_retry = board.paint_turn(
+            {"saved": True, "verdict": "pass"},
+            self.uid,
+            note="to gemini: count the letters and reply",
+            actor_id="grok-bot",
+            chain_id="ch1",
+            key_id="k1",
+            draft="count them",
+        )
+        self.assertEqual(p_retry["inbox_sent"]["msg_id"], p_ok["inbox_sent"]["msg_id"])
+        c = shelves.connect(self.uid)
+        try:
+            n_ok = c.execute(
+                "SELECT COUNT(*) FROM room_inbox WHERE from_actor='grok-bot'"
+            ).fetchone()[0]
+        finally:
+            c.close()
+        self.assertEqual(n_ok, 1)
 
         p_bad = board.paint_turn(
-            {}, self.uid, note="to gemini:", actor_id="grok-bot", chain_id="ch1", key_id="k1",
+            {"saved": True, "verdict": "pass"}, self.uid, note="to gemini:",
+            actor_id="grok-bot", chain_id="ch1", key_id="k1", draft="empty body",
         )
         self.assertTrue(p_bad.get("board_error"))
 

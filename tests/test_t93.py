@@ -289,7 +289,7 @@ class HarvestHintTests(unittest.TestCase):
         c.execute("INSERT INTO agents VALUES (?,?)", ("grok-bot", token_hash(token)))
         c.executemany("INSERT INTO event_metadata VALUES (?)", [("grok-bot",)] * 3)
         c.executemany("INSERT INTO room_events VALUES (?)", [("grok-bot",)] * 5)
-        self.assertEqual(fc.actor_turns("unused", token, conn=c), 5)
+        self.assertEqual(fc.actor_turns("unused", "grok-bot", conn=c), 5)
         self.assertEqual(fc.actor_turns("unused", "missing-token", conn=c), 0)
         fd, path = tempfile.mkstemp(suffix=".db")
         os.close(fd)

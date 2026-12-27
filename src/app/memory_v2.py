@@ -467,7 +467,8 @@ def agent_view(req, legacy, ctx):
     uid = req.user_id
     budgets = resolve_budgets(uid, {k: getattr(req, "budget_" + k, None) for k in BUDGET_KEYS})
     first, sid = session_touch(uid, getattr(req, "session_id", None), getattr(req, "start", False))
-    view = {"view": "agent", "trace_id": trace_id(), "server_time": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+    from app.server_time import format_server_time
+    view = {"view": "agent", "trace_id": trace_id(), "server_time": format_server_time(uid),
             "step": ctx.get("step"), "session": {"id": sid, "first": first}, "query": req.query_text or ""}
     if ctx.get("duty_error"):
         view["duty_error"] = ctx["duty_error"]

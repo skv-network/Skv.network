@@ -398,8 +398,7 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
         _actor, _akey = "", ""
         try:
             from app import cube_actor as _ca
-            if request is not None:
-                _akey = getattr(getattr(request, "state", None), "api_key", "") or ""
+            _akey = _ca.api_key_from_request(request)
             _actor = _ca.resolve_actor(_akey, getattr(req, "agent_token", "") or "", req.session_id or "")
             if _actor:
                 _cv2.set_actor(conn, cube_id, _actor)

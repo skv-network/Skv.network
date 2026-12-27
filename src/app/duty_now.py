@@ -719,8 +719,8 @@ def _render(item, state, queued, author=""):
                 draft["active_open_tails"] = list(pkg["active_open_tails"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
-            if pkg.get("prev_letter"):
-                draft["prev_letter"] = pkg["prev_letter"]
+            # prev_letter stays on the package and on letter_from_past.
+            # Copying it into the draft made the same letter travel twice.
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True

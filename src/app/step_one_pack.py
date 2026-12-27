@@ -442,6 +442,7 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
 
 def build_constitution_info(chain_id=""):
     """Constitution + technical info: version, hash, key rules, heartbeat manifest."""
+    from app.server_time import format_server_time
     info = {
         "version": "0",
         "hash": "",
@@ -449,7 +450,7 @@ def build_constitution_info(chain_id=""):
         "rules": "",
         "heartbeat": "",
         "layer_mode": "step_one",
-        "server_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "server_time": format_server_time(""),
     }
     if chain_id:
         info["chain_id"] = str(chain_id)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import re
 import time
 from datetime import datetime, timezone
 
@@ -114,81 +115,23 @@ def _token_hash(token):
     return hashlib.sha256((token or "").encode()).hexdigest()
 
 
-def _alias_name(conn, actor):
-    """Resolve a raw token or tok: label via agents.token_hash, then actor_alias."""
-    from app.room.identity import lookup_actor_alias
+def storage_actor(actor):
+    """What may be written to l1_letter.actor_id: an agent name or a tok:<hash16> label.
+    A raw token is never stored; anything else that is not a name is stored as its hash label."""
     actor = _norm_actor(actor)
     if not actor:
         return ""
-    if actor.startswith("tok:"):
-        return _norm_actor(lookup_actor_alias(conn, actor))
-    th = _token_hash(actor)
-    row = conn.execute(
-        "SELECT id, name FROM agents WHERE token_hash=? ORDER BY rowid DESC LIMIT 1",
-        (th,),
-    ).fetchone()
-    if row:
-        return _norm_actor(row[1] or row[0] or "")
-    return _norm_actor(lookup_actor_alias(conn, "tok:" + th[:16]))
-
-
-def canonical_actor(uid, actor=""):
-    """Map an identify token or tok: label to the stable agent name (grok-bot). Leave names as-is."""
-    actor = _norm_actor(actor)
-    if not actor or not uid:
+    if actor.startswith("tok:") or actor.startswith("unidentified@"):
         return actor
     try:
         from app.room.identity import check_name
-        check_name(actor)
+        return check_name(actor)
+    except Exception:
+        pass
+    # A short lowercase label is not a credential. A raw token is hashed.
+    if re.fullmatch(r"[a-z0-9-]{1,80}", actor):
         return actor
-    except Exception:
-        pass
-    try:
-        c = _conn(uid)
-        try:
-            named = _alias_name(c, actor)
-        finally:
-            c.close()
-        if named:
-            return named
-    except Exception:
-        pass
-    return actor
-
-
-def actor_aliases(uid, actor=""):
-    """Token, tok: label and resolved name so save/attach still meet after a rotate or raw-token write."""
-    actor = _norm_actor(actor)
-    names = []
-    extra = []
-    if actor and not actor.startswith("tok:"):
-        extra.append("tok:" + _token_hash(actor)[:16])
-    for item in (actor, canonical_actor(uid, actor), *extra):
-        item = _norm_actor(item)
-        if item and item not in names:
-            names.append(item)
-    if actor.startswith("tok:") and uid:
-        named = canonical_actor(uid, actor)
-        if named and named not in names:
-            names.append(named)
-    if actor and uid:
-        try:
-            c = _conn(uid)
-            try:
-                rows = c.execute(
-                    "SELECT id, name FROM agents WHERE name=? OR id=?",
-                    (actor, actor),
-                ).fetchall()
-            finally:
-                c.close()
-            for rid, name in rows or []:
-                for item in (rid, name):
-                    item = _norm_actor(item)
-                    if item and item not in names:
-                        names.append(item)
-        except Exception:
-            pass
-    return names
+    return "tok:" + _token_hash(actor)[:16]
 
 
 def current_turn(uid, chain="", session="mcp"):
@@ -210,14 +153,14 @@ def save(uid, actor="", chain="", l1_sid="", letter=None, turn_no=0, now=None):
     if not uid:
         return None
     chain = _norm_chain(chain)
-    actor = canonical_actor(uid, actor) or _norm_actor(actor)
+    actor = storage_actor(actor)
     if not turn_no:
         turn_no = current_turn(uid, chain=chain)
     try:
         c = _conn(uid)
         try:
             ensure(c)
-            prev = _latest_row(c, actor, chain, uid=uid)
+            prev = _latest_row(c, actor, chain)
             if prev and close:
                 pts = list(prev["points"])
                 for i, st in enumerate(close):
@@ -255,26 +198,16 @@ def save(uid, actor="", chain="", l1_sid="", letter=None, turn_no=0, now=None):
         return None
 
 
-def _latest_row(c, actor, chain, uid=""):
-    names = actor_aliases(uid, actor) if uid else [_norm_actor(actor)]
-    names = [n for n in names if n]
-    if not names:
+def _latest_row(c, actor, chain):
+    """Newest letter of this actor in this chain. No other chain is consulted."""
+    actor = storage_actor(actor)
+    if not actor:
         return None
-    marks = ",".join("?" * len(names))
     cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth"
-    row = None
-    if chain:
-        row = c.execute(
-            "SELECT %s FROM l1_letter WHERE actor_id IN (%s) AND chain_id=? ORDER BY id DESC LIMIT 1"
-            % (cols, marks),
-            (*names, chain),
-        ).fetchone()
-    if not row:
-        row = c.execute(
-            "SELECT %s FROM l1_letter WHERE actor_id IN (%s) ORDER BY id DESC LIMIT 1"
-            % (cols, marks),
-            tuple(names),
-        ).fetchone()
+    row = c.execute(
+        "SELECT %s FROM l1_letter WHERE actor_id=? AND chain_id=? ORDER BY id DESC LIMIT 1" % cols,
+        (actor, _norm_chain(chain)),
+    ).fetchone()
     if not row:
         return None
     try:
@@ -302,7 +235,7 @@ def prev_for_package(uid, actor="", chain=""):
         c = _conn(uid)
         try:
             ensure(c)
-            row = _latest_row(c, actor, _norm_chain(chain), uid=uid)
+            row = _latest_row(c, actor, chain)
         finally:
             c.close()
     except Exception:
@@ -333,7 +266,7 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True):
         c = _conn(uid)
         try:
             ensure(c)
-            row = _latest_row(c, actor, _norm_chain(chain), uid=uid)
+            row = _latest_row(c, actor, chain)
             if not row or not row["points"]:
                 return resp
             n = int(turn_no or 0)

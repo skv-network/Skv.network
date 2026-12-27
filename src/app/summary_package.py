@@ -15,6 +15,9 @@ L1_MIN_TURNS = 10
 L1_MAX_TURNS = 15
 L1_TURN_TEXT_CLIP = 600
 L1_PREV_TEXT_CLIP = 1000
+# Whole turn texts are not clipped. Extra turns above the minimum drop when the
+# batch text is past this budget, so the package is shorter at the source.
+L1_PACKAGE_TEXT_BUDGET = 12000
 
 L2_MIN_L1 = 10
 L2_MAX_L1 = 15
@@ -34,6 +37,21 @@ def _trim(text: str, cap: int) -> str:
     if len(s) <= cap:
         return s
     return s[: max(1, cap - 1)].rstrip() + "…"
+
+
+def _fit_l1_batch(turns, source_ids):
+    """Keep every turn under the minimum. Drop the newest extras once the text is over budget."""
+    turns = list(turns)
+    source_ids = list(source_ids)
+    if len(turns) <= L1_MIN_TURNS:
+        return turns, source_ids
+    total = sum(len(str(t.get("text") or "")) for t in turns)
+    while len(turns) > L1_MIN_TURNS and total > L1_PACKAGE_TEXT_BUDGET:
+        total -= len(str(turns[-1].get("text") or ""))
+        turns.pop()
+        if source_ids:
+            source_ids.pop()
+    return turns, source_ids
 
 
 def format_l1_turn_text(raw_body: str, ev_agent: str = "") -> str:
@@ -204,7 +222,7 @@ def check_or_acquire_lease(
     aid = str(agent_id or "").strip()
     row = get_summary_lease_row(conn, ch, lvl)
     if row and row["watermark"] == wm and row["agent_id"] and row["expires_at"] > now_ts:
-        if not _same_agent(conn, row["agent_id"], aid):
+        if row["agent_id"] != aid:
             return False
         # Same agent already holds active lease on this watermark; keep original expiry so stalled agents expire at +180s.
         return True
@@ -296,31 +314,11 @@ def _lookup_batch_agents(conn, batch) -> dict[int, str]:
             for eid, aid in conn.execute(q, eids).fetchall():
                 s = str(aid or "").strip()
                 rid = eid_to_rid.get(str(eid))
-                if rid is not None and s and (rid not in out or out[rid].startswith("tok:")):
+                if rid is not None and s and rid not in out:
                     out[rid] = s
         except Exception:
             pass
-    try:
-        from app.room.identity import lookup_actor_alias
-        for rid, s in list(out.items()):
-            if str(s).startswith("tok:"):
-                named = lookup_actor_alias(conn, s)
-                if named:
-                    out[rid] = named
-    except Exception:
-        pass
     return out
-
-
-def _same_agent(conn, left: str, right: str) -> bool:
-    """A tok: label and the name it is bound to are one agent."""
-    if str(left or "").strip() == str(right or "").strip():
-        return bool(str(left or "").strip())
-    try:
-        from app.room.identity import same_actor
-        return same_actor(conn, left, right)
-    except Exception:
-        return False
 
 
 def batch_owner_agent(batch_agents: list[str], batch_size: int) -> str:
@@ -487,7 +485,7 @@ def build_l1_package(
             and lease_row["agent_id"]
             and lease_row["expires_at"] > now_ts
         ):
-            if not _same_agent(conn, lease_row["agent_id"], req_agent):
+            if lease_row["agent_id"] != req_agent:
                 return None
         else:
             # Batch-owner priority (< threshold + 5), unless owner's previous lease on this watermark already expired.
@@ -499,7 +497,7 @@ def build_l1_package(
             )
             if (
                 owner_id
-                and not _same_agent(conn, req_agent, owner_id)
+                and req_agent != owner_id
                 and pending_total < int(min_turns) + L1_OWNER_PRIORITY_GRACE
                 and not owner_lease_expired
             ):
@@ -529,6 +527,13 @@ def build_l1_package(
 
     if not source_ids:
         return None
+
+    turns, source_ids = _fit_l1_batch(turns, source_ids)
+    if not source_ids:
+        return None
+    last_rowid = int(batch[len(turns) - 1][0])
+    backlog_remaining = max(0, pending_total - len(turns))
+    is_backlog = backlog_remaining > 0
 
     prev_l1 = None
     try:

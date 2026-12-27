@@ -7,7 +7,14 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-MSK = timezone(timedelta(hours=3))
+def _zone(uid=""):
+    from app.server_time import account_zone
+    return account_zone(uid)
+
+
+def _word_msk():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo("Europe/Moscow")
 _TZ_RE = r"(?:MSK|МСК|UTC|Z|[+-]\d{2}:?\d{2})"
 _TIME_OPT_RE = r"(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*" + _TZ_RE + r")?)?"
 _ISO_TIME_OPT_RE = r"(?:(?:\s+|T)\d{1,2}:\d{2}(?::\d{2})?(?:\s*" + _TZ_RE + r")?)?"
@@ -35,7 +42,7 @@ def _now(now=None):
         return time.time()
     if isinstance(now, datetime):
         if now.tzinfo is None:
-            now = now.replace(tzinfo=MSK)
+            now = now.replace(tzinfo=_zone())
         return now.timestamp()
     return float(now)
 
@@ -94,10 +101,12 @@ def parse_remind(note, reminder_status=""):
     return "set", spec
 
 
-def _parse_tz(raw):
+def _parse_tz(raw, uid=""):
     s = (raw or "").strip().lower()
-    if not s or s in ("msk", "мск"):
-        return MSK
+    if not s:
+        return _zone(uid)
+    if s in ("msk", "мск"):
+        return _word_msk()
     if s in ("utc", "z"):
         return timezone.utc
     m = re.match(r"^([+-])(\d{2}):?(\d{2})$", s)
@@ -110,7 +119,7 @@ def _parse_tz(raw):
     return timezone(timedelta(hours=sign * h, minutes=sign * mn))
 
 
-def _due_at(when, now_ts):
+def _due_at(when, now_ts, uid=""):
     raw = (when or "").strip()
     mr = _REL_RE.match(raw)
     if mr:
@@ -119,7 +128,7 @@ def _due_at(when, now_ts):
         hour = int(mr.group(2)) if mr.group(2) is not None else 9
         minute = int(mr.group(3)) if mr.group(3) is not None else 0
         second = int(mr.group(4)) if mr.group(4) is not None else 0
-        tz = _parse_tz(mr.group(5))
+        tz = _parse_tz(mr.group(5), uid)
         if tz is None or hour > 23 or minute > 59 or second > 59:
             return None
         base = datetime.fromtimestamp(now_ts, tz)
@@ -131,7 +140,7 @@ def _due_at(when, now_ts):
     hour = int(m.group(2)) if m.group(2) is not None else 9
     minute = int(m.group(3)) if m.group(3) is not None else 0
     second = int(m.group(4)) if m.group(4) is not None else 0
-    tz = _parse_tz(m.group(5))
+    tz = _parse_tz(m.group(5), uid)
     if tz is None or hour > 23 or minute > 59 or second > 59:
         return None
     try:
@@ -149,7 +158,7 @@ def add(uid, session, spec, turn_n=0, now=None):
     if spec.get("in_turns"):
         due_turn = int(turn_n) + int(spec["in_turns"])
     else:
-        due_at = _due_at(spec.get("at") or "", now_ts)
+        due_at = _due_at(spec.get("at") or "", now_ts, uid)
         if due_at is None or due_at < now_ts - 60:
             raise ValueError("unknown or past remind time")
     sess = session or "s"
@@ -173,7 +182,7 @@ def add(uid, session, spec, turn_n=0, now=None):
             "INSERT INTO turn_reminders (id, session, due_turn, due_at, do, why, close, status, created_at) "
             "VALUES (?,?,?,?,?,?,?,'open',?)",
             (rid, sess, due_turn, due_at, do_txt, spec.get("why") or "",
-             spec.get("close") or "", datetime.fromtimestamp(now_ts, MSK).strftime("%Y-%m-%d %H:%M")),
+             spec.get("close") or "", datetime.fromtimestamp(now_ts, _zone(uid)).strftime("%Y-%m-%d %H:%M")),
         )
         c.commit()
     finally:
