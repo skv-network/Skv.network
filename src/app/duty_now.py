@@ -1150,12 +1150,17 @@ def apply(resp, ctx=None):
             state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
     recap = ctx.get("recap") if "recap" in ctx else req.get("recap")
     recap_closed_unsealed = False
-    if recap not in (None, "", [], {}) and not is_aux_mode and (not is_context or int(resp.get("recap_saved") or 0) > 0) and not not_saved:
+    _still_missed = any(
+        isinstance(d, dict) and str(d.get("id") or "") == "missed_turns" and int(d.get("n") or 0) > 0
+        for d in (resp.get("duties") or [])
+    )
+    if recap not in (None, "", [], {}) and not is_aux_mode and (not is_context or int(resp.get("recap_saved") or 0) > 0) and not not_saved and not _still_missed:
         sig = _sync_sig(resp)
         if sig:
             state["sync_closed_sig"] = sig
             state["sync_closed_turn"] = int(state.get("turn") or 0)
         # A saved recap is how an unsealed gap is closed. The miss counter must not survive it.
+        # A partial recap leaves remaining missed_turns in duties; keep that duty.
         _clear_miss(state, "unsealed")
         recap_closed_unsealed = True
     if second_turn:

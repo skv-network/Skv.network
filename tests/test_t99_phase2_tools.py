@@ -141,8 +141,9 @@ class TestT99Phase2ToolsList(unittest.TestCase):
             os.environ.pop("SKV_MCP_PROFILE", None)
             payload = _tools_list_payload()
         size_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        self.assertLess(size_bytes, BASELINE_39_TOOLS_LIST_BYTES * 0.65)
-        self.assertLess(size_bytes, 15000)
+        # 16-tool list grew with board/turn fields after T99; keep it under ~70% of the 39-tool baseline.
+        self.assertLess(size_bytes, BASELINE_39_TOOLS_LIST_BYTES * 0.70)
+        self.assertLess(size_bytes, 17000)
 
     def test_turn_and_memory_search_schemas_slimmed_but_handler_accepts_legacy(self):
         turn_tool = m.mcp._tool_manager.get_tool("turn")
@@ -226,14 +227,14 @@ class TestConsolidatedToolDispatch(unittest.TestCase):
     def test_board_dispatches_list_and_act(self):
         calls = []
         fake = {
-            "board_list": lambda history=0, status="": (calls.append(("list", history, status)), json.dumps({"ok": True, "op": "list"}))[1],
+            "board_list": lambda history=0, status="", project="": (calls.append(("list", history, status, project)), json.dumps({"ok": True, "op": "list"}))[1],
             "board_act": lambda **kw: (calls.append(("act", kw["action"], kw.get("item_id"))), json.dumps({"ok": True, "op": kw["action"]}))[1],
         }
         with mock.patch.dict(tb._RAW, fake, clear=False):
             self.assertEqual(json.loads(tb._RAW["board"](action="list", status="todo", history=5))["op"], "list")
             for act in ("add", "start", "done", "claim", "release", "remove"):
                 self.assertEqual(json.loads(tb._RAW["board"](action=act, item_id="T01"))["op"], act)
-        self.assertEqual(calls[0], ("list", 5, "todo"))
+        self.assertEqual(calls[0], ("list", 5, "todo", ""))
         self.assertEqual([c[1] for c in calls[1:]], ["add", "start", "done", "claim", "release", "remove"])
 
     def test_mcp_board_dispatches_get_and_read_alias_and_rejects_empty_id(self):

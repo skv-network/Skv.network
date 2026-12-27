@@ -1,5 +1,11 @@
 """C1/C3: per-agent turn watch, Russian missed_turns duty, identify reminder on turn. Run: runtime/mcp_venv/bin/python mcp/tests/test_c1_turn.py"""
 import sys, os, json, tempfile
+if "pytest" in sys.modules:
+    import pytest
+    pytest.skip(
+        "obsolete as pytest module: standalone script; run python mcp/tests/test_c1_turn.py",
+        allow_module_level=True,
+    )
 sys.path.insert(0, "/root/skv-core/mcp")
 sys.path.insert(0, "/root/skv-core/src")
 import mcp_skv as m

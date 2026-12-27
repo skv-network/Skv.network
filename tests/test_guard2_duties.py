@@ -1,5 +1,15 @@
-"""Guard 2's five duties: save turns, periodic stage L1 + rare L2, critical, rate used cubes, real DRAFT/SECOND LOOK."""
+"""Guard 2's five duties: save turns, periodic stage L1 + rare L2, critical, rate used cubes, real DRAFT/SECOND LOOK.
+
+Standalone script, not a pytest module (import executes the file and needs a loader).
+Run: python tests/test_guard2_duties.py
+"""
 import importlib.util, os, sys
+if "pytest" in sys.modules:
+    import pytest
+    pytest.skip(
+        "obsolete as pytest module: standalone Guard2 script; run python tests/test_guard2_duties.py",
+        allow_module_level=True,
+    )
 P2 = sys.argv[1] if len(sys.argv) > 1 else "/root/skv-core/src/app/downloads/skv-guardian2.py"
 os.environ.update({"SKV_G2_PROTOCOL": "full", "SKV_G2_L1_EVERY": "3", "SKV_G2_L2_EVERY": "2", "SKV_G2_REFS": "off"})
 s = importlib.util.spec_from_file_location("g2d", P2); g = importlib.util.module_from_spec(s); s.loader.exec_module(g); g.START_PACK = False
