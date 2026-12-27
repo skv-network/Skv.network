@@ -73,7 +73,7 @@ SHORT = {
     "constitution": "SKV constitution: action=status|install|get. install only after the user says yes (user_confirmed=true); then step_zero(agent_name=...).",
     "memory_search": "Search the event, not the question. Pass event_id=<ev> (optional radius=1) for full untrimmed text, or deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
     "memory_import_text": "Import pasted chat text into this account. Secrets route to the vault.",
-    "board": "Task board: action=list (optional status/history) or add/add_subtask/update/start/block/done/park/reopen/claim/release/remove.",
+    "board": "Task board: action=list (optional status/project/history), get (item_id: full task/note text; alias read), or add/add_subtask/update/start/block/done/park/reopen/claim/release/remove/cleanup.",
     "file_lock": "Unified file lock for multi-agent edits: action=claim|check|release.",
     "cube_search": "Search shared cubes (latest versions).",
     "cube_get": "Read one cube by id. Long skill_md is paged: page=1 through skill_pages. skill_md is never trimmed.",
@@ -124,7 +124,7 @@ SHORT = {
 # cube_confirm keeps the first vote, so a repeat is idempotent.
 # cube_consent can record notice_shown, so the tool is not read-only.
 META = {
-    "board": ("Task board (list and update)", False, True, False, False),
+    "board": ("Task board (list, get, and update)", False, True, False, False),
     "board_act": ("Update task board", False, True, False, False),
     "board_list": ("List task board", True, False, True, False),
     "constitution": ("SKV constitution (status/install/get)", False, False, False, False),

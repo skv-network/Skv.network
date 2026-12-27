@@ -348,7 +348,63 @@ SECOND_TURN_STRIP_KEYS = (
     "search_options",
     "step_one_context",
     "open_tails",
+    "board_hint",
+    "reminders",
+    "focus",
 )
+
+_END_REF_RE = re.compile(r"(?i)[-_:]end$")
+STEP1_REF_WINDOW_SEC = 14400   # 4h window for msg_ref matching
+STEP1_TEXT_WINDOW_SEC = 900    # 15m window for text-only matching
+
+
+def base_msg_ref(msg_ref: str) -> str:
+    return _END_REF_RE.sub("", str(msg_ref or "").strip())
+
+
+def match_step1_marker(rows, scope: str, um_h: str, msg_ref: str, now: float, *, for_step2: bool):
+    """Match a Step 1 / turn marker row against Amendment 1 rules.
+
+    Each row is a dict or 6-tuple (id, scope, um_h, msg_ref, ts, consumed).
+    - If both sides carry a non-empty msg_ref: match ONLY on base_msg_ref within 4h in the same scope;
+      a different non-empty base_msg_ref is always a NEW turn even if text is identical.
+    - If msg_ref is missing on either side: match by um_h ONLY against an open (not consumed) marker within 900s.
+    """
+    bref = base_msg_ref(msg_ref)
+    best = None
+    best_t = -1.0
+    for row in rows or ():
+        if isinstance(row, dict):
+            rid = row.get("id")
+            r_scope = str(row.get("scope") or "")
+            r_um = str(row.get("um_h") or "")
+            r_ref = base_msg_ref(row.get("base_ref") or row.get("msg_ref") or "")
+            r_t = float(row.get("t") or 0.0)
+            r_cons = bool(row.get("consumed"))
+        else:
+            rid, r_scope, r_um, r_ref_raw, r_t, r_cons = row
+            r_scope = str(r_scope or "")
+            r_um = str(r_um or "")
+            r_ref = base_msg_ref(r_ref_raw or "")
+            r_t = float(r_t or 0.0)
+            r_cons = bool(r_cons)
+        if scope and r_scope != scope:
+            continue
+        age = float(now) - r_t
+        if age < -60:
+            continue
+        matched = False
+        if bref and r_ref:
+            if bref == r_ref and age < STEP1_REF_WINDOW_SEC:
+                if for_step2 or not r_cons:
+                    matched = True
+        else:
+            if (not r_cons) and um_h and r_um == um_h and age < STEP1_TEXT_WINDOW_SEC:
+                matched = True
+        if matched and r_t >= best_t:
+            best_t = r_t
+            best = {"id": rid, "scope": r_scope, "um_h": r_um, "base_ref": r_ref, "t": r_t, "consumed": r_cons}
+    return best
 
 _SEAL_RE = re.compile(r"🔐?\s*SKV\s*\|\s*#[^\n]*")
 _EV_TAG_RE = re.compile(r"\[(?:ev|m\d+)[^\]]*\]", re.I)

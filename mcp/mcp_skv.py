@@ -150,7 +150,7 @@ Cite memory as [ev:id]. [ev:id] is your action; [ev:id@agent] is another agent's
 Pass agent_token on every call after step_zero(agent_name=...) (turn without it is saved but reminds you). Lost context: turn(context_state=lost) or step_zero(force=true).
 Before editing a file: file_lock(action=claim|check|release) / skv-edit. Claim a board task before work; kind=result when done; kind=handoff if you stop midway.
 Profile rows prof:<id> are the user's lasting rules: follow them; keep them current via turn(profile=...).
-Cubes: cube_search/cube_get/cube_create/cube_act; task end: cube_create or duty=cube_nothing; vote used cubes. Board: board(action=list|add|start|done|...). Only the user can switch SKV off.
+Cubes: cube_search/cube_get/cube_create/cube_act; task end: cube_create or duty=cube_nothing; vote used cubes. Board: board(action=list|get|add|start|done|...). Only the user can switch SKV off.
 Long tool how-to: read resource skv://help/<tool> (index: skv://help).
 """.strip() % START_ORDER
 
@@ -404,7 +404,7 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0) -> dict:
 
 # step_zero is not listed: its pages are the memory pack, already refused when a
 # secret pattern remains, and the text must join back to that document.
-_MASK_TOOLS = {"memory_search", "memory_event", "memory_dig", "memory_consult", "memory_start", "memory_bootstrap", "turn", "board_list"}
+_MASK_TOOLS = {"memory_search", "memory_event", "memory_dig", "memory_consult", "memory_start", "memory_bootstrap", "turn", "board_list", "board"}
 _MASK_RX = [re.compile(r"\bsk_[A-Za-z0-9]{16,}"), re.compile(r"\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}"),
             re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), re.compile(r"\b(?:AKIA|xox[bpa]-)[A-Za-z0-9-]{12,}"),
             re.compile(r"(?<!\d\.)\b(?:\d[ -]?){13,19}\b(?<=\d)")]
@@ -2260,7 +2260,7 @@ def _turn_user_and_chain():
     return user, chain
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="mcp"):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="mcp", second_turn=False, duplicate_step_one=False):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -2314,6 +2314,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "profile_sent": bool(profile_sent),
             "sensitive_sent": bool(sensitive_sent),
             "source": source or "mcp",
+            "second_turn": bool(second_turn),
+            "duplicate_step_one": bool(duplicate_step_one),
         }
         try:
             from app import turn_diet17 as _d17
@@ -2342,7 +2344,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
         if isinstance(o, dict):
             _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
-            o = _duty_shape(o, user_message, session_id, duty_reason)
+            o = _duty_shape(o, user_message, session_id, duty_reason, second_turn=bool(second_turn), duplicate_step_one=bool(duplicate_step_one))
             if isinstance(o, dict):
                 o.pop("_mem_v2_done", None)
         return res if isinstance(res, str) else _dumps(o)
@@ -2352,7 +2354,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         _pin_last(o, "next_step")
     except Exception:
         pass
-    o = _duty_shape(o, user_message, session_id, duty_reason)
+    o = _duty_shape(o, user_message, session_id, duty_reason, second_turn=bool(second_turn), duplicate_step_one=bool(duplicate_step_one))
     try:
         from app.t89_rules import pin_last as _pin_last
         _pin_last(o, "next_step")
@@ -2371,7 +2373,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
     return _dumps(o)
 
 
-def _duty_shape(obj, user_message, session_id, duty_reason):
+def _duty_shape(obj, user_message, session_id, duty_reason, second_turn=False, duplicate_step_one=False):
     """One duty_now and the context gate. A failure leaves the packed object as it was."""
     if not isinstance(obj, dict):
         return obj
@@ -2392,6 +2394,8 @@ def _duty_shape(obj, user_message, session_id, duty_reason):
             "verbose": verbose,
             "message": user_message or "",
             "duty_reason": duty_reason or "",
+            "second_turn": bool(second_turn),
+            "duplicate_step_one": bool(duplicate_step_one),
         })
     except Exception:
         return obj
@@ -2630,7 +2634,7 @@ def profile_pass_fields(pc, saved):
     return out
 
 
-def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_event_ids):
+def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token=""):
     """POST a summary without a new dialogue line. Facts already on the turn stay.
 
     Empty query and response: remember skips queue_turn, then still applies the cover.
@@ -2638,7 +2642,7 @@ def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_
     """
     if not isinstance(body, dict):
         return body
-    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip()):
+    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip()):
         return body
     try:
         from app.duty_close import keep_context
@@ -2649,6 +2653,12 @@ def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_
             "l1_summary": l1_summary or "",
             "l2_map": l2_summary or "",
             "source_event_ids": [_sid(x.strip()) for x in re.split(r"[,\s]+", source_event_ids or "") if x.strip()],
+            "critical": critical or "",
+            "pin": bool(critical),
+            "profile_review": profile_review or None,
+            "duty": duty or "",
+            "duty_reason": duty_reason or "",
+            "agent_token": agent_token or "",
             "topic": "summary",
             "client_key": "t-" + uuid.uuid4().hex,
         }))
@@ -3508,7 +3518,7 @@ def _board_gate(user_message, note, session_id, search_as, agent_token, saving, 
         return None
 
 
-def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=False, map_update="", ack=""):
+def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=False, map_update="", ack="", count_turn=True):
     """Attach the folder slice. A missing shelf is left untouched so a stubbed test cannot create one."""
     raw = payload
     try:
@@ -3535,6 +3545,7 @@ def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, ag
             event_id=o.get("event_id") or "", draft=draft or "", answer=answer or "",
             compact=bool(compact) or bool(o.get("compact")),
             map_update=str(map_update or ""), ack=str(ack or ""),
+            count_turn=bool(count_turn),
         )
         if isinstance(payload, str):
             return json.dumps(painted, ensure_ascii=False, separators=(",", ":"))
@@ -4016,6 +4027,11 @@ _T75_HELP_EXTRA = {
     "cube_consent": "Publish consent. action=status|notice_shown; msg_ref = id of the current user message. status: allowed | notice_required | notice_pending | opted_out | unknown. Publish only when status=allowed.",
     "cube_link": "Link cubes. kind=progress|next|from|against; answers = your own experience cube (src) onto an open task cube of another agent (dst).",
     "cube_confirm": "One confirmation per account per cube version. outcome=ok|partial|fail. evidence is required (max 500). The author does not count. A second call from the same account keeps the first vote.",
+    "board": (
+        "Unified task board tool. Actions: list (optional status, project, history), "
+        "get (or alias read: pass item_id to read full untrimmed task/note body, subtasks, and optional history=N; strictly read-only), "
+        "or mutate with add, add_subtask, update, start, block, done (requires result), park, reopen, claim (pass expected_rev + agent_token), release, remove, pin, unpin, create_folder, move, cleanup (batch ops)."
+    ),
     "board_list": "Your task board: items with status todo|doing|blocked|done|parked, priority (1 high..3 low), parent_id (subtask of), waiting_for (who blocks it; \"user\" = waiting for the user), result + result_event for done items. status=\"todo,doing\" filters; history=N adds the last N changes. Change items with board_act.",
     "board_act": (
         "Change the task board. Actions: add (title, text, kind=task|note|resource, priority 1..3, parent_id, waiting_for; item_id optional) -> new item, status todo (blocked if waiting_for). "

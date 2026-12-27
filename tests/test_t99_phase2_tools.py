@@ -236,6 +236,32 @@ class TestConsolidatedToolDispatch(unittest.TestCase):
         self.assertEqual(calls[0], ("list", 5, "todo"))
         self.assertEqual([c[1] for c in calls[1:]], ["add", "start", "done", "claim", "release", "remove"])
 
+    def test_mcp_board_dispatches_get_and_read_alias_and_rejects_empty_id(self):
+        from app import mcp_public_tools as mpt
+
+        req_calls = []
+
+        def fake_req(method, path, body=None, params=None):
+            req_calls.append((method, path, dict(params or {})))
+            return {"ok": True, "item": {"item_id": (params or {}).get("item_id"), "body": "full body"}}
+
+        def fail_room_block(*args, **kwargs):
+            raise AssertionError("board get/read must not call _room_block")
+
+        with mock.patch.object(tb, "_req", side_effect=fake_req), \
+             mock.patch.object(tb, "_room_block", side_effect=fail_room_block), \
+             mock.patch.object(tb, "USER", "u_test"):
+            got = json.loads(tb._RAW["board"](action="get", item_id="n_1", history=5))
+            rd = json.loads(tb._RAW["board"](action="read", item_id="n_1"))
+            err = json.loads(tb._RAW["board"](action="get", item_id=""))
+        self.assertTrue(got["ok"])
+        self.assertTrue(rd["ok"])
+        self.assertFalse(err["ok"])
+        self.assertEqual(err["status"], 422)
+        self.assertEqual(req_calls[0], ("GET", "/board", {"item_id": "n_1", "user_id": "u_test", "history": 5}))
+        self.assertEqual(req_calls[1], ("GET", "/board", {"item_id": "n_1", "user_id": "u_test"}))
+        self.assertIn("get", mpt.SHORT["board"])
+
     def test_file_lock_dispatches_all_actions(self):
         calls = []
         fake = {

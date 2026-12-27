@@ -1379,6 +1379,12 @@ def _settle(resp, ctx, db, user, session, turn_no):
         if not _l1_due(resp):
             resp["l1_closed"] = True
             return _present(resp, ctx)
+    if bool(ctx.get("second_turn")):
+        if not resp.get("l1_error"):
+            _clear_l1(resp, auto=False)
+        if not resp.get("l2_error"):
+            _clear_l2(resp, auto=False)
+        return _present(resp, ctx)
     if not _l1_due(resp):
         if _l2_due(resp) and not resp.get("l2_closed"):
             return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, scope=scope)

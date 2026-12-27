@@ -626,64 +626,11 @@ async def remember(req: RememberRequest, request: Request = None):
         if req.query or req.response:
             _sc = sqlite3.connect(f"/data/skv/metadata_store/{name}.db", timeout=10)
             _req_chain = _req_chain_early or getattr(req, "chain_id", "") or ""
-            _due = {}
-            from app.duty_close import l1_due_line, l2_due_line
-            from app.summary_package import build_l1_package, build_l2_package, find_uncovered_l1_rows, L1_MIN_TURNS, L2_MIN_L1
+            from app.summary_package import compute_summary_due
             _l1_just_ok = bool((_l1_cover or {}).get("ok"))
-            _uncov_rows = find_uncovered_l1_rows(_sc, chain_id=_req_chain or None, user_id=req.user_id)
-            _l1_pending = len(_uncov_rows)
-            if _l1_pending >= L1_MIN_TURNS:
-                _l1_pkg = build_l1_package(
-                    _sc, chain_id=_req_chain or None, user_id=req.user_id, agent_id=_actor_scope,
-                )
-                _pkg_ids = list((_l1_pkg or {}).get("source_event_ids") or [])
-                # When caught up, skip re-emitting on the same turn L1 was just saved;
-                # when a FIFO backlog still has >= L1_MIN_TURNS uncovered, emit the next oldest batch immediately.
-                if _l1_pkg and _pkg_ids and (not _l1_just_ok or _l1_pending >= L1_MIN_TURNS):
-                    _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
-                    _due["l1_package"] = _l1_pkg
-                    _due["l1_source_event_ids"] = ",".join(_pkg_ids)
-                    _due["l1_pending"] = _l1_pending
-            _due_scope = None
-            if _req_chain and _req_chain != "session":
-                try:
-                    from app import memory_lines as _ml_d
-                    _due_scope = _ml_d.chain_scope(_sc, None, req.user_id, _req_chain)
-                except Exception:
-                    _due_scope = None
-            _l2c_d = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l2_blocks)").fetchall()}
-            _l2pk_d = "period_key" if "period_key" in _l2c_d else "''"
-            _l2ch_d = "chain_id" if "chain_id" in _l2c_d else "''"
-            _l2fr_d = "from_rowid" if "from_rowid" in _l2c_d else "NULL"
-            _l2to = 0
-            for _fr2, _to2, _src2, _pk2, _ch2 in _sc.execute(
-                f"SELECT {_l2fr_d}, to_rowid, source, {_l2pk_d}, {_l2ch_d} FROM summary_l2_blocks WHERE source IN ('agent')"
-            ).fetchall():
-                if _due_scope is not None and not _due_scope["summary_visible"]("l2", f"{_src2 or ''}:{_pk2 or ''}", _fr2, _to2, _ch2):
-                    continue
-                if _to2 and int(_to2) > _l2to:
-                    _l2to = int(_to2)
-            _l1c_d = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l1)").fetchall()}
-            _l1ch_d = "chain_id" if "chain_id" in _l1c_d else "''"
-            _nl1 = 0
-            for _sid1, _fr1, _to1, _ch1 in _sc.execute(
-                f"SELECT session_id, from_rowid, to_rowid, {_l1ch_d} FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ?",
-                (_l2to,),
-            ).fetchall():
-                if _due_scope is not None and not _due_scope["summary_visible"]("l1", _sid1, _fr1, _to1, _ch1):
-                    continue
-                _nl1 += 1
-            _eff_nl1 = 0
-            if _nl1 >= L2_MIN_L1 and not _l1_just_ok:
-                _l2_pkg = build_l2_package(
-                    _sc, chain_id=_req_chain or None, user_id=req.user_id, agent_id=_actor_scope,
-                )
-                if _l2_pkg:
-                    _due["l2"] = l2_due_line(_nl1)
-                    _due["l2_pending"] = _nl1
-                    _due["l2_package"] = _l2_pkg
-                    _due["l2_source_l1_ids"] = ",".join(_l2_pkg.get("source_l1_ids") or [])
-                    _eff_nl1 = _nl1
+            _due, _eff_nl1 = compute_summary_due(
+                _sc, req.user_id, chain_id=_req_chain, actor_id=_actor_scope, l1_just_ok=_l1_just_ok,
+            )
             _dr_ctx.update(l1_pending=int(_due.get("l1_pending") or 0), nl1=_eff_nl1)
             _sc.close()
             if _due:

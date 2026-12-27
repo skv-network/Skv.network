@@ -582,7 +582,8 @@ class DutyNow(unittest.TestCase):
         finally:
             D.reset_request(tok)
 
-        # 3) Two-step turn (mode="context" -> draft saved=True) increments miss by +1 per message, gating on 4th message.
+        # 3) Two-step turn (mode="context" -> draft saved=True with second_turn=True) increments turn & miss
+        #    ONLY on Step 1 (+1 per message), gating on the 4th message's Step 1; Step 2 emits no duty_now.
         two_state = {}
         pd = [{"id": "pd_1", "do": "confirm prof:p_1", "ids": ["prof:p_1"]}]
         for msg_no in (1, 2, 3):
@@ -592,19 +593,29 @@ class DutyNow(unittest.TestCase):
             )
             self.assertNotIn("context_gate", step1)
             self.assertEqual(len(step1["facts"]), 1)
+            self.assertEqual(two_state["miss"]["profile"], msg_no)
+            self.assertEqual(two_state["turn"], msg_no)
             step2 = D.apply(
                 {"saved": True, "seal": "#%d" % msg_no, "facts": [{"fact": "useful"}], "profile_duties": pd},
-                {"state": two_state, "message": "m%d" % msg_no},
+                {"state": two_state, "message": "m%d" % msg_no, "second_turn": True},
             )
             self.assertNotIn("context_gate", step2)
+            self.assertNotIn("duty_now", step2)
             self.assertEqual(two_state["miss"]["profile"], msg_no)
+            self.assertEqual(two_state["turn"], msg_no)
 
-        # Message 4: context fetch still has miss==3 (not gated yet); draft miss reaches 4 -> GATED; Message 5 context is GATED.
+        # Message 4: Step 1 miss reaches 4 -> GATED right when context is requested; Step 2 stays clean & does not bump.
         m4_ctx = D.apply({"mode": "context", "facts": [{"fact": "useful"}], "profile_duties": pd}, {"state": two_state, "message": "m4"})
-        self.assertNotIn("context_gate", m4_ctx)
-        m4_save = D.apply({"saved": True, "seal": "#4", "facts": [{"fact": "useful"}], "profile_duties": pd}, {"state": two_state, "message": "m4"})
-        self.assertEqual(m4_save["context_gate"], "GATED")
-        self.assertEqual(m4_save["facts"], [])
+        self.assertEqual(m4_ctx["context_gate"], "GATED")
+        self.assertEqual(m4_ctx["facts"], [])
+        self.assertEqual(two_state["miss"]["profile"], 4)
+        m4_save = D.apply(
+            {"saved": True, "seal": "#4", "facts": [{"fact": "useful"}], "profile_duties": pd},
+            {"state": two_state, "message": "m4", "second_turn": True},
+        )
+        self.assertNotIn("context_gate", m4_save)
+        self.assertNotIn("duty_now", m4_save)
+        self.assertEqual(two_state["miss"]["profile"], 4)
         m5_ctx = D.apply({"mode": "context", "facts": [{"fact": "useful"}], "profile_duties": pd}, {"state": two_state, "message": "m5"})
         self.assertEqual(m5_ctx["context_gate"], "GATED")
         self.assertEqual(m5_ctx["facts"], [])

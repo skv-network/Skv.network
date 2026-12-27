@@ -334,6 +334,93 @@ def items(uid, include_closed=False, chain_id=None, now=None):
     return out if include_closed else [i for i in out if i["status"] not in _CLOSED and not _is_expired(i.get("expires_at"), now=now)]
 
 
+def get_item(uid, item_id, chain_id=None, history_limit=0, now=None):
+    """Strictly read-only lookup of a single board item/note with full untrimmed body."""
+    iid = re.sub(r"[^A-Za-z0-9_.-]", "", str(item_id or "").strip())[:40]
+    if not iid:
+        raise ValueError("item_id is required for action=get")
+    if not shelf_exists(uid):
+        raise KeyError(iid)
+    c = _conn(uid)
+    try:
+        row = c.execute(
+            "SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE item_id=? AND removed=0",
+            (iid,),
+        ).fetchone()
+        if not row:
+            raise KeyError(iid)
+        raw = dict(zip(FIELDS, row))
+        is_prim = False
+        if chain_id not in (None, "", "session"):
+            is_prim = _chain_scope_is_primary(uid, chain_id)
+        if not _item_visible(raw, chain_id, is_primary=is_prim):
+            raise KeyError(iid)
+        sub_rows = c.execute(
+            "SELECT item_id, kind, title, status, priority, body, coalesce(chain_id,'') "
+            "FROM board_items WHERE parent_id=? AND removed=0 ORDER BY coalesce(priority,2), item_id",
+            (iid,),
+        ).fetchall()
+        subtasks = []
+        for sr in sub_rows:
+            sdict = {"item_id": sr[0], "body": sr[5], "chain_id": sr[6]}
+            if not _item_visible(sdict, chain_id, is_primary=is_prim):
+                continue
+            subtasks.append({
+                "item_id": sr[0],
+                "status": _status(sr[3]) if sr[1] == "task" else (sr[3] or ""),
+                "priority": int(sr[4] or 2),
+                "title": sr[2] or "",
+            })
+        hist = []
+        hlim = min(max(int(history_limit or 0), 0), 50)
+        if hlim > 0:
+            hrows = c.execute(
+                "SELECT action, text, ts, coalesce(actor_id,'') FROM board_history WHERE item_id=? ORDER BY id DESC LIMIT ?",
+                (iid, hlim),
+            ).fetchall()
+            for hr in hrows:
+                entry = {"action": hr[0], "text": hr[1], "ts": hr[2]}
+                if hr[3]:
+                    entry["actor_id"] = hr[3]
+                hist.append(entry)
+    finally:
+        c.close()
+
+    status = _status(raw.get("status")) if raw.get("kind") == "task" else (raw.get("status") or "")
+    if _is_expired(raw.get("expires_at"), now=now) and status not in ("done", "cancelled"):
+        status = "expired"
+    ttl_rem = _format_ttl_remaining(raw.get("expires_at"), now=now) if raw.get("expires_at") else ""
+
+    item = {
+        "item_id": raw["item_id"],
+        "kind": raw.get("kind") or "",
+        "project": raw.get("project") or "inbox",
+        "status": status,
+        "priority": int(raw.get("priority") or 2),
+        "title": raw.get("title") or "",
+        "body": _scrub(uid, str(raw.get("body") or ""))[:2000],
+        "rev": int(raw.get("rev") or 0),
+    }
+    for k in (
+        "created_at", "updated_at", "parent_id", "waiting_for", "claimed_by", "lease_until",
+        "created_by", "closed_by", "closed_at", "result", "result_event", "expires_at", "chain_id",
+    ):
+        val = raw.get(k)
+        if val not in (None, ""):
+            item[k] = val
+    if raw.get("pinned"):
+        item["pinned"] = True
+    if ttl_rem:
+        item["ttl_remaining"] = ttl_rem
+
+    out = {"ok": True, "item": item}
+    if subtasks:
+        out["subtasks"] = subtasks
+    if hist:
+        out["history"] = hist
+    return out
+
+
 def history(uid, limit=30, chain_id=None):
     c = _conn(uid)
     try:
@@ -2247,7 +2334,7 @@ def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, p
         c.close()
 
 
-def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None, actor_id="", now=None):
+def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None, actor_id="", now=None, count_turn=True):
     fallback = {"active_project": project or "", "board_version": "", "project_folder": project or "", "board_unchanged": True}
     try:
         eff_chain = _norm_chain(chain_id)
@@ -2256,9 +2343,9 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
         ver = board_version(uid, chain_id=chain_id, now=now)
         pver = project_version(uid, project, chain_id=chain_id)
         st = _sess_load(uid, session_id, chain_id=eff_chain or None)
-        n = int(st["turn_n"]) + 1
+        n = (int(st["turn_n"]) + 1) if count_turn else max(1, int(st["turn_n"]) or 1)
         seen = int(st["seen"])
-        is_step_one = (not seen) or bool(compressed)
+        is_step_one = ((not seen) or bool(compressed)) if count_turn else bool(compressed)
         layer_base = n if is_step_one else int(st.get("layer_base") or st.get("layer_shown") or 1)
         switched = bool(seen) and (st["active_project"] or "") != (project or "")
 
@@ -2401,7 +2488,7 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
 def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id="s", msg_ref="",
                actor_id="", implicit=False, has_agents=False, chain_id="", key_id="", author_kind="agent",
                source="", compressed=False, context_state="", event_id="", draft="", answer="", compact=False,
-               map_update="", ack=""):
+               map_update="", ack="", count_turn=True):
     """Attach the board slice after a turn response. A blocked note is left untouched."""
     if not isinstance(payload, dict) or not uid or payload.get("board_note_blocked"):
         return payload
@@ -2474,6 +2561,7 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             compact=bool(compact) or bool(payload.get("compact")),
             chain_id=ch_opt,
             actor_id=actor_id or "",
+            count_turn=bool(count_turn),
         ))
         try:
             from app.turn_layer import polish_json as _polish_turn

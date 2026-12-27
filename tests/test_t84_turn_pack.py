@@ -342,6 +342,70 @@ class UsedAndBoardAndDesk(unittest.TestCase):
         tp.finish(resp, {"db": "", "user": "u", "session": "s", "message": "quartz", "recent_ids": [], "seen_fact_ids": [], "commits": [{"hash": "abc1234", "subject": "unrelated"}]})
         self.assertFalse(resp.get("board_hint"))
 
+    def test_board_hint_fires_once_per_task_commit_across_turns_and_sessions(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            board_items = [{"id": "T182", "title": "Fix board hint", "status": "todo", "created_at": 1000}]
+            commits = [{"hash": "94fe6bf", "subject": "T182 phase 1", "ts": 2000}]
+            r1 = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r1, {"db": path, "user": "u_bh", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": commits})
+            self.assertIn("T182 (94fe6bf)", r1.get("board_hint") or "")
+
+            for _ in range(2):
+                rn = {"mode": "context", "facts": [], "board": list(board_items)}
+                tp.finish(rn, {"db": path, "user": "u_bh", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": commits})
+                self.assertFalse(rn.get("board_hint"))
+
+            r_new_sess = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r_new_sess, {"db": path, "user": "u_bh", "session": "s2", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": commits})
+            self.assertFalse(r_new_sess.get("board_hint"))
+        finally:
+            os.remove(path)
+
+    def test_board_hint_rearms_on_new_commit_for_same_task_omitting_old_sha(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            board_items = [{"id": "T182", "title": "Fix board hint", "status": "todo", "created_at": 1000}]
+            c1 = [{"hash": "94fe6bf", "subject": "T182 phase 1", "ts": 2000}]
+            r1 = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r1, {"db": path, "user": "u_bh2", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": c1})
+            self.assertIn("94fe6bf", r1.get("board_hint") or "")
+
+            c2 = c1 + [{"hash": "a1b2c3d", "subject": "T182 phase 2", "ts": 2100}]
+            r2 = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r2, {"db": path, "user": "u_bh2", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": c2})
+            self.assertEqual(r2.get("board_hint"), "looks done, close? T182 (a1b2c3d)")
+            self.assertNotIn("94fe6bf", r2.get("board_hint") or "")
+
+            r3 = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r3, {"db": path, "user": "u_bh2", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": c2})
+            self.assertFalse(r3.get("board_hint"))
+        finally:
+            os.remove(path)
+
+    def test_board_hint_never_fires_on_second_turn(self):
+        from app import turn_layer as tl
+
+        self.assertIn("board_hint", tl.SECOND_TURN_STRIP_KEYS)
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            board_items = [{"id": "T182", "title": "Fix board hint", "status": "todo", "created_at": 1000}]
+            commits = [{"hash": "94fe6bf", "subject": "T182 phase 1", "ts": 2000}]
+            # Second turn (non-empty answer) must not emit or burn the unseen pair
+            r_step2 = {"verdict": "pass", "facts": [], "board": list(board_items), "board_hint": "stale hint"}
+            tp.finish(r_step2, {"db": path, "user": "u_bh3", "session": "s1", "message": "hi", "answer": "final reply", "recent_ids": [], "seen_fact_ids": [], "commits": commits})
+            self.assertNotIn("board_hint", r_step2)
+
+            # Subsequent Step 1 still receives the unburned hint once
+            r_step1 = {"mode": "context", "facts": [], "board": list(board_items)}
+            tp.finish(r_step1, {"db": path, "user": "u_bh3", "session": "s1", "message": "hi", "recent_ids": [], "seen_fact_ids": [], "commits": commits})
+            self.assertEqual(r_step1.get("board_hint"), "looks done, close? T182 (94fe6bf)")
+        finally:
+            os.remove(path)
+
     def test_desk_on_start_and_compression_then_delta_only(self):
         fd, path = tempfile.mkstemp(suffix=".db")
         os.close(fd)

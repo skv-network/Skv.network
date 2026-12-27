@@ -244,6 +244,80 @@ def uncovered_window(user, level=1, events_db="", chain_id=None):
         return [], []
 
 
+def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", events_db="", shared_db=""):
+    """Collect open DB-backed duties (summary_due L1/L2, vote/rate_missed, cube_harvest) for Step 1 context turns."""
+    out = {}
+    if not user:
+        return out
+    duties = []
+    path = str(events_db or "").strip()
+    if not path:
+        try:
+            from app.memory_v2 import db_path
+            cand = db_path(user)
+            if cand and os.path.isfile(cand):
+                path = cand
+        except Exception:
+            path = ""
+    if path and os.path.isfile(path):
+        try:
+            from app.summary_package import compute_summary_due
+            if actor_id:
+                c = sqlite3.connect(path, timeout=5)
+            else:
+                c = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
+            try:
+                due, _eff_nl1 = compute_summary_due(
+                    c, user, chain_id=chain_id or "", actor_id=actor_id or "", l1_just_ok=False,
+                )
+            finally:
+                c.close()
+            if due:
+                out["summary_due"] = due
+                if int(due.get("l1_pending") or 0) >= 20:
+                    duties.append({
+                        "id": "l1_overdue",
+                        "kind": "summary",
+                        "do": due.get("l1"),
+                        "source_event_ids": due.get("l1_source_event_ids"),
+                    })
+        except Exception:
+            pass
+    sp = str(shared_db or os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db").strip()
+    if sp and os.path.isfile(sp):
+        try:
+            from app import cubes_v2 as _cv2
+            dc = sqlite3.connect(sp, timeout=5)
+            try:
+                _cv2.ensure(dc)
+                hints = _cv2.duty_hints(dc, user) or []
+                rate_just = list(_cv2.take_rate_just())
+                rate_notes = [h for h in hints if isinstance(h, str) and h.startswith("• RATE")]
+                rate_missed = _cv2.rate_missed_duty(dc, user)
+                dc.commit()
+            finally:
+                dc.close()
+            if rate_missed:
+                duties.insert(0, rate_missed)
+            if rate_notes:
+                duties.extend(rate_notes)
+            if rate_just:
+                out["rate_nudged_now"] = rate_just
+                store_rate_nudged(rate_just)
+        except Exception:
+            pass
+    try:
+        from app import cube_harvest as _ch
+        ch = _ch.due(user, "turn")
+        if isinstance(ch, dict) and ch.get("cube_harvest"):
+            duties.append(ch["cube_harvest"])
+    except Exception:
+        pass
+    if duties:
+        out["duties"] = duties
+    return out
+
+
 def _ids_present(source_ids):
     if isinstance(source_ids, (list, tuple)):
         return any(str(x or "").strip() for x in source_ids)
@@ -1021,9 +1095,14 @@ def apply(resp, ctx=None):
         state = {"miss": {}, "turn": 0, "urgent_turn": 0}
         replaced = True
     state.setdefault("miss", {})
-    is_context = str(resp.get("mode") or "") in ("context", "recap", "event")
-    not_saved = (resp.get("saved") is False) or (str(resp.get("verdict") or "") == "revise")
-    if not is_context and not not_saved:
+    second_turn = bool(ctx.get("second_turn"))
+    dup_step1 = bool(ctx.get("duplicate_step_one"))
+    mode = str(resp.get("mode") or "")
+    is_context = mode == "context" or mode.startswith("context+")
+    is_aux_mode = mode in ("recap", "event")
+    not_saved = (not is_context) and ((resp.get("saved") is False) or (str(resp.get("verdict") or "") == "revise"))
+    count_turn = (not second_turn) and (not dup_step1) and (not is_aux_mode) and (not not_saved)
+    if count_turn:
         state["turn"] = int(state.get("turn") or 0) + 1
     else:
         state["turn"] = int(state.get("turn") or 0)
@@ -1071,7 +1150,7 @@ def apply(resp, ctx=None):
             state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
     recap = ctx.get("recap") if "recap" in ctx else req.get("recap")
     recap_closed_unsealed = False
-    if recap not in (None, "", [], {}) and not is_context and not not_saved:
+    if recap not in (None, "", [], {}) and not is_aux_mode and (not is_context or int(resp.get("recap_saved") or 0) > 0) and not not_saved:
         sig = _sync_sig(resp)
         if sig:
             state["sync_closed_sig"] = sig
@@ -1079,6 +1158,35 @@ def apply(resp, ctx=None):
         # A saved recap is how an unsealed gap is closed. The miss counter must not survive it.
         _clear_miss(state, "unsealed")
         recap_closed_unsealed = True
+    if second_turn:
+        try:
+            from app.cubes_v2 import finish_rate_hint
+            finish_rate_hint(
+                ctx.get("user") or "",
+                False,
+                cubes=rate_just,
+                db=ctx.get("shared_db") or "",
+            )
+        except Exception:
+            pass
+        resp.pop("duty_now", None)
+        resp.pop("context_gate", None)
+        resp.pop("gate_info", None)
+        rejected_now = bool(result and result.get("status") == "REJECTED")
+        if accepted:
+            kind = str(result.get("kind") or "duty")
+            resp["next_step"] = "%s accepted." % kind.upper()
+        elif not rejected_now:
+            resp["next_step"] = "answer"
+        if not ctx.get("verbose"):
+            for key in _DROP:
+                resp.pop(key, None)
+        if own_state:
+            _save(ctx.get("state_db") or "", ctx.get("user") or "", _state_sess, state)
+        elif replaced and isinstance(ctx.get("state"), dict):
+            ctx["state"].clear()
+            ctx["state"].update(state)
+        return resp
     items = collect(resp, state)
     if accepted:
         kind = result.get("kind")
@@ -1090,7 +1198,7 @@ def apply(resp, ctx=None):
     bypass = _directive(message)
     urgent = _yes(ctx.get("urgent_context"))
     if urgent and not bypass:
-        cur_turn = int(state.get("turn") or 0) + (1 if is_context else 0)
+        cur_turn = int(state.get("turn") or 0)
         last = int(state.get("urgent_turn") or 0)
         if state.get("urgent_open") and not is_context:
             bypass = True
@@ -1118,7 +1226,7 @@ def apply(resp, ctx=None):
         shown = None
         chosen = None
     gateable = bool(shown and chosen and _gateable(chosen, author) and str(shown.get("do") or "").strip())
-    if chosen and gateable and not is_context and not not_saved and not rejected_now and not closed_chosen:
+    if chosen and gateable and count_turn and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
         if int(state["miss"][kind]) >= GATE_AT:

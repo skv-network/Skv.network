@@ -45,7 +45,12 @@ def seal_code(user: str, n: int, text: str) -> str:
 def _db():
     c = sqlite3.connect(DB, timeout=10)
     c.execute("create table if not exists st(user text primary key, last_user text, saved_t real, eid text, seal int, final text, verdict text)")
-    c.execute("create table if not exists first_turn_ctx(user text, um_h text, msg_ref text, t real)")
+    c.execute("create table if not exists first_turn_ctx(user text, um_h text, msg_ref text, t real, scope text default '', consumed int default 0)")
+    cols = {r[1] for r in c.execute("pragma table_info(first_turn_ctx)").fetchall()}
+    if "scope" not in cols:
+        c.execute("alter table first_turn_ctx add column scope text default ''")
+    if "consumed" not in cols:
+        c.execute("alter table first_turn_ctx add column consumed int default 0")
     return c
 
 
@@ -585,13 +590,14 @@ _FB_HINT_TEXT = 'SKV friction detected? Log it via feedback_submit(type="bug", d
 _FB_HINT_STATE = {}
 
 
-def _maybe_feedback_hint(result, user: str) -> None:
+def _maybe_feedback_hint(result, user: str, second_turn: bool = False) -> None:
     """T178: emit reactive feedback_hint only on SKV friction (0 tokens on healthy turns; max 1 per 10 turns)."""
     if not isinstance(result, dict):
         return
     key = str(user or "anon")
     st = _FB_HINT_STATE.setdefault(key, {"turn": 0, "last_hint": -999, "revise_streak": 0})
-    st["turn"] += 1
+    if not second_turn:
+        st["turn"] += 1
     verdict = str(result.get("verdict") or "").strip().lower()
     if verdict == "revise":
         st["revise_streak"] += 1
@@ -610,7 +616,7 @@ def _maybe_feedback_hint(result, user: str) -> None:
         st["last_hint"] = st["turn"]
 
 
-def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, keyword=False):
+def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, keyword=False, second_turn=False):
     """Tool duty and the once-per-hash tool map on every user-facing return.
 
     The recall component no longer launches here. turn_pack.finish calls safety_net
@@ -622,7 +628,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
         return result
     result["_tp_user"] = user
     try:
-        _maybe_feedback_hint(result, user)
+        _maybe_feedback_hint(result, user, second_turn=bool(second_turn))
     except Exception:
         pass
     try:
@@ -653,7 +659,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="", task_done=False):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="", task_done=False, second_turn=False, duplicate_step_one=False):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -707,6 +713,8 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "sensitive_sent": bool(sensitive_sent),
             "source": source or "",
             "task_done": bool(task_done),
+            "second_turn": bool(second_turn),
+            "duplicate_step_one": bool(duplicate_step_one),
         }
         try:
             from app import turn_diet17 as _d17
@@ -746,6 +754,8 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "verbose": verbose,
             "message": message or "",
             "duty_reason": duty_reason or "",
+            "second_turn": bool(second_turn),
+            "duplicate_step_one": bool(duplicate_step_one),
         })
     except Exception:
         pass
@@ -870,7 +880,7 @@ def _board_gate(key, user, note, saving, source, agent_token, session_id, user_m
         return None
 
 
-def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update="", ack=""):
+def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update="", ack="", count_turn=True):
     if not isinstance(res, dict) or res.get("board_note_blocked"):
         return res
     try:
@@ -894,6 +904,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
             compressed=bool(compressed), context_state=context_state or "",
             event_id=res.get("event_id") or "", draft=draft or "", answer=answer or "",
             map_update=str(map_update or ""), ack=str(ack or ""),
+            count_turn=bool(count_turn),
         )
         if isinstance(painted, dict) and isinstance(painted.get("step_one_context"), dict):
             s1 = painted["step_one_context"]
@@ -1000,9 +1011,11 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
         try:
             gu = ""
             _had_first_turn = False
+            _dup_step1 = False
             if isinstance(res, dict):
                 gu = res.pop("_gap_user", "") or ""
                 _had_first_turn = bool(res.pop("_had_first_turn", False))
+                _dup_step1 = bool(res.pop("_dup_step1", False))
                 if gu:
                     _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
             if isinstance(res, dict):
@@ -1011,19 +1024,20 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                     _tc_plan.attach_gloss(res, _tc_plan.current_plan(), agent_token)
                 except Exception:
                     pass
+            _ans_txt = str(answer or draft or "").strip()
+            _is_step2 = bool(_ans_txt and _had_first_turn)
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
             _pack_chain = ((_lookup_ro(key) or {}).get("chain_id") or "") if key else ""
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source=source, task_done=bool(task_done))
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source=source, task_done=bool(task_done), second_turn=_is_step2, duplicate_step_one=_dup_step1)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
-            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update, ack=ack)
+            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update, ack=ack, count_turn=(not _is_step2 and not _dup_step1))
             if isinstance(res, dict):
                 try:
                     from app.turn_layer import polish_json as _polish_json
                     _polish_json(res)
                 except Exception:
                     pass
-            _ans_txt = str(answer or draft or "").strip()
             if _ans_txt and isinstance(res, dict):
                 try:
                     from app.turn_layer import shape_second_turn as _shape_2nd
@@ -1041,6 +1055,8 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                     )
                 except Exception as _exc:
                     print("[rest_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)
+            if _is_step2 and isinstance(res, dict):
+                res["_was_step2"] = True
             return res
         finally:
             try:
@@ -1080,12 +1096,13 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     except Exception:
         _recap_tok = None
     try:
-        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note)
+        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note, has_recap=bool(recap))
         if not isinstance(res, dict):
             return res
         try:
             ref = _tw.span(msg_ref)
             saved_now = bool(res.get("saved")) and res.get("mode") != "context"
+            _is_step2_tw = bool(str(answer or draft or "").strip() and res.get("_had_first_turn"))
             try:
                 from app.turn_pack import system_skip_refs as _skip
                 _tw.cover(k, _skip(recap))
@@ -1098,7 +1115,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             except Exception:
                 pass
             missing = _tw.check(k, ref, saved_now)
-            if missing:
+            if missing and not _is_step2_tw:
                 res["duties"] = [_tw.duty(missing)] + list(res.get("duties") or [])
                 if user:
                     try:
@@ -1126,6 +1143,7 @@ _TM_SIG = None
 def _turn_main(*a, **kw):
     """T93-M1: run the turn, then log overhead metrics (never raises, response untouched)."""
     res = _turn_main_impl(*a, **kw)
+    _was_step2 = bool(res.pop("_was_step2", False)) if isinstance(res, dict) else False
     res = _topics_strip(res)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
     try:
         global _TM_SIG
@@ -1144,7 +1162,7 @@ def _turn_main(*a, **kw):
                          {"search_as": g.get("search_as"), "note": g.get("note"), "used_ids": g.get("used_ids"),
                           "duty": (g.get("duty") or "") + (g.get("duty_reason") or ""), "profile": g.get("profile")},
                          res, len(g.get("answer") or g.get("draft") or ""))
-        if isinstance(res, dict) and not res.get("error"):
+        if isinstance(res, dict) and not res.get("error") and not _was_step2:
             from app import funnel_metrics as _fm
             _fm.record_mcp_turn(_user)
     except Exception:
@@ -1190,7 +1208,39 @@ def _fold_context_profile(body, user, profile, profile_review, actor_id="", sess
         return body
 
 
-def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-"):
+def _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token=""):
+    """Accept explicit summary/critical/duty closures sent on a context-only turn without saving dialogue."""
+    if not isinstance(body, dict):
+        return body
+    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip()):
+        return body
+    try:
+        from app.duty_close import keep_context
+        payload = {
+            "query": "",
+            "response": "",
+            "session_id": session_id or "rest",
+            "l1_summary": l1_summary or "",
+            "l2_map": l2_summary or "",
+            "source_event_ids": _norm_ids(source_event_ids),
+            "critical": critical or "",
+            "pin": bool(critical),
+            "profile_review": profile_review or None,
+            "duty": duty or "",
+            "duty_reason": duty_reason or "",
+            "agent_token": agent_token or "",
+            "topic": "summary",
+        }
+        saved = _req(key, "POST", "/remember", payload)
+        out = keep_context(body, saved if isinstance(saved, dict) else {})
+        if isinstance(saved, dict) and saved.get("status") == "ok":
+            out["_summary_posted"] = True
+        return out
+    except Exception:
+        return body
+
+
+def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-", has_recap=False):
     compact = False
     if answer and not draft:
         draft = answer
@@ -1270,24 +1320,37 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     ext_src = str(source or "").startswith(("guard2_ext", "ext", "hook"))
     # ext/hook: the same prompt on another site (or sent again in a new reply) is a NEW turn, not a revision -> hash includes the source
     _um_h = "h:" + hashlib.sha256(((user_message or "") + (("|" + str(source)) if ext_src else "")).encode()).hexdigest()  # state keeps a hash, never the raw text
-    same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
+    _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
+    _ctx_scope = "%s|%s|%s" % (user, _bchain or "", session_id or "rest")
     _ref_pre = str(msg_ref or "").strip()
-    _had_first_turn = bool(same)
-    if draft and not _had_first_turn:
-        try:
-            if _ref_pre:
-                _ft_row = c.execute(
-                    "select 1 from first_turn_ctx where user=? and t >= ? and (um_h=? or msg_ref=?) limit 1",
-                    (user, now - 900, _um_h, _ref_pre),
-                ).fetchone()
-            else:
-                _ft_row = c.execute(
-                    "select 1 from first_turn_ctx where user=? and t >= ? and um_h=? limit 1",
-                    (user, now - 900, _um_h),
-                ).fetchone()
-            _had_first_turn = bool(_ft_row)
-        except Exception:
-            _had_first_turn = False
+    from app.turn_layer import STEP1_REF_WINDOW_SEC as _S1_REF_WIN, base_msg_ref as _base_msg_ref, match_step1_marker as _match_s1
+    _bref_pre = _base_msg_ref(_ref_pre)
+    same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
+    _ft_rows = []
+    try:
+        _ft_rows = c.execute(
+            "select rowid, scope, um_h, msg_ref, t, consumed from first_turn_ctx where user=? and t >= ?",
+            (user, now - _S1_REF_WIN),
+        ).fetchall()
+    except Exception:
+        _ft_rows = []
+    _matched_ft = None
+    _dup_step1 = False
+    if draft:
+        _matched_ft = _match_s1(_ft_rows, _ctx_scope, _um_h, _ref_pre, now, for_step2=True)
+        _had_first_turn = bool(_matched_ft)
+        if _matched_ft and (not _matched_ft["consumed"]) and _matched_ft["t"] > float(saved_t or 0):
+            same = False
+        elif _bref_pre and last_eid:
+            _prev_refs = [r for r in _ft_rows if str(r[1] or "") == _ctx_scope and _base_msg_ref(r[3] or "") and bool(r[5])]
+            if _prev_refs:
+                _latest_ref = _base_msg_ref(max(_prev_refs, key=lambda r: float(r[4] or 0))[3] or "")
+                if _latest_ref and _latest_ref != _bref_pre:
+                    same = False
+    else:
+        _had_first_turn = False
+        if not has_recap:
+            _dup_step1 = bool(_match_s1(_ft_rows, _ctx_scope, _um_h, _ref_pre, now, for_step2=False))
     if draft and _had_first_turn:
         q, hits, facts, cubes = "", [], [], []
         _TOPIC_Q.set("")
@@ -1340,14 +1403,14 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         if str(context_state or "").strip().lower() in ("compacted", "reset")
         else ""
     )
-    _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
     if not draft:
         try:
-            c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 3600))
-            c.execute(
-                "insert into first_turn_ctx(user, um_h, msg_ref, t) values(?,?,?,?)",
-                (user, _um_h, str(msg_ref or "").strip(), now),
-            )
+            c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 28800))
+            if not _dup_step1:
+                c.execute(
+                    "insert into first_turn_ctx(user, um_h, msg_ref, t, scope, consumed) values(?,?,?,?,?,0)",
+                    (user, _um_h, _bref_pre, now, _ctx_scope),
+                )
             c.commit()
         except Exception:
             pass
@@ -1355,6 +1418,21 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
                 "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
         body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
+        body = _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token)
+        if not ext_src:
+            try:
+                from app.duty_now import context_duties as _ctx_duties
+                _cd = _ctx_duties(user, chain_id=_bchain or "", actor_id=agent_token or "", session_id=session_id or "rest")
+                if isinstance(_cd, dict):
+                    if _cd.get("summary_due") and not body.get("summary_due"):
+                        body["summary_due"] = _cd["summary_due"]
+                    if _cd.get("duties"):
+                        body["duties"] = list(body.get("duties") or []) + list(_cd["duties"])
+                    if _cd.get("rate_nudged_now") and not body.get("rate_nudged_now"):
+                        body["rate_nudged_now"] = _cd["rate_nudged_now"]
+            except Exception:
+                pass
+        body["_dup_step1"] = _dup_step1
         return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
@@ -1400,9 +1478,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         _gloss_revise = False
     if invalid and not ext_src and not _gloss_revise:
         c.close()
-        return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
+        _rev = _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
                 "fixes": ["[ev:%s] does not exist in your memory: remove it, cite a real id from facts, or say the fact is unknown" % x for x in invalid],
-                "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
+                "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}, user, user_message, facts, launch_ok=False, second_turn=_had_first_turn)), user)
+        if isinstance(_rev, dict):
+            _rev["_had_first_turn"] = _had_first_turn
+        return _rev
     pc = {}
     _pw = []
     _l2_drop_err = ""
@@ -1429,10 +1510,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             pc = _prof.precheck(user, profile, profile_review, bool(l2_summary))
             if pc.get("errors") and not _prof.separable(pc["errors"]):
                 c.close()
-                return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
+                _rev = _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
                         "profile_ignored": _ig,
                         "profile_results": list(pc.get("profile_results") or []),
-                        "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
+                        "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False, second_turn=_had_first_turn)), user)
+                if isinstance(_rev, dict):
+                    _rev["_had_first_turn"] = _had_first_turn
+                return _rev
             if pc.get("errors"):
                 if l2_summary:
                     _l2_drop_err = _l2_drop_err or "L2 rejected: profile_review required"
@@ -1450,10 +1534,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 pc["warnings"] = list(pc.get("warnings") or []) + _pw
         elif pc.get("errors"):
             c.close()
-            return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
+            _rev = _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
                     "profile_ignored": list(pc.get("profile_ignored") or []),
                     "profile_results": list(pc.get("profile_results") or []),
-                    "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
+                    "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False, second_turn=_had_first_turn)), user)
+            if isinstance(_rev, dict):
+                _rev["_had_first_turn"] = _had_first_turn
+            return _rev
     if _gloss_revise:
         from app.turn_context import gloss_revise_reason, remember_fields
         reason = gloss_revise_reason()
@@ -1528,6 +1615,17 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     _note_board_task(user, eid, user_message, clean, duty, task_done)
     if ok:
         c.execute("insert or replace into st values(?,?,?,?,?,?,?)", (user, _um_h, now, eid, seal_n, final, "pass"))
+        try:
+            if _matched_ft and _matched_ft.get("id") is not None:
+                c.execute("update first_turn_ctx set consumed=1 where rowid=?", (_matched_ft["id"],))
+            elif _bref_pre:
+                c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 28800))
+                c.execute(
+                    "insert into first_turn_ctx(user, um_h, msg_ref, t, scope, consumed) values(?,?,?,?,?,1)",
+                    (user, _um_h, _bref_pre, now, _ctx_scope),
+                )
+        except Exception:
+            pass
         c.commit()
         try:
             from app import seal_gap as _sg
@@ -1588,7 +1686,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         r["profile_ignored"] = _ig_out
     if pc.get("profile_results") and not r.get("profile_results"):
         r["profile_results"] = list(pc.get("profile_results") or [])
-    _decorate(r, user, user_message, facts, launch_ok=bool(ok), l1_new=bool((l1_summary or "").strip()), keyword=True)
+    _decorate(r, user, user_message, facts, launch_ok=bool(ok), l1_new=bool((l1_summary or "").strip()), keyword=True, second_turn=_had_first_turn)
     _attach_hooks(r, user, _hook_events(ok, task_done, sensitive, _reset, context_state), session_id)
     try:
         from app.turn_pack import copy_l1_error

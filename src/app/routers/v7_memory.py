@@ -628,6 +628,14 @@ def board_edit(req: BoardRequest, request: Request):
     chain_id = chain_id or key_chain
     if req.author_kind == "human":
         author_kind = "human"
+    if (req.action or "").strip().lower() in ("get", "read"):
+        target_id = req.id or req.item_id
+        try:
+            return _board.get_item(uid, target_id, chain_id=chain_id)
+        except KeyError:
+            raise HTTPException(404, f"board item not found: {target_id}")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     try:
         return {"status": "ok", **_board.act(uid, req.id or req.item_id, req.action, req.text, req.kind, req.title,
                                               req.priority, req.parent_id, req.waiting_for, req.result, req.event_id, req.status, req.key,
@@ -723,11 +731,18 @@ async def map_query_post(request: Request):
 
 
 @router.get("/board")
-def board_get(request: Request, user_id: str = "", history: int = 0, status: str = "", project: str = ""):
+def board_get(request: Request, user_id: str = "", history: int = 0, status: str = "", project: str = "", item_id: str = ""):
     from app import board as _board
     uid, chain = _key_line(request, user_id)
     if not uid:
         raise HTTPException(401, "API key required")
+    if item_id.strip():
+        try:
+            return _board.get_item(uid, item_id, chain_id=chain, history_limit=min(max(int(history or 0), 0), 50))
+        except KeyError:
+            raise HTTPException(404, f"board item not found: {item_id}")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     all_items = _board.items(uid, include_closed=True)
     its = _board.for_line(all_items, chain, uid=uid)
     if status:
@@ -762,6 +777,25 @@ def cube_harvest_due(user_id: str = "", where: str = "step_zero"):
     if not user_id:
         raise HTTPException(401, "API key required")
     return _ch.due(user_id, "step_zero" if where != "turn" else "turn")
+
+
+@router.get("/turn/context_duties")
+def turn_context_duties(request: Request, session_id: str = "", agent_token: str = ""):
+    """Open DB-backed duties (L1/L2 summary_due, vote, cube_harvest) for Step 1 context turns.
+    Resolves user and memory line strictly from the authenticated REST key (never trusts query user_id)."""
+    from app import duty_now as _dn
+    uid, key_chain = _key_line(request, "")
+    if not uid:
+        raise HTTPException(401, "API key required")
+    actor_id, _akind, r_chain, key_id = _room_actor(request, uid, agent_token, session_id)
+    chain_id = r_chain or key_chain
+    return _dn.context_duties(
+        uid,
+        chain_id=chain_id,
+        actor_id=actor_id,
+        key_id=key_id,
+        session_id=session_id,
+    )
 
 
 @router.get("/board/focus")

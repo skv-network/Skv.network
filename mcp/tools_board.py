@@ -65,6 +65,19 @@ def board_list(history: int = 0, status: str = "", project: str = "") -> str:
     return _dumps(d)
 
 
+def board_get(item_id: str = "", history: int = 0) -> str:
+    """Read one board item/note in full (untrimmed body, subtasks, optional item history) by item_id."""
+    iid = str(item_id or "").strip()
+    if not iid:
+        return _dumps({"ok": False, "status": 422, "error": "item_id is required for action=get"})
+    params: dict[str, Any] = {"item_id": iid}
+    if USER:
+        params["user_id"] = USER
+    if history:
+        params["history"] = int(history)
+    return _dumps(_req("GET", "/board", params=params))
+
+
 def board_act(
     action: str,
     item_id: str = "",
@@ -144,11 +157,13 @@ def board(
     session_id: str = "",
     ops: Optional[Union[list, str]] = None,
 ) -> str:
-    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove|pin|unpin|create_folder|move|cleanup (batch ops)."""
+    """Unified task board router: action=list (optional status/project/history), get (or read: full item/note body by item_id), or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove|pin|unpin|create_folder|move|cleanup (batch ops)."""
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "list":
         return fn("board_list")(history=history, status=status, project=project)
+    if act in ("get", "read"):
+        return fn("board_get")(item_id=item_id, history=history)
     return fn("board_act")(
         action=act, item_id=item_id, text=text, title=title, kind=kind,
         priority=priority, parent_id=parent_id, waiting_for=waiting_for,

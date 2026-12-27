@@ -5,6 +5,7 @@ import contextvars
 from typing import Any, Optional, Union
 
 _HAD_FIRST_TURN = contextvars.ContextVar("skv_mcp_had_first_turn", default=False)
+_DUP_STEP1 = contextvars.ContextVar("skv_mcp_dup_step1", default=False)
 
 
 def bind(ns):
@@ -412,11 +413,14 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     except Exception:
         pass
     _hft_tok = _HAD_FIRST_TURN.set(False)
+    _dup_tok = _DUP_STEP1.set(False)
     try:
         res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
         _had_first_turn = bool(_HAD_FIRST_TURN.get())
+        _dup_step1 = bool(_DUP_STEP1.get())
     finally:
         _HAD_FIRST_TURN.reset(_hft_tok)
+        _DUP_STEP1.reset(_dup_tok)
     _gsrc = answer or draft or ""
     if not _gsrc and recap:
         try:
@@ -429,8 +433,9 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _ans_txt = str(answer or draft or "").strip()
-    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note, msg_ref=msg_ref, answer=_ans_txt, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source="mcp")
-    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, bool(compressed) or bool(context_reset), context_state, draft, answer, compact=compact, map_update=map_update, ack=ack)
+    _is_step2 = bool(_ans_txt and _had_first_turn)
+    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note, msg_ref=msg_ref, answer=_ans_txt, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source="mcp", second_turn=_is_step2, duplicate_step_one=_dup_step1)
+    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, bool(compressed) or bool(context_reset), context_state, draft, answer, compact=compact, map_update=map_update, ack=ack, count_turn=(not _is_step2 and not _dup_step1))
     _const_ack = bool(const_ack) or ("const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()])
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, _const_ack, bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
@@ -454,7 +459,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
                           "duty": (duty or "") + (duty_reason or ""), "profile": profile},
                          _res_t93, len(answer or draft or ""))
         _ok_turn = not (isinstance(_res_t93, dict) and _res_t93.get("error"))
-        if _ok_turn:
+        if _ok_turn and not _is_step2:
             from app import funnel_metrics as _fm
             _fm.record_mcp_turn(_caller_id())
     except Exception:
@@ -535,12 +540,41 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
     _now_ctx = _time.time()
     _ref_c = str(msg_ref or "").strip()
-    _had_ctx = bool(draft) and any(
-        (x[0] == (user_message or "")) or (_ref_c and x[1] == _ref_c)
-        for x in (t.get("ctx_seen") or [])
-        if _now_ctx - x[2] < 900
-    )
-    _had_first = bool(same or _had_ctx)
+    _u_sc, _ch_sc = _turn_user_and_chain()
+    _ctx_scope = "%s|%s|%s" % (_u_sc or _caller_id() or "", _ch_sc or "", session_id or "mcp")
+    _um_h = "h:" + hashlib.sha256((user_message or "").encode()).hexdigest()
+    from app.turn_layer import base_msg_ref as _base_msg_ref, match_step1_marker as _match_s1
+    _bref_c = _base_msg_ref(_ref_c)
+    _raw_seen = t.get("ctx_seen") or []
+    _norm_seen = []
+    for _idx, _x in enumerate(_raw_seen):
+        if isinstance(_x, dict):
+            if _now_ctx - float(_x.get("t") or 0) < 28800:
+                _norm_seen.append(_x)
+        elif isinstance(_x, (tuple, list)) and len(_x) >= 3:
+            if _now_ctx - float(_x[2] or 0) < 28800:
+                _norm_seen.append({
+                    "id": _idx,
+                    "scope": _ctx_scope,
+                    "um_h": "h:" + hashlib.sha256(str(_x[0] or "").encode()).hexdigest(),
+                    "base_ref": _base_msg_ref(str(_x[1] or "")),
+                    "t": float(_x[2] or 0),
+                    "consumed": False,
+                })
+    t["ctx_seen"] = _norm_seen[-40:]
+    _matched_ctx = None
+    _dup_step1 = False
+    if draft:
+        _matched_ctx = _match_s1(t["ctx_seen"], _ctx_scope, _um_h, _ref_c, _now_ctx, for_step2=True)
+        _had_first = bool(_matched_ctx)
+        if _matched_ctx and (not _matched_ctx["consumed"]) and _matched_ctx["t"] > float(t.get("saved_t") or 0):
+            same = False
+        elif _bref_c and t.get("last_base_ref") and _bref_c != t.get("last_base_ref"):
+            same = False
+    else:
+        _had_first = False
+        if (not _single) and (not recap):
+            _dup_step1 = bool(_match_s1(t["ctx_seen"], _ctx_scope, _um_h, _ref_c, _now_ctx, for_step2=False))
     _skip_2nd_search = bool(draft) and _had_first
     if _skip_2nd_search:
         q, hits, facts, cubes = "", [], [], []
@@ -614,14 +648,54 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     except Exception:
         pass
     if not draft:
+        _DUP_STEP1.set(_dup_step1)
         _ctx_seen = t.setdefault("ctx_seen", [])
         _now_ctx = _time.time()
-        _ctx_seen[:] = [x for x in _ctx_seen if _now_ctx - x[2] < 900][-20:]
-        _ctx_seen.append((user_message or "", str(msg_ref or "").strip(), _now_ctx))
+        _ctx_seen[:] = [x for x in _ctx_seen if isinstance(x, dict) and _now_ctx - float(x.get("t") or 0) < 28800][-40:]
+        if not _dup_step1:
+            _ctx_seen.append({
+                "id": uuid.uuid4().hex[:8],
+                "scope": _ctx_scope,
+                "um_h": _um_h,
+                "base_ref": _bref_c,
+                "t": _now_ctx,
+                "consumed": False,
+            })
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
+        if not _single:
+            try:
+                _mt_ctx = _tw_turn(False, 0, _msg_ref_span(msg_ref, user_message))
+                if _mt_ctx:
+                    _plain["duties"] = [_mt_ctx] + list(_plain.get("duties") or [])
+            except Exception:
+                pass
         _plain = _fold_context_profile(_plain, profile, profile_review)
-        _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
+        _plain = _accept_summary_on_context(
+            _plain, session_id, l1_summary, l2_summary, source_event_ids,
+            critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token,
+        )
+        try:
+            _cd = None
+            if _room_local():
+                from app.duty_now import context_duties as _ctx_duties
+                _cd = _ctx_duties(_u_sc or _caller_id() or "", chain_id=_ch_sc or "", actor_id=agent_token or "", session_id=session_id or "mcp")
+            else:
+                _cd = _req("GET", "/turn/context_duties", params={"session_id": session_id or "mcp", "agent_token": agent_token or ""})
+            if isinstance(_cd, dict) and _cd.get("ok") is not False:
+                if _cd.get("summary_due") and not _plain.get("summary_due"):
+                    _plain["summary_due"] = _cd["summary_due"]
+                if _cd.get("duties"):
+                    _plain["duties"] = list(_plain.get("duties") or []) + list(_cd["duties"])
+                if _cd.get("rate_nudged_now") and not _plain.get("rate_nudged_now"):
+                    _plain["rate_nudged_now"] = _cd["rate_nudged_now"]
+                    try:
+                        from app.duty_now import store_rate_nudged as _store_rate
+                        _store_rate(_cd["rate_nudged_now"])
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         return _dumps(_plain)
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
@@ -634,6 +708,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "_rc": _rc, "_with_gap": _with_gap, "_rsx": _rsx, "t": t, "same": same, "hits": hits,
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
         "cg_commit": None, "had_first_turn": _had_first,
+        "ctx_scope": _ctx_scope, "um_h": _um_h, "base_ref": _bref_c, "matched_ctx": _matched_ctx,
     }
     return state
 
@@ -764,6 +839,21 @@ def _turn_core_write(state):
             t["last_eid"] = saved.get("event_id") or ((saved.get("saved") or [""])[0]) or ""
             saved["event_id"] = t["last_eid"]
             t["seal"] = seal_n; t["last_final"] = final
+            t["last_base_ref"] = state.get("base_ref") or ""
+            _m_ctx = state.get("matched_ctx")
+            if isinstance(_m_ctx, dict):
+                for _x in (t.get("ctx_seen") or []):
+                    if isinstance(_x, dict) and _x.get("id") == _m_ctx.get("id"):
+                        _x["consumed"] = True
+            elif state.get("base_ref"):
+                t.setdefault("ctx_seen", []).append({
+                    "id": uuid.uuid4().hex[:8],
+                    "scope": state.get("ctx_scope") or "",
+                    "um_h": state.get("um_h") or "",
+                    "base_ref": state.get("base_ref") or "",
+                    "t": _time.time(),
+                    "consumed": True,
+                })
             try:
                 _rs_put(_msg_ref_span(msg_ref, user_message)[1], seal_n, seal.split("·")[1][:4], t["last_eid"])
             except Exception:
@@ -823,7 +913,7 @@ def _turn_core_pack(state):
         duties.insert(0, {"id": "l1_overdue", "kind": "summary", "do": _sd.get("l1"), "source_event_ids": _sd.get("l1_source_event_ids")})
     if isinstance(saved, dict) and saved.get("rate_missed"):
         duties.insert(0, saved["rate_missed"])
-    if mt:
+    if mt and not state.get("had_first_turn"):
         duties.insert(0, mt)
     prof = profile_pass_fields(pc, saved if isinstance(saved, dict) else None)
     if isinstance(saved, dict):

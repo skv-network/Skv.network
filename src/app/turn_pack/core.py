@@ -530,16 +530,19 @@ def _evs(text):
 
 
 def note_closed(db, user, trigger_id, kind):
-    """Record cube_nothing / vote_nothing for one trigger (an L1 ev id). Ids only."""
-    if not db or not trigger_id or kind not in ("cube", "vote"):
+    """Record cube_nothing / vote_nothing / board_hint for one trigger. Ids only."""
+    if not db or not trigger_id or kind not in ("cube", "vote", "board_hint"):
         return
     try:
         c = _db(db)
         try:
+            now = _now()
             c.execute(
                 "insert or replace into tp_closed(user_key, trigger_id, kind, t) values(?,?,?,?)",
-                (_user_key(user), str(trigger_id)[:80], kind, _now()),
+                (_user_key(user), str(trigger_id)[:120], kind, now),
             )
+            if kind == "board_hint":
+                c.execute("delete from tp_closed where kind='board_hint' and t < ?", (now - 90 * 86400,))
             c.commit()
         finally:
             c.close()
@@ -565,11 +568,12 @@ def closed_map(db, user):
 
 
 
-def looks_done_hint(board, commits):
+def looks_done_hint(board, commits, seen=None, out_new=None):
     """Optional. Match a todo item id, or a title slice such as 'T73 v2', to local commit subjects.
 
     Does not close anything. Empty when nothing matches.
     """
+    seen_set = set(seen) if seen is not None else None
     hits = []
     for item in board or []:
         if not isinstance(item, dict):
@@ -596,7 +600,19 @@ def looks_done_hint(board, commits):
                 hashes.append(h)
         if hashes:
             label = iid or title[:24]
-            hits.append("%s (%s)" % (label, ", ".join(hashes[:3])))
+            if seen_set is not None:
+                fresh = [h for h in hashes if ("%s:%s" % (label, h)) not in seen_set]
+                if not fresh:
+                    continue
+                shown_hashes = fresh[:3]
+            else:
+                shown_hashes = hashes[:3]
+            if isinstance(out_new, list):
+                for h in shown_hashes:
+                    out_new.append("%s:%s" % (label, h))
+            hits.append("%s (%s)" % (label, ", ".join(shown_hashes)))
+            if len(hits) >= 3:
+                break
     if not hits:
         return ""
     return "looks done, close? " + "; ".join(hits[:3])
@@ -635,16 +651,21 @@ def _title_hit(title, subject):
 
 
 _COMMITS = None
+_COMMITS_AT = 0.0
+_COMMITS_TTL = 60.0
 
 
 def local_commits(root="/root/skv-core", limit=40):
-    """Read git log only when .git exists. Cached. Never raises. Does not invent hashes."""
-    global _COMMITS
-    if _COMMITS is not None:
+    """Read git log only when .git exists. Cached with 60s TTL. Never raises. Does not invent hashes."""
+    global _COMMITS, _COMMITS_AT
+    now = time.time()
+    if _COMMITS is not None and (_COMMITS_AT == 0.0 or (now - _COMMITS_AT) < _COMMITS_TTL):
         return _COMMITS
-    _COMMITS = []
+    out = []
     try:
         if not os.path.isdir(os.path.join(root, ".git")):
+            _COMMITS = out
+            _COMMITS_AT = now
             return _COMMITS
         import subprocess
         p = subprocess.run(
@@ -652,13 +673,19 @@ def local_commits(root="/root/skv-core", limit=40):
             capture_output=True, text=True, timeout=3,
         )
         if p.returncode != 0:
+            _COMMITS = out
+            _COMMITS_AT = now
             return _COMMITS
         for line in (p.stdout or "").splitlines():
             h, ts, sub = (line.split("\t", 2) + ["", ""])[:3]
             if re.fullmatch(r"[0-9a-f]{7,40}", h or "") and re.fullmatch(r"\d+", ts or ""):
-                _COMMITS.append({"hash": h, "subject": sub, "ts": int(ts)})
+                out.append({"hash": h, "subject": sub, "ts": int(ts)})
     except Exception:
+        _COMMITS = out
+        _COMMITS_AT = now
         return _COMMITS
+    _COMMITS = out
+    _COMMITS_AT = now
     return _COMMITS
 
 
@@ -835,7 +862,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0, "last_l1_msg_key": "", "tail_last_shown_turn": 0, "tail_ignore_streak": 0, "tail_pending": False, "tail_hint_sent": False}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0, "last_l1_msg_key": "", "tail_last_shown_turn": 0, "tail_ignore_streak": 0, "tail_pending": False, "tail_hint_sent": False, "board_hint_seen": []}
     if not db:
         return empty, False
     try:
@@ -906,6 +933,7 @@ def _load_sess(db, user, session):
         "tail_ignore_streak": int((raw_seen or {}).get("tail_ignore_streak") or 0) if isinstance(raw_seen, dict) else 0,
         "tail_pending": bool((raw_seen or {}).get("tail_pending")) if isinstance(raw_seen, dict) else False,
         "tail_hint_sent": bool((raw_seen or {}).get("tail_hint_sent")) if isinstance(raw_seen, dict) else False,
+        "board_hint_seen": list((raw_seen or {}).get("board_hint_seen") or [])[-40:] if isinstance(raw_seen, dict) else [],
     }, True
 
 
@@ -996,6 +1024,8 @@ def _seen_blob(st):
             blob["tail_pending"] = True
         if st.get("tail_hint_sent"):
             blob["tail_hint_sent"] = True
+        if st.get("board_hint_seen"):
+            blob["board_hint_seen"] = list(st.get("board_hint_seen") or [])[-40:]
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1506,8 +1536,11 @@ def _finish(resp, ctx):
     compressed = bool(ctx.get("compressed"))
     compressed_at = str(ctx.get("compressed_at") or "")
     today = ctx.get("today")
+    _is_step2 = bool(ctx.get("second_turn"))
+    _dup_step1 = bool(ctx.get("duplicate_step_one"))
+    _count_turn = (not _is_step2) and (not _dup_step1) and (str(resp.get("verdict") or "") != "revise")
     st, existed = _load_sess(db, user, sess_key)
-    first = not existed
+    first = False if _is_step2 else (not existed)
     penalize_ids = []
     if ctx.get("fresh_off"):
         recent_ids = []
@@ -1521,7 +1554,7 @@ def _finish(resp, ctx):
         recent_ids = []
     else:
         recent_ids = recent_session_ids(user, session)
-    turn_no = int(st.get("turn") or 0) + 1
+    turn_no = int(st.get("turn") or 0) + (1 if _count_turn else 0)
     seen_seq = list(st.get("seen_seq") or [])
     if "seen_fact_ids" in ctx:
         seen = ctx.get("seen_fact_ids") or []
@@ -1707,35 +1740,46 @@ def _finish(resp, ctx):
             idle_delta_due,
             suppress_same_turn_summary_due,
         )
-        _idle_due, _idle_since = idle_delta_due(
-            st, first=first, existed=existed, now=_now_ts,
-        )
-        # T154: full step_one fires ONLY on new session/first turn, compressed=true, or explicit context_reset=true.
-        step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
-        if step_one:
-            st["layer_base"] = turn_no
-            st["last_step_one_at"] = _now_ts
-        st["last_compressed"] = bool(compressed)
-        if _idle_due and not step_one:
-            _delta = build_idle_delta(
-                user=user,
-                since_ts=_idle_since,
-                actor_id=str(ctx.get("actor") or ""),
-                chain_id=str(ctx.get("chain") or ""),
-                events_db=str(ctx.get("events_db") or ""),
-                now=_now_ts,
+        if _is_step2:
+            _idle_due, _idle_since = False, 0.0
+            step_one = bool(_ctx_reset)
+            if step_one:
+                st["layer_base"] = turn_no
+                st["last_step_one_at"] = _now_ts
+            layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
+            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+            profile_due = False
+            project_due = False
+        else:
+            _idle_due, _idle_since = idle_delta_due(
+                st, first=first, existed=existed, now=_now_ts,
             )
-            if _delta:
-                resp["idle_delta"] = _delta
-            else:
-                resp.pop("idle_delta", None)
-        layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
-        slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
-        profile_due = bool(slot.get("profile"))
-        project_due = bool(slot.get("project"))
-        defer_summary_on_heavy_slot(resp, slot, step_one=step_one)
-        if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
-            suppress_same_turn_summary_due(resp)
+            # T154: full step_one fires ONLY on new session/first turn, compressed=true, or explicit context_reset=true.
+            step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
+            if step_one:
+                st["layer_base"] = turn_no
+                st["last_step_one_at"] = _now_ts
+            st["last_compressed"] = bool(compressed)
+            if _idle_due and not step_one:
+                _delta = build_idle_delta(
+                    user=user,
+                    since_ts=_idle_since,
+                    actor_id=str(ctx.get("actor") or ""),
+                    chain_id=str(ctx.get("chain") or ""),
+                    events_db=str(ctx.get("events_db") or ""),
+                    now=_now_ts,
+                )
+                if _delta:
+                    resp["idle_delta"] = _delta
+                else:
+                    resp.pop("idle_delta", None)
+            layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
+            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+            profile_due = bool(slot.get("profile"))
+            project_due = bool(slot.get("project"))
+            defer_summary_on_heavy_slot(resp, slot, step_one=step_one)
+            if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
+                suppress_same_turn_summary_due(resp)
     except Exception:
         step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
         if step_one:
@@ -1799,21 +1843,31 @@ def _finish(resp, ctx):
     st["desk_h"] = apply_desk(resp, st.get("desk_h"), first, compressed or bool(compressed_at))
     st["core_sent"] = 1 if core_sent else st.get("core_sent")
     sent_ids = [str(f.get("ev")) for f in facts if isinstance(f, dict) and f.get("ev")]
-    if compressed or compressed_at:
-        seen_seq = []
-    st["seen_seq"] = seen_update(seen_seq, sent_ids, turn_no)
+    if not _is_step2:
+        if compressed or compressed_at:
+            seen_seq = []
+        st["seen_seq"] = seen_update(seen_seq, sent_ids, turn_no)
+        st["seen"] = [ev for ev, _n in st["seen_seq"]]
     st["turn"] = turn_no
-    st["seen"] = [ev for ev, _n in st["seen_seq"]]
     used = _parse_ids(ctx.get("used_fact_ids"))
     if used:
         store_used_facts(db, user, ctx.get("chain") or "", str(resp.get("event_id") or session), used)
-    if "board_hint" not in resp or not resp.get("board_hint"):
+    if _is_step2 or _is_second_turn:
+        resp.pop("board_hint", None)
+    elif "board_hint" not in resp or not resp.get("board_hint"):
         commits = ctx.get("commits")
-        if commits is None and resp.get("board"):
+        _ap = str(ctx.get("active_project") or resp.get("active_project") or "").strip().lower()
+        if commits is None and resp.get("board") and _ap in ("", "skv", "inbox"):
             commits = local_commits()
-        hint = looks_done_hint(resp.get("board") or [], commits or [])
+        seen_bh = {trig for (trig, k) in closed if k == "board_hint"} | set(st.get("board_hint_seen") or [])
+        new_bh = []
+        hint = looks_done_hint(resp.get("board") or [], commits or [], seen=seen_bh, out_new=new_bh)
         if hint:
             resp["board_hint"] = hint
+            for pair in new_bh:
+                note_closed(db, user, pair, "board_hint")
+            if new_bh:
+                st["board_hint_seen"] = list(dict.fromkeys(list(st.get("board_hint_seen") or []) + new_bh))[-40:]
     closed_now = {}
     if duty in ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"):
         if duty != "cube_nothing" or reason or not trigger:
@@ -1839,7 +1893,7 @@ def _finish(resp, ctx):
                     d for d in resp["duties"]
                     if not (isinstance(d, dict) and str(d.get("id") or "") == "housekeeping")
                 ]
-        elif user and not _is_second_turn:
+        elif user and not _is_step2 and not _is_second_turn:
             _l2_done = bool(
                 str(ctx.get("l2_summary") or "").strip()
                 or resp.get("l2_closed")
@@ -1953,7 +2007,7 @@ def _finish(resp, ctx):
             if gate.get("blocked"):
                 danger_call = str(gate.get("ready_call") or "")
         actor = str(ctx.get("actor") or "").strip()
-        if actor and ctx.get("harvest"):
+        if actor and ctx.get("harvest") and not _is_step2:
             from app import first_connect_harvest as _fc
             turn_n = None
             user = str(ctx.get("user") or "").strip()
@@ -2091,11 +2145,16 @@ def _finish(resp, ctx):
     if "l1" in active_kinds and "l2" in active_kinds and not nag.get("l2"):
         active_kinds.discard("l2")
     next_duty_counts = {}
-    for ck in active_kinds:
-        if ck in ("l1", "l2") and ck not in post_settle_kinds and nag.get(ck):
-            next_duty_counts[ck] = max(int(prev_duty_counts.get(ck) or 0), int(nag[ck]))
-        else:
-            next_duty_counts[ck] = int(prev_duty_counts.get(ck) or 0) + 1
+    if _count_turn:
+        for ck in active_kinds:
+            if ck in ("l1", "l2") and ck not in post_settle_kinds and nag.get(ck):
+                next_duty_counts[ck] = max(int(prev_duty_counts.get(ck) or 0), int(nag[ck]))
+            else:
+                next_duty_counts[ck] = int(prev_duty_counts.get(ck) or 0) + 1
+    else:
+        for ck, cnt in prev_duty_counts.items():
+            if ck not in closed_now:
+                next_duty_counts[ck] = cnt
     st["duty"] = next_duty_counts
     try:
         from app.turn_layer import apply_payload as _layer_apply
@@ -2125,9 +2184,15 @@ def _finish(resp, ctx):
             reminder_status=ctx.get("reminder_status") or "",
             turn_n=turn_no,
             now=ctx.get("now"),
+            check_due=not _is_step2,
         )
     except Exception:
         pass
+    if _is_step2:
+        if not resp.get("l1_error") and not resp.get("l2_error"):
+            resp.pop("summary_due", None)
+        if not resp.get("l1_error") and not resp.get("l2_error") and not resp.get("profile_errors"):
+            resp["duties"] = []
     resp["next_step"] = next_step_for(
         resp,
         message,
@@ -2189,51 +2254,57 @@ def _finish(resp, ctx):
                 resp["drive_hint"] = _dh
         except Exception:
             pass
-        resp["guidance"] = classify_guidance(
-            resp,
-            message=message,
-            search_as=ctx.get("search_as") or "",
-            closed_duty=closed_now,
-            open_counts=next_duty_counts,
-            nag_counts=nag,
-            sensitive=ctx.get("sensitive"),
-            danger_call=danger_call,
-            violations=violations,
-        )
-        try:
-            from app import open_tails as _ot
-            from app.turn_layer import is_heavy_cadence_slot as _is_heavy_slot_fn
-            _ot.apply(
+        if _is_step2:
+            resp["guidance"] = {
+                "mandatory": ["save turn: output the answer and end with the server seal"],
+                "optional": [],
+            }
+        else:
+            resp["guidance"] = classify_guidance(
                 resp,
-                user,
-                ctx=ctx,
-                st=st,
-                turn_no=turn_no,
-                step_one=bool(step_one),
-                idle_due=bool(_idle_due),
-                is_second_turn=bool(_is_second_turn),
-                is_heavy_slot=bool(_is_heavy_slot_fn(slot, step_one=step_one)),
-                mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
-                now=ctx.get("now"),
+                message=message,
+                search_as=ctx.get("search_as") or "",
+                closed_duty=closed_now,
+                open_counts=next_duty_counts,
+                nag_counts=nag,
+                sensitive=ctx.get("sensitive"),
+                danger_call=danger_call,
+                violations=violations,
             )
-        except Exception:
-            pass
-        try:
-            from app import capture_hints as _ch
-            _cap_hint = _ch.suggest(
-                resp=resp,
-                ctx=ctx,
-                st=st,
-                turn_no=turn_no,
-                is_step_one=bool(step_one or first or _eff_compressed or _ctx_reset),
-                mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
-            )
-            if _cap_hint:
-                _clean_cap = _clean_step_line(_cap_hint, sensitive=ctx.get("sensitive"))
-                if _clean_cap:
-                    resp["guidance"]["optional"].append(_clean_cap)
-        except Exception:
-            pass
+            try:
+                from app import open_tails as _ot
+                from app.turn_layer import is_heavy_cadence_slot as _is_heavy_slot_fn
+                _ot.apply(
+                    resp,
+                    user,
+                    ctx=ctx,
+                    st=st,
+                    turn_no=turn_no,
+                    step_one=bool(step_one),
+                    idle_due=bool(_idle_due),
+                    is_second_turn=bool(_is_second_turn),
+                    is_heavy_slot=bool(_is_heavy_slot_fn(slot, step_one=step_one)),
+                    mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
+                    now=ctx.get("now"),
+                )
+            except Exception:
+                pass
+            try:
+                from app import capture_hints as _ch
+                _cap_hint = _ch.suggest(
+                    resp=resp,
+                    ctx=ctx,
+                    st=st,
+                    turn_no=turn_no,
+                    is_step_one=bool(step_one or first or _eff_compressed or _ctx_reset),
+                    mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
+                )
+                if _cap_hint:
+                    _clean_cap = _clean_step_line(_cap_hint, sensitive=ctx.get("sensitive"))
+                    if _clean_cap:
+                        resp["guidance"]["optional"].append(_clean_cap)
+            except Exception:
+                pass
     except Exception:
         pass
     _save_sess(db, user, sess_key, st)

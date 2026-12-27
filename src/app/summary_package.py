@@ -54,8 +54,9 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
         "discussed-but-unactioned item that is NOT already on the board; in most L1s there are no open tails — "
         'in that case, omit the "OPEN_TAILS:" line completely. '
         'Append "CLOSED_TAILS: <id>" ONLY when an active tail from active_open_tails was resolved. '
-        "Save on your next turn call: "
-        'turn(..., l1_summary="<your L1 summary>", source_event_ids="%s", critical="<optional critical lines>"). '
+        "Save in your Step 2 draft call (turn(user_message=..., draft=..., l1_summary=\"<your L1 summary>\", "
+        'source_event_ids="%s", critical="<optional critical lines>")) or on the next user message\'s turn call '
+        "— never call turn without user_message. "
         "Do NOT skip this mandatory duty."
     ) % (source_ids_csv,)
 
@@ -69,9 +70,10 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
         'Write "OPEN_TAILS: ..." ONLY if there is an explicit discussed-but-unactioned item that is NOT already '
         "on the board — in most L2s there are no open tails, so omit it completely. "
-        "Save on your next turn call: "
-        'turn(..., l2_summary="<your L2 summary>", source_event_ids="%s", '
-        'profile_review={"no_changes":true,"reason":"<why >=20 chars>"} or profile_review={"ops":[...]}). '
+        "Save in your Step 2 draft call (turn(user_message=..., draft=..., l2_summary=\"<your L2 summary>\", "
+        'source_event_ids="%s", profile_review={"no_changes":true,"reason":"<why >=20 chars>"} or '
+        'profile_review={"ops":[...]})) or on the next user message\'s turn call '
+        "— never call turn without user_message. "
         "Do NOT skip this mandatory duty."
     ) % (int(count), source_l1_csv)
 
@@ -606,3 +608,72 @@ def build_l2_package(
         except Exception:
             pass
     return pkg
+
+
+def compute_summary_due(
+    conn,
+    user_id: str,
+    chain_id: str = "",
+    actor_id: str = "",
+    l1_just_ok: bool = False,
+) -> tuple[dict, int]:
+    """Shared L1/L2 due computation used by both /remember and Step 1 context_duties."""
+    from app.duty_close import l1_due_line, l2_due_line
+
+    req_chain = str(chain_id or "").strip()
+    due: dict = {}
+    uncov_rows = find_uncovered_l1_rows(conn, chain_id=req_chain or None, user_id=user_id)
+    l1_pending = len(uncov_rows)
+    if l1_pending >= L1_MIN_TURNS:
+        l1_pkg = build_l1_package(
+            conn, chain_id=req_chain or None, user_id=user_id, agent_id=actor_id,
+        )
+        pkg_ids = list((l1_pkg or {}).get("source_event_ids") or [])
+        if l1_pkg and pkg_ids and (not l1_just_ok or l1_pending >= L1_MIN_TURNS):
+            due["l1"] = l1_due_line(l1_pending, overdue=(l1_pending >= 20))
+            due["l1_package"] = l1_pkg
+            due["l1_source_event_ids"] = ",".join(pkg_ids)
+            due["l1_pending"] = l1_pending
+    due_scope = None
+    if req_chain and req_chain != "session":
+        try:
+            from app import memory_lines as _ml_d
+            due_scope = _ml_d.chain_scope(conn, None, user_id, req_chain)
+        except Exception:
+            due_scope = None
+    l2c = _table_cols(conn, "summary_l2_blocks")
+    l2pk = "period_key" if "period_key" in l2c else "''"
+    l2ch = "chain_id" if "chain_id" in l2c else "''"
+    l2fr = "from_rowid" if "from_rowid" in l2c else "NULL"
+    l2to = 0
+    if l2c:
+        for fr2, to2, src2, pk2, ch2 in conn.execute(
+            f"SELECT {l2fr}, to_rowid, source, {l2pk}, {l2ch} FROM summary_l2_blocks WHERE source IN ('agent')"
+        ).fetchall():
+            if due_scope is not None and not due_scope["summary_visible"]("l2", f"{src2 or ''}:{pk2 or ''}", fr2, to2, ch2):
+                continue
+            if to2 and int(to2) > l2to:
+                l2to = int(to2)
+    l1c = _table_cols(conn, "summary_l1")
+    l1ch = "chain_id" if "chain_id" in l1c else "''"
+    nl1 = 0
+    if l1c:
+        for sid1, fr1, to1, ch1 in conn.execute(
+            f"SELECT session_id, from_rowid, to_rowid, {l1ch} FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ?",
+            (l2to,),
+        ).fetchall():
+            if due_scope is not None and not due_scope["summary_visible"]("l1", sid1, fr1, to1, ch1):
+                continue
+            nl1 += 1
+    eff_nl1 = 0
+    if nl1 >= L2_MIN_L1 and not l1_just_ok:
+        l2_pkg = build_l2_package(
+            conn, chain_id=req_chain or None, user_id=user_id, agent_id=actor_id,
+        )
+        if l2_pkg:
+            due["l2"] = l2_due_line(nl1)
+            due["l2_pending"] = nl1
+            due["l2_package"] = l2_pkg
+            due["l2_source_l1_ids"] = ",".join(l2_pkg.get("source_l1_ids") or [])
+            eff_nl1 = nl1
+    return due, eff_nl1

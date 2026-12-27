@@ -299,6 +299,123 @@ class BoardLineIsolationTests(unittest.TestCase):
         self.assertEqual(res_pin["active_project"], "inbox")
         self.assertTrue(res_pin.get("pinned"))
 
+    def test_board_get_item_returns_full_untrimmed_body_and_subtasks(self):
+        long_body = ("Publication registry entry line. " * 60)[:1800]
+        note = board.act(
+            self.uid, "n_pub_01", "add", long_body, "note", "SKV publication registry",
+            project="skv", chain_id=self.primary_chain,
+        )
+        note_id = note["id"]
+        parent = board.act(
+            self.uid, "T50", "add", "Parent task body", "task", "Parent task",
+            project="skv", chain_id=self.primary_chain,
+        )
+        sub = board.act(
+            self.uid, "T51", "add_subtask", "Subtask body", "task", "Subtask one",
+            parent_id=parent["id"], project="skv", chain_id=self.primary_chain,
+        )
+
+        hist_before = len(board.history(self.uid, limit=200, chain_id=self.primary_chain))
+        ver_before = board.board_version(self.uid, chain_id=self.primary_chain)
+
+        got_note = board.get_item(self.uid, note_id, chain_id=self.primary_chain)
+        self.assertTrue(got_note["ok"])
+        self.assertEqual(got_note["item"]["item_id"], note_id)
+        self.assertEqual(len(got_note["item"]["body"]), 1800)
+        self.assertEqual(got_note["item"]["body"], long_body)
+
+        got_parent = board.get_item(self.uid, parent["id"], chain_id=self.primary_chain, history_limit=5)
+        self.assertTrue(got_parent["ok"])
+        self.assertEqual([s["item_id"] for s in got_parent["subtasks"]], [sub["id"]])
+        self.assertTrue(got_parent.get("history"))
+
+        hist_after = len(board.history(self.uid, limit=200, chain_id=self.primary_chain))
+        ver_after = board.board_version(self.uid, chain_id=self.primary_chain)
+        self.assertEqual(hist_before, hist_after)
+        self.assertEqual(ver_before, ver_after)
+
+    def test_board_get_item_strict_chain_cross_user_and_removed_isolation(self):
+        t_leg, _r_leg, t_prim = self._seed_legacy_and_primary()
+        sec = board.act(
+            self.uid, "T_SEC", "add", "secondary secret body", "task", "Secondary task",
+            chain_id=self.secondary_chain,
+        )
+        sec_id = sec["id"]
+
+        # Cross-line isolation
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, t_leg, chain_id=self.secondary_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, t_prim, chain_id=self.secondary_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, sec_id, chain_id=self.primary_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, t_prim, chain_id=self.third_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, sec_id, chain_id=self.third_chain)
+        # Unscoped empty chain_id="" only sees legacy items, never chain-scoped items
+        self.assertEqual(board.get_item(self.uid, t_leg, chain_id="")["item"]["item_id"], t_leg)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, t_prim, chain_id="")
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, sec_id, chain_id="")
+
+        # Cross-user (tenant) isolation without creating an empty shelf
+        other_uid = "other_tenant@example.com"
+        self.assertFalse(board.shelf_exists(other_uid))
+        with self.assertRaises(KeyError):
+            board.get_item(other_uid, t_prim)
+        self.assertFalse(board.shelf_exists(other_uid))
+
+        other_item = board.act(other_uid, "T_OTHER", "add", "other tenant body", "task", "Other task")
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, other_item["id"], chain_id=self.primary_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(other_uid, t_prim)
+
+        # Cross-user & cross-line resolution via api_keys.chain_for_token (same lookup used by REST _key_line)
+        conn = sqlite3.connect(self.master_path)
+        try:
+            conn.execute(
+                "INSERT INTO user_api_keys VALUES (?, 'sk_other_key', 1, '2026-01-01', 'sk_oth', 'main', 'main', 'agent', 'ch_other_001', NULL)",
+                (other_uid,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        other_info = api_keys.chain_for_token("sk_other_key")
+        other_owner, other_chain = other_info[0], other_info[1]
+        self.assertEqual(other_owner, other_uid)
+        with self.assertRaises(KeyError):
+            board.get_item(other_owner, t_prim, chain_id=other_chain)
+
+        sec_info = api_keys.chain_for_token("sk_tires_key")
+        sec_owner, sec_chain = sec_info[0], sec_info[1]
+        self.assertEqual((sec_owner, sec_chain), (self.uid, self.secondary_chain))
+        with self.assertRaises(KeyError):
+            board.get_item(sec_owner, t_prim, chain_id=sec_chain)
+
+        # Removed item raises KeyError
+        board.act(self.uid, sec_id, "remove", chain_id=self.secondary_chain)
+        with self.assertRaises(KeyError):
+            board.get_item(self.uid, sec_id, chain_id=self.secondary_chain)
+
+    def test_board_get_closed_and_expired_note_returns_status(self):
+        task = board.act(self.uid, "T60", "add", "Task to finish", "task", "Finish me", chain_id=self.primary_chain)
+        board.act(self.uid, task["id"], "done", result="Shipped cleanly", chain_id=self.primary_chain)
+        got_done = board.get_item(self.uid, task["id"], chain_id=self.primary_chain)
+        self.assertEqual(got_done["item"]["status"], "done")
+        self.assertEqual(got_done["item"]["result"], "Shipped cleanly")
+
+        note = board.act(
+            self.uid, "n_exp_01", "add", "Temporary note body", "note", "Expiring note",
+            expires_at="2020-01-01T00:00:00Z", chain_id=self.primary_chain,
+        )
+        got_exp = board.get_item(self.uid, note["id"], chain_id=self.primary_chain)
+        self.assertEqual(got_exp["item"]["status"], "expired")
+        self.assertEqual(got_exp["item"]["expires_at"], "2020-01-01T00:00:00Z")
+
 
 if __name__ == "__main__":
     unittest.main()

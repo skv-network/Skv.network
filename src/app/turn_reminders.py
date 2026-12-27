@@ -226,7 +226,7 @@ def due(uid, session, turn_n=0, now=None):
     return out
 
 
-def apply(resp, uid, session, note="-", reminder_status="", turn_n=0, now=None):
+def apply(resp, uid, session, note="-", reminder_status="", turn_n=0, now=None, check_due=True):
     if not uid or not isinstance(resp, dict):
         return resp
     op, payload = parse_remind(note, reminder_status)
@@ -239,6 +239,10 @@ def apply(resp, uid, session, note="-", reminder_status="", turn_n=0, now=None):
                 add(uid, session, payload, turn_n=turn_n, now=now)
             except Exception:
                 pass
+    if not check_due:
+        resp.pop("reminders", None)
+        resp.pop("focus", None)
+        return resp
     fired = due(uid, session, turn_n=turn_n, now=now)
     if fired:
         resp["reminders"] = fired
