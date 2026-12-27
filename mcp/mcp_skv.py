@@ -353,8 +353,9 @@ _GAP_DO = "if you answered since without turn, put those answers into recap=[{re
           "if you answered since without turn, add recap='ask => answer' lines to this turn (ONE call). Pass msg_ref=tNNNu."
 
 
-def _tw_turn(saved: bool, seal_n: int = 0, ref=0) -> dict:
-    """On turn: detect answers given since the previous saved turn (missed turns); reset on save.
+def _tw_turn(saved: bool, seal_n: int = 0, ref=0, count=None) -> dict:
+    """On turn: detect answers given since the previous saved turn (missed turns); reset last_turn when counted.
+    count=True (Step 1) refreshes last_turn/bursts without treating the dialogue as saved.
     Signals: (1) client message ordinal jump (msg_ref / [tNNNu]) = exact; (2) tool-call bursts; (3) a long quiet gap = soft question."""
     out = {}
     try:
@@ -394,7 +395,8 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0) -> dict:
             out = {"id": "missed_turns", "kind": "missed_turns", "n": missed, "since_seal": ls or None,
                    "pin": PIN_SHORT,
                    "do": "~%d answer(s) since #%03d (%d min) not saved: %s" % (missed, ls or 0, int((now - lt) / 60), _MT_DO)}
-        if saved:
+        counted = saved if count is None else bool(count)
+        if counted:
             lt, b, n, ls = now, 0, 0, seal_n or ls
         c.execute("insert or replace into tw values(?,?,?,?,?,?)", (k, lt, lc, b, n, ls)); c.commit(); c.close()
     except Exception:

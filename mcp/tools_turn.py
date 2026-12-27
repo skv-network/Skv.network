@@ -666,7 +666,8 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
         if not _single:
             try:
-                _mt_ctx = _tw_turn(False, 0, _msg_ref_span(msg_ref, user_message))
+                # Step 1 is the counted turn: refresh tw.last_turn without advancing last_ref.
+                _mt_ctx = _tw_turn(False, 0, _msg_ref_span(msg_ref, user_message), count=True)
                 if _mt_ctx:
                     _plain["duties"] = [_mt_ctx] + list(_plain.get("duties") or [])
             except Exception:
