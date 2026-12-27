@@ -1,5 +1,6 @@
 """MCP tools moved unchanged from mcp_skv.py."""
 from __future__ import annotations
+import hashlib
 
 import contextvars
 from typing import Any, Optional, Union
