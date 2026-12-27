@@ -11,6 +11,7 @@ test_c16_g6
 test_c16_item17
 test_c1_room
 test_ctx_merge
+test_context_cover_20261228
 test_cube_create_fixes
 test_cube_dedup
 test_cube_event_bus

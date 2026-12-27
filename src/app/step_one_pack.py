@@ -533,6 +533,13 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
                 conn.close()
             except Exception:
                 pass
+    try:
+        from app.server_time import format_event_time
+        for row in raw_turns or []:
+            if isinstance(row, dict) and row.get("time"):
+                row["time"] = format_event_time(user, row["time"])
+    except Exception:
+        pass
 
     # 4: Constitution + technical info
     constitution = build_constitution_info(chain_id=chain_id)

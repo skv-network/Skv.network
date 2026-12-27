@@ -1039,7 +1039,10 @@ def _hits(query: str, top_k: int = 6, lines: str = "", turn_context: bool = Fals
             continue
         seen.add(key)
         meta = r.get("metadata") or {}
-        _row = {"event_id": r.get("event_id"), "score": round(sc, 4), "summary": _fact_text(_norm_seal(summ)),
+        # Turn context is rewritten to a full parent after rank. Do not clip it here.
+        # memory_search (turn_context false) keeps the old snippet cut.
+        _shown = _norm_seal(summ) if turn_context else _fact_text(_norm_seal(summ))
+        _row = {"event_id": r.get("event_id"), "score": round(sc, 4), "summary": _shown,
                 "source": r.get("source"), "time": meta.get("time_str") or r.get("time") or ""}
         if r.get("cos") is not None:
             _row["cos"] = r.get("cos")
@@ -3371,7 +3374,7 @@ def _rank_cubes(q: str, d: dict) -> dict:
         hit = sum(1 for s in qstem if any(w.startswith(s) for w in ws))
         hh = sum(1 for s in qstem if any(w.startswith(s) for w in hs))
         c["_hits"] = hit
-        return (hit + hh) / (2.0 * max(1, len(qstem)))
+        return (hit + hh) / (2.0 * max(1, min(len(qstem), 8)))
     # latest version only: base id without _vN, keep highest N
     best: dict = {}
     for c in res:

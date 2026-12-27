@@ -72,6 +72,14 @@ def _fit_l1_batch(turns, source_ids):
     return turns, source_ids
 
 
+def _event_time(uid, raw):
+    try:
+        from app.server_time import format_event_time
+        return format_event_time(uid, raw)
+    except Exception:
+        return str(raw or "")
+
+
 def format_l1_turn_text(raw_body: str, ev_agent: str = "") -> str:
     """One L1 turn, whole. Whitespace is collapsed. The body is not clipped."""
     raw_body = str(raw_body or "")
@@ -537,7 +545,7 @@ def build_l1_package(
         user_txt, answer_txt = _qa_whole(raw_body)
         turn_entry = {
             "event_id": sid,
-            "time": str(tstr or ""),
+            "time": _event_time(user_id, tstr),
             "text": text,
         }
         if user_txt:

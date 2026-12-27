@@ -48,6 +48,32 @@ def format_server_time(uid="", now=None):
     return loc.strftime("%Y-%m-%d %H:%M:%S ") + ab
 
 
+def format_event_time(uid, raw):
+    """Stored event time is UTC. Show it with format_server_time in the account zone.
+
+    Unparsed text is returned unchanged. No fixed hour offset.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    body = s.replace("T", " ").replace("Z", "")
+    if "." in body:
+        body = body.split(".", 1)[0]
+    if len(body) > 10 and "+" in body[10:]:
+        body = body[:10] + body[10:].split("+", 1)[0]
+    body = body.strip()
+    dt = None
+    for fmt, n in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16), ("%Y-%m-%d", 10)):
+        try:
+            dt = datetime.strptime(body[:n], fmt)
+            break
+        except Exception:
+            dt = None
+    if dt is None:
+        return s
+    return format_server_time(uid, now=dt.replace(tzinfo=timezone.utc))
+
+
 def stamp_body(data, stamp):
     """Return data with server_time set when the body is an object and has none."""
     if isinstance(data, dict) and "server_time" not in data:

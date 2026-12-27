@@ -44,6 +44,20 @@ def bind(ns):
         g[n] = ns[n]
 
 
+def _context_hits(q, hits):
+    """Parents for this turn only. Ranking already happened. Failures keep the hits."""
+    try:
+        from app.search_pack import present_context_hits
+        uid = ""
+        try:
+            uid, _chain = _turn_user_and_chain()
+        except Exception:
+            uid = ""
+        return q, present_context_hits(uid or "", hits, query=q or "")
+    except Exception:
+        return q, hits
+
+
 def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=False):
     """One /search, or the active-state slice. No extra search_as forms are invented."""
     q = _SCRUB.scrub((query or user_message or "")[:500], sensitive_list)
@@ -53,7 +67,7 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
             return "", []
         if str(search_as or "").strip() == "-":
             return "", []
-        return q, _hits(q, 8, lines, turn_context=True, search_as=search_as)
+        return _context_hits(q, _hits(q, 8, lines, turn_context=True, search_as=search_as))
     tc.set_plan({})
     conn = None
     echoes = set()
@@ -79,7 +93,7 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
             try:
                 from app import turn_diet17 as _d17
                 _d17.log_skip(plan.get("skip_reason") or "empty", user_message or "")
-                return "", _d17.board_hits(conn)
+                return _context_hits("", _d17.board_hits(conn))
             except Exception as _exc:
                 print("[17c] skip pack skipped: %s" % type(_exc).__name__, flush=True)
                 return "", []
@@ -87,7 +101,7 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
             try:
                 from app import turn_diet17 as _d17
                 _d17.log_skip(plan.get("skip_reason") or "directive", user_message or "")
-                return "", _d17.directive_hits(conn)
+                return _context_hits("", _d17.directive_hits(conn))
             except Exception as _exc:
                 print("[17c] directive pack skipped: %s" % type(_exc).__name__, flush=True)
                 return "", []
@@ -96,7 +110,7 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
         if mode == "slice":
             hits = tc.active_slice(conn, plan.get("task_hint") or "") if conn is not None else []
             if tc.slice_keeps(plan, hits):
-                return "", hits
+                return _context_hits("", hits)
             # No doing row: keep the short line as the query. The previous line
             # stays in the context list. Replacing the query dropped hits.
             q = _SCRUB.scrub((user_message or "")[:500], sensitive_list)
@@ -135,10 +149,10 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
                 hits = tc.rerank_recency(hits, q, plan["recency_h"])
         except Exception as exc:
             print("[turn] context rank skipped: %s" % type(exc).__name__, flush=True)
-        return q, hits
+        return _context_hits(q, hits)
     except Exception as exc:
         print("[turn] context expand skipped: %s" % type(exc).__name__, flush=True)
-        return q, _hits(q, 8, lines, turn_context=True, search_as=search_as)
+        return _context_hits(q, _hits(q, 8, lines, turn_context=True, search_as=search_as))
     finally:
         if conn is not None:
             try:
@@ -626,7 +640,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
         _topic_q.set(q or "")
         own = _sid(t.get("last_eid") or "") if same else ""
-        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _fact_text(h["summary"])} for h in hits if _sid(h["event_id"]) != own]
+        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": h.get("summary") or ""} for h in hits if _sid(h["event_id"]) != own]
         if hits:
             _ok_ids = t.setdefault("ok_ids", [])
             _ok_set = set(_ok_ids)

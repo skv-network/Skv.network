@@ -87,6 +87,10 @@ def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
     qt = {_stem_u(w) for w in _toks_unicode(query or raw_query)}
     if not qt:
         return []
+    # A turn query is often the whole message. Scoring against every token
+    # makes the ratio unable to reach TURN_REL_THRESH, so cubes stayed [].
+    # Short queries (the cube tests) still use their real length.
+    denom = max(1, min(len(qt), 8))
     need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 6) else MIN_HITS
     scored = []
     seen = set()
@@ -117,7 +121,7 @@ def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
         head_hits = qt & head_toks
         if len(hits) < need or not head_hits:
             continue
-        rel = (len(hits) + len(head_hits)) / (2.0 * max(1, len(qt)))
+        rel = (len(hits) + len(head_hits)) / (2.0 * denom)
         if rel < min_rel:
             continue
         if u_stats:

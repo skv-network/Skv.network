@@ -340,6 +340,111 @@ def _cover(conn, rowid):
     return l1, l2, l1_id, l2_id
 
 
+# Context-search display only. memory_search / package() keep their own clipping.
+CONTEXT_PARENTS = 10
+_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _sentences(text):
+    parts = [p.strip() for p in _SENT_SPLIT.split(str(text or "")) if p and str(p).strip()]
+    return parts
+
+
+def sentence_window(text, query=""):
+    """1 sentence before the match, then the match and the next sentence. Whole sentences."""
+    parts = _sentences(text)
+    if not parts:
+        return str(text or "").strip()
+    if len(parts) <= 3:
+        return " ".join(parts)
+    q = {w.lower() for w in re.findall(r"\w+", query or "") if len(w) > 2}
+    best, best_n = 0, -1
+    if q:
+        for i, sent in enumerate(parts):
+            words = {w.lower() for w in re.findall(r"\w+", sent)}
+            n = len(q & words)
+            if n > best_n:
+                best, best_n = i, n
+    chosen = []
+    if best > 0:
+        chosen.append(parts[best - 1])
+    chosen.append(parts[best])
+    if best + 1 < len(parts):
+        chosen.append(parts[best + 1])
+    return " ".join(chosen)
+
+
+def present_context_hits(uid, hits, query="", limit=CONTEXT_PARENTS):
+    """After rank: full parent L1, else L2, else 3 sentences. Same parent collapses. Scores stay."""
+    rows = [h for h in (hits or []) if isinstance(h, dict)]
+    if not rows or not uid:
+        return rows
+    cap = max(1, int(limit or CONTEXT_PARENTS))
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % db_path(uid), uri=True, timeout=10)
+    except Exception:
+        return rows
+    out, seen = [], set()
+    try:
+        for h in rows:
+            if len(out) >= cap:
+                break
+            eid = str(h.get("event_id") or "")
+            sid = eid.split("::")[-1]
+            text, key = "", ""
+            if sid.startswith("l1:"):
+                key = "l1:" + sid[3:]
+                try:
+                    r = conn.execute(
+                        "SELECT topic, summary_text FROM summary_l1 WHERE session_id=? LIMIT 1",
+                        (sid[3:],)).fetchone()
+                except Exception:
+                    r = None
+                if r:
+                    text = ("%s: %s" % (r[0] or "", r[1] or "")).strip(": ")
+            elif sid.startswith("l2:"):
+                key = "l2:" + sid[3:]
+                try:
+                    r = conn.execute(
+                        "SELECT text FROM summary_l2_blocks WHERE id=? LIMIT 1", (sid[3:],)).fetchone()
+                except Exception:
+                    r = None
+                if r:
+                    text = r[0] or ""
+            else:
+                row = None
+                try:
+                    row = conn.execute(
+                        "SELECT rowid, event_id, raw_dialogue FROM event_metadata "
+                        "WHERE event_id=? OR event_id LIKE ? ORDER BY rowid DESC LIMIT 1",
+                        (eid, "%::" + sid)).fetchone() if sid else None
+                except Exception:
+                    row = None
+                if row:
+                    l1, l2, l1_id, l2_id = _cover(conn, row[0])
+                    if l1 and l1_id:
+                        key, text = "l1:" + str(l1_id), l1
+                    elif l2 and l2_id:
+                        key, text = "l2:" + str(l2_id), l2
+                    else:
+                        key = "raw:" + str(row[1] or sid)
+                        text = sentence_window(row[2] or "", query)
+                    eid = row[1] or eid
+            if not text:
+                text = sentence_window(h.get("summary") or "", query)
+                key = key or ("raw:" + sid)
+            if not text or key in seen:
+                continue
+            seen.add(key)
+            item = dict(h)
+            item["event_id"] = eid
+            item["summary"] = text
+            out.append(item)
+    finally:
+        conn.close()
+    return out
+
+
 def _neigh(conn, rowid, n):
     if n <= 0:
         return [], []

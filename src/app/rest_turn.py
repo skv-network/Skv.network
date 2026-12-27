@@ -187,6 +187,15 @@ def _topics_last(mode):
     return mode, "general"
 
 
+def _context_hits(user, q, hits):
+    """Parents for this turn only. Ranking already happened. Failures keep the hits."""
+    try:
+        from app.search_pack import present_context_hits
+        return q, present_context_hits(user or "", hits, query=q or "")
+    except Exception:
+        return q, hits
+
+
 def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=False):
     """One /search, or the active-state slice. Does not invent search_as."""
     from app.secret_scrub import scrub as _scrub
@@ -199,7 +208,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
         print("[rest_turn] turn_context unavailable: %s" % type(exc).__name__, flush=True)
         if str(search_as or "").strip() == "-":
             return "", []
-        return q, _hits(key, q, search_as)
+        return _context_hits(user, q, _hits(key, q, search_as))
     tc.set_plan({})
     conn = None
     try:
@@ -224,7 +233,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
             try:
                 from app import turn_diet17 as _d17
                 _d17.log_skip(plan.get("skip_reason") or "empty", user_message or "")
-                return "", _d17.board_hits(conn)
+                return _context_hits(user, "", _d17.board_hits(conn))
             except Exception as _exc:
                 print("[17c] skip pack skipped: %s" % type(_exc).__name__, flush=True)
                 return "", []
@@ -232,7 +241,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
             try:
                 from app import turn_diet17 as _d17
                 _d17.log_skip(plan.get("skip_reason") or "directive", user_message or "")
-                return "", _d17.directive_hits(conn)
+                return _context_hits(user, "", _d17.directive_hits(conn))
             except Exception as _exc:
                 print("[17c] directive pack skipped: %s" % type(_exc).__name__, flush=True)
                 return "", []
@@ -241,7 +250,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
         if mode == "slice":
             hits = tc.active_slice(conn, plan.get("task_hint") or "") if conn is not None else []
             if tc.slice_keeps(plan, hits):
-                return "", hits
+                return _context_hits(user, "", hits)
             # No doing row: keep the short line as the query. Replacing it with
             # the previous line dropped short follow-ups that already hit.
             q = _scrub((user_message or "")[:500], sensitive)
@@ -284,10 +293,10 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
                 hits = tc.rerank_recency(hits, q, plan["recency_h"])
         except Exception as exc:
             print("[rest_turn] context rank skipped: %s" % type(exc).__name__, flush=True)
-        return q, hits
+        return _context_hits(user, q, hits)
     except Exception as exc:
         print("[rest_turn] context expand skipped: %s" % type(exc).__name__, flush=True)
-        return q, _hits(key, q, search_as)
+        return _context_hits(user, q, _hits(key, q, search_as))
     finally:
         if conn is not None:
             try:
@@ -1405,7 +1414,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
         _TOPIC_Q.set(q or "")
         own = _sid(last_eid) if same else ""
-        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _words(h["summary"], 60)} for h in hits if _sid(h["event_id"]) != own]
+        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": h.get("summary") or ""} for h in hits if _sid(h["event_id"]) != own]
         cubes = []
         try:
             if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search

@@ -1154,6 +1154,64 @@ def _gateable(item, author=""):
     return False
 
 
+_CARRY_BADGES = (("l1", "[L1 ✗]"), ("l2", "[L2 ✗]"))
+
+
+def _shown_level(resp):
+    block = resp.get("duty_now") if isinstance(resp, dict) else None
+    if not isinstance(block, dict):
+        return ""
+    kind = str(block.get("kind") or block.get("id") or "").strip().lower()
+    return kind if kind in ("l1", "l2") else ""
+
+
+def _strip_carried_badges(resp, shown_kind, accepted_kind):
+    """Red L1/L2 marks only while that packet is on this response and still open.
+
+    A quiet pace window and an accepted close leave no carried mark.
+    [CLEAN ✗] is untouched.
+    """
+    if not isinstance(resp, dict):
+        return
+    shown = str(shown_kind or "")
+    accepted = str(accepted_kind or "")
+    drop = [(level, badge) for level, badge in _CARRY_BADGES if not (shown == level and accepted != level)]
+    if not drop:
+        return
+    raw_seal = resp.get("seal")
+    if isinstance(raw_seal, str) and raw_seal:
+        seal = raw_seal
+        for _level, badge in drop:
+            seal = seal.replace(" " + badge, "").replace(badge, "")
+        resp["seal"] = seal.rstrip()
+    guide = resp.get("guidance")
+    if isinstance(guide, dict):
+        for bucket in ("mandatory", "optional"):
+            lines = guide.get(bucket)
+            if not isinstance(lines, list):
+                continue
+            kept = []
+            removed = False
+            for line in lines:
+                text = str(line or "")
+                low = text.lower()
+                if any(badge in text or ("%s summary overdue" % level) in low for level, badge in drop):
+                    removed = True
+                    continue
+                kept.append(line)
+            if bucket == "mandatory" and not kept and removed:
+                kept = ["save turn: answer and end with the server seal"]
+            guide[bucket] = kept
+    if not shown:
+        step = str(resp.get("next_step") or "")
+        low = step.lower()
+        if "accepted" not in low and any(
+            badge in step or low.startswith("close duty %s" % level) or ("%s summary overdue" % level) in low
+            for level, badge in drop
+        ):
+            resp["next_step"] = "answer"
+
+
 def apply(resp, ctx=None):
     """Fold the reminder blocks into one duty_now. Gate facts and cubes from the 4th miss.
 
@@ -1289,6 +1347,8 @@ def apply(resp, ctx=None):
         elif replaced and isinstance(ctx.get("state"), dict):
             ctx["state"].clear()
             ctx["state"].update(state)
+        _acc = str(result.get("kind") or "") if accepted else ""
+        _strip_carried_badges(resp, "", _acc)
         return resp
     items = collect(resp, state)
     if accepted:
@@ -1401,4 +1461,6 @@ def apply(resp, ctx=None):
     elif replaced and isinstance(ctx.get("state"), dict):
         ctx["state"].clear()
         ctx["state"].update(state)
+    _acc = str(result.get("kind") or "") if accepted else ""
+    _strip_carried_badges(resp, _shown_level(resp), _acc)
     return resp
