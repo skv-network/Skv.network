@@ -1,0 +1,362 @@
+"""Core turn contract. These checks stay strict: fix the code, not the test."""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
+
+from app import duty_close as DC
+from app import duty_now as DN
+from app import housekeeping as HK
+from app import profile as P
+from app import shelves
+from app import summary_package as SP
+from app import turn_layer as L
+from app.rest_turn import HALF_SEAL_NEXT, SEAL_CODE_FMT, SEAL_FMT, half_seal, saved_seal
+from app.turn_layer import apply_payload
+from app.turn_pack import core as tp_core
+import tools_turn
+import common as mcp_common
+
+
+BASE_SEAL = "🔐 SKV | #009·abcd | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+
+
+def _events(path, n, raw_for):
+    c = sqlite3.connect(path)
+    c.execute(
+        "CREATE TABLE event_metadata (event_id TEXT PRIMARY KEY, time_str TEXT, essence TEXT, raw_dialogue TEXT, kind TEXT)"
+    )
+    c.execute(
+        "CREATE TABLE summary_l1 (session_id TEXT, user_id TEXT, topic TEXT, summary_text TEXT, "
+        "summary_json TEXT, message_count INTEGER, created_at TEXT, from_rowid INTEGER, to_rowid INTEGER)"
+    )
+    c.execute(
+        "CREATE TABLE summary_l2_blocks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, source TEXT, "
+        "from_rowid INTEGER, to_rowid INTEGER, text TEXT, created_at TEXT)"
+    )
+    for i in range(1, n + 1):
+        c.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind) VALUES (?,?,?,?,?)",
+            ("u::ev_%02d" % i, "2026-12-20 10:%02d:00" % i, "", raw_for(i), "dialogue"),
+        )
+    c.commit()
+    return c
+
+
+class TestCoreContract(unittest.TestCase):
+    def test_a_two_step_seal_and_single_call_format(self):
+        preview = half_seal(12)
+        self.assertEqual(preview, SEAL_FMT.format(n=12))
+        self.assertNotIn("·", preview.split("|")[1])
+        self.assertIn("The code comes after saving.", HALF_SEAL_NEXT)
+        self.assertIn("The code comes after saving.", tools_turn.STEP1_NEXT)
+        full = saved_seal(12, "ab12")
+        self.assertIn("·ab12", full)
+        self.assertIn("·{c}", SEAL_CODE_FMT)
+
+    def test_b_l1_duty_carries_15_whole_turns_instruction_and_letter(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        marker = {}
+
+        def raw_for(i):
+            user = "USER%02d_" % i + ("u" * 900)
+            answer = "ANS%02d_" % i + ("a" * 900)
+            marker[i] = (user, answer)
+            return "User: %s\nAssistant: %s" % (user, answer)
+
+        conn = _events(path, 15, raw_for)
+        try:
+            import app.l1_letter as LL
+            old = LL.prev_for_package
+            LL.prev_for_package = lambda *a, **k: {
+                "from_l1": "l1:1",
+                "points": [{"text": "LETTER_POINT_XYZ", "status": "open"}],
+            }
+            try:
+                pkg = SP.build_l1_package(conn, user_id="u-contract")
+            finally:
+                LL.prev_for_package = old
+            self.assertIsNotNone(pkg)
+            self.assertEqual(len(pkg["turns"]), 15)
+            self.assertIn("MANDATORY L1 SUMMARY", pkg["instruction"])
+            self.assertIn("summary", pkg["instruction"].lower())
+            self.assertEqual(pkg["prev_letter"]["points"][0]["text"], "LETTER_POINT_XYZ")
+            for i, turn in enumerate(pkg["turns"], 1):
+                user, answer = marker[i]
+                self.assertIn(user, turn["text"])
+                self.assertIn(answer, turn["text"])
+                self.assertEqual(turn["user"], user)
+                self.assertEqual(turn["answer"], answer)
+                self.assertNotIn("…", turn["text"])
+            ids, _marks, turns = DN.uncovered_window("u-contract", 1, events_db=path)
+            self.assertEqual(len(turns), 15)
+            self.assertEqual(len(ids), 15)
+            self.assertIn(marker[1][0], turns[0]["text"])
+            self.assertIn(marker[15][1], turns[-1]["text"])
+            state = {"miss": {}, "turn": 0, "urgent_turn": 0}
+            resp = DN.apply(
+                {
+                    "saved": True,
+                    "seal": "#1",
+                    "summary_due": {
+                        "l1": DC.l1_due_line(15),
+                        "l1_pending": 15,
+                        "l1_source_event_ids": ",".join(pkg["source_event_ids"]),
+                        "l1_package": pkg,
+                    },
+                },
+                {"state": state},
+            )
+            draft = (resp.get("duty_now") or {}).get("draft") or {}
+            self.assertEqual(len(draft.get("turns") or []), 15)
+            self.assertIn("LETTER_POINT_XYZ", json.dumps(draft.get("letter"), ensure_ascii=False))
+            self.assertIn("MANDATORY L1 SUMMARY", draft.get("instruction") or resp["duty_now"]["do"])
+            rows = [{
+                "text": " ".join(["alpha%02d" % i] * 20) + " outcome %02d was written in full." % i,
+                "ts": i,
+            } for i in range(15)]
+            packed = {"summary_due": {"l1": "due", "l1_pending": 15}, "duties": []}
+            DC.settle(packed, {"draft_rows": rows}, path, "u", "s", 1)
+            self.assertGreater(len(packed["l1_draft"]), 800)
+            for i in range(15):
+                self.assertIn("alpha%02d" % i, packed["l1_draft"])
+                self.assertIn("outcome %02d" % i, packed["l1_draft"])
+        finally:
+            conn.close()
+            os.remove(path)
+
+    def test_b2_old_debt_l1_at_most_once_per_5_turns(self):
+        """Backlog L1 is offered on a turn, then held for the next four. A fresh window is not held."""
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = _events(path, 20, lambda i: "User: Q%02d whole\nAssistant: A%02d whole" % (i, i))
+        try:
+            pkg = SP.build_l1_package(conn, user_id="u-contract")
+            self.assertTrue(pkg["backlog"])
+            self.assertEqual(len(pkg["turns"]), 15)
+            due = {
+                "l1": "L1 backlog",
+                "l1_pending": pkg["pending_total"],
+                "l1_source_event_ids": ",".join(pkg["source_event_ids"]),
+                "l1_package": pkg,
+            }
+            state = {"miss": {}, "turn": 0, "urgent_turn": 0}
+            offered = []
+            for n in range(1, 7):
+                out = DN.apply(
+                    {"saved": True, "seal": "#1", "summary_due": json.loads(json.dumps(due))},
+                    {"state": state, "message": "tick %d" % n},
+                )
+                duty = out.get("duty_now") or {}
+                offered.append(duty.get("kind"))
+                if duty.get("kind") == "l1":
+                    turns = (duty.get("draft") or {}).get("turns") or []
+                    self.assertEqual(len(turns), 15)
+                    self.assertIn("Q01 whole", turns[0]["text"])
+                    self.assertIn("A15 whole", turns[14]["text"])
+                    self.assertIn("MANDATORY L1 SUMMARY", duty.get("do") or "")
+            self.assertEqual(offered, ["l1", None, None, None, None, "l1"])
+            self.assertEqual(state["l1_backlog_at"], 6)
+
+            fresh = _events(path + ".fresh", 15, lambda i: "User: F%02d\nAssistant: G%02d" % (i, i))
+            try:
+                pkg_f = SP.build_l1_package(fresh, user_id="u-contract")
+                self.assertFalse(pkg_f["backlog"])
+                due_f = {
+                    "l1": "L1 fresh",
+                    "l1_pending": 15,
+                    "l1_source_event_ids": ",".join(pkg_f["source_event_ids"]),
+                    "l1_package": pkg_f,
+                }
+                st = {"miss": {}, "turn": 0, "urgent_turn": 0, "l1_backlog_at": 1}
+                kinds = []
+                for n in range(2):
+                    out = DN.apply(
+                        {"saved": True, "seal": "#1", "summary_due": json.loads(json.dumps(due_f))},
+                        {"state": st, "message": "fresh %d" % n},
+                    )
+                    kinds.append((out.get("duty_now") or {}).get("kind"))
+                self.assertEqual(kinds, ["l1", "l1"])
+            finally:
+                fresh.close()
+                os.remove(path + ".fresh")
+        finally:
+            conn.close()
+            os.remove(path)
+
+    def test_c_l2_duty_carries_15_whole_summaries_and_instruction(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = _events(path, 0, lambda i: "")
+        try:
+            tails = []
+            for i in range(1, 16):
+                tail = "L2TAIL%02d_" % i + ("s" * 800)
+                tails.append(tail)
+                conn.execute(
+                    "INSERT INTO summary_l1 (session_id, user_id, topic, summary_text, message_count, created_at, from_rowid, to_rowid) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    ("s_%d" % i, "u1", "t_%d" % i, "summary %d %s" % (i, tail), 10, "2026-12-20", (i - 1) * 10 + 1, i * 10),
+                )
+            conn.commit()
+            pkg = SP.build_l2_package(conn)
+            self.assertEqual(len(pkg["l1_summaries"]), 15)
+            self.assertIn("MANDATORY L2 SUMMARY", pkg["instruction"])
+            for i, row in enumerate(pkg["l1_summaries"]):
+                self.assertIn(tails[i], row["text"])
+                self.assertNotIn("…", row["text"])
+            state = {"miss": {}, "turn": 0, "urgent_turn": 0}
+            resp = DN.apply(
+                {
+                    "saved": True,
+                    "seal": "#2",
+                    "summary_due": {
+                        "l2": DC.l2_due_line(15),
+                        "l2_pending": 15,
+                        "l2_source_l1_ids": ",".join(pkg["source_l1_ids"]),
+                        "l2_package": pkg,
+                    },
+                },
+                {"state": state},
+            )
+            draft = resp["duty_now"]["draft"]
+            self.assertEqual(len(draft["l1_summaries"]), 15)
+            self.assertIn(tails[-1], draft["l1_summaries"][-1]["text"])
+            self.assertIn("MANDATORY L2 SUMMARY", resp["duty_now"]["do"])
+        finally:
+            conn.close()
+            os.remove(path)
+
+    def test_d_full_profile_on_cycle_8_and_step_one(self):
+        self.assertTrue(L.cadence_slot(8, base_turn=0)["profile"])
+        self.assertEqual(L.cadence_slot(8, base_turn=0)["cycle_turn"], 8)
+        self.assertTrue(L.cadence_slot(18, base_turn=0)["profile"])
+        self.assertFalse(L.cadence_slot(7, base_turn=0)["profile"])
+        self.assertTrue(L.cadence_slot(1, base_turn=0, step_one=True)["profile"])
+        tmp = tempfile.TemporaryDirectory()
+        old_base, old_shared, old_sem = shelves.BASE_DIR, P.SHARED_DB, P._sem_scores
+        shelves.BASE_DIR = tmp.name
+        shelves._ready.clear()
+        P.SHARED_DB = os.path.join(tmp.name, "flags.db")
+        P._sem_scores = lambda *a, **k: {}
+        try:
+            uid = "core_contract_prof"
+            P.set_flag(uid, True)
+            res = P.apply(
+                uid, "u::e0", "", "",
+                [{"op": "add", "kind": "rule", "text": "Always keep the core contract tests strict."}],
+                actor_id="seed",
+            )
+            self.assertFalse(res.get("profile_errors"), res)
+            first = P.relevant(uid, "hello", "", session="s_core", actor_id="agent-a")
+            self.assertTrue(first.get("profile_full"))
+            self.assertEqual(len(first.get("profile") or []), 1)
+        finally:
+            P._sem_scores = old_sem
+            P.SHARED_DB = old_shared
+            shelves.BASE_DIR = old_base
+            shelves._ready.clear()
+            tmp.cleanup()
+
+    def test_e_compressed_returns_step_one_package(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        user = "USER_WHOLE_" + ("u" * 400)
+        answer = "ANSWER_WHOLE_" + ("a" * 400)
+        c = sqlite3.connect(path)
+        try:
+            c.execute(
+                "CREATE TABLE event_metadata (event_id TEXT, time_str TEXT, raw_dialogue TEXT, essence TEXT, kind TEXT)"
+            )
+            c.execute(
+                "INSERT INTO event_metadata VALUES (?,?,?,?,?)",
+                ("u::e1", "2026-12-20 10:00:00", "User: %s\nAssistant: %s" % (user, answer), "", "dialogue"),
+            )
+            c.commit()
+        finally:
+            c.close()
+        try:
+            resp = {}
+            apply_payload(resp, {"compressed": True, "user": "contract_u", "events_db": path})
+            self.assertTrue(resp.get("step_one"))
+            pkg = resp.get("step_one_context") or {}
+            self.assertIn("profile", pkg)
+            self.assertIn("raw_turns", pkg)
+            blob = json.dumps(pkg["raw_turns"], ensure_ascii=False)
+            self.assertIn(user, blob)
+            self.assertIn(answer, blob)
+        finally:
+            os.remove(path)
+
+    def test_f_housekeeping_ack_without_drop_is_not_counted(self):
+        state = {"housekeeping_counts": {"profile": 3, "board": 4, "notes": 4}}
+        verdict = HK.handle_ack(
+            "cleanup_ok", state, turn_no=2,
+            before={"profile": 3, "board": 4, "notes": 4},
+            after={"profile": 3, "board": 4, "notes": 4},
+        )
+        self.assertEqual(verdict, "rejected")
+        self.assertNotIn("housekeeping_cooldown_until", state)
+        self.assertEqual(state.get("housekeeping_rejected"), "не засчитано")
+        for duty in ("clean_ok", "housekeeping_ok"):
+            self.assertEqual(
+                HK.handle_ack(duty, {}, before={"notes": 2}, after={"notes": 2}),
+                "rejected",
+            )
+        ok = {}
+        self.assertEqual(
+            HK.handle_ack("cleanup_ok", ok, turn_no=4, before={"notes": 5}, after={"notes": 4}),
+            "ok",
+        )
+        self.assertIn("housekeeping_cooldown_until", ok)
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            resp = {
+                "verdict": "pass",
+                "saved": True,
+                "seal": BASE_SEAL,
+                "facts": [],
+                "duties": [{"id": "housekeeping", "kind": "housekeeping", "do": "clean"}],
+            }
+            tp_core.finish(resp, {
+                "db": path,
+                "user": "u_contract",
+                "session": "hk",
+                "message": "status",
+                "duty": "cleanup_ok",
+                "duty_reason": "reviewed, all still relevant",
+                "today": "2026-12-28",
+                "recent_ids": [],
+                "seen_fact_ids": [],
+                "commits": [],
+            })
+            self.assertIn("не засчитано", json.dumps(resp, ensure_ascii=False))
+            self.assertIn("[CLEAN ✗]", resp.get("seal") or "")
+            self.assertFalse(resp.get("housekeeping_ack"))
+        finally:
+            os.remove(path)
+
+    def test_g_turn_response_is_never_trimmed(self):
+        blob = "UNIQUE_TURN_BODY_" + ("x" * 20000)
+        out = mcp_common._dumps_turn({
+            "mode": "context",
+            "facts": [{"fact": blob}],
+            "seal": half_seal(3),
+            "letter_from_past": {"points": [{"text": blob}]},
+        })
+        self.assertIn(blob, out)
+        self.assertNotIn("[cut]", out)
+        self.assertNotIn("_trimmed", out)
+        self.assertNotIn("…(trimmed)", out)
+        self.assertGreater(len(out), 20000)
+
+
+if __name__ == "__main__":
+    unittest.main()

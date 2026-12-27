@@ -81,21 +81,29 @@ def clean_clip(text, max_chars=240):
     return window.rstrip() + "…"
 
 
-def parse_qa(raw_dialogue, essence=""):
-    """Extract concise (q, a) pair from raw_dialogue, stripping SKV seals."""
+def parse_qa(raw_dialogue, essence="", whole=False):
+    """Extract (q, a) from raw_dialogue, stripping SKV seals.
+
+    whole=True keeps both sides uncut. The default still clips for short previews.
+    """
+    def _take(text, n):
+        if whole:
+            return re.sub(r"\s+", " ", str(text or "")).strip()
+        return clean_clip(text, n)
+
     raw = _SEAL_LINE_RE.sub("", str(raw_dialogue or "")).strip()
     if not raw:
-        return clean_clip(essence, 220), ""
+        return _take(essence, 220), ""
     # Common SKV formats: "User: ...\nAssistant: ..." or "Q: ...\nA: ..."
     m = re.search(r"(?is)^\s*(?:user|u|q)\s*:\s*(.*?)(?:\n+\s*(?:assistant|ai|agent|bot|a)\s*:\s*(.*))?$", raw)
     if m:
-        q = clean_clip(m.group(1) or "", 220)
-        a = clean_clip(m.group(2) or "", 260)
+        q = _take(m.group(1) or "", 220)
+        a = _take(m.group(2) or "", 260)
         return q, a
     parts = [p.strip() for p in raw.split("\n") if p.strip()]
     if len(parts) >= 2:
-        return clean_clip(parts[0], 220), clean_clip(" ".join(parts[1:]), 260)
-    return clean_clip(raw, 260), ""
+        return _take(parts[0], 220), _take(" ".join(parts[1:]), 260)
+    return _take(raw, 260), ""
 
 
 def _table_cols(conn, table):
@@ -223,7 +231,7 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
                 continue
             if str(raw or "").startswith("[archived]"):
                 continue
-            q, a = parse_qa(raw, ess)
+            q, a = parse_qa(raw, ess, whole=True)
             if not q and not a:
                 continue
             entry = {

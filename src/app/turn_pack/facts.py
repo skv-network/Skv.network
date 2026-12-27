@@ -109,7 +109,7 @@ def _signal_drop(ev, reason, on):
         return
 
 
-def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None, when=None):
+def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None, when=None, uid=""):
     """Dedupe, drop junk, apply the session cutoff and the novelty filter.
 
     Default (no compressed flag): drop ids in recent_ids (the last ~50 of this session).
@@ -186,7 +186,7 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
         if seen_out is not None:
             ids = {id(f) for f in kept}
             seen_out.extend(str(f.get("ev") or "") for f in was if id(f) not in ids and not f.get("reserve") and f.get("ev"))
-    window, _wsrc = window_for_turn(message, when, today=today)
+    window, _wsrc = window_for_turn(message, when, today=today, uid=uid)
     topic_src = message or ""
     extra = ""
     try:

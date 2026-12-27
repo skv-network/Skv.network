@@ -447,8 +447,10 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
             "Cloudflare WAF rate limiting",
             "Sentry sourcemap upload hook",
         ]
+        note_ids = []
         for i, title in enumerate(topics):
             r = BD.act(self.uid, action="add", kind="note", project="skv", title=title)
+            note_ids.append(r["id"])
             self._set_item_updated_at(r["id"], _iso_days_ago(20 - i, base_dt=now))
 
         base_ctx = {
@@ -470,7 +472,8 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
         self.assertEqual(len(hk1), 1)
         self.assertGreaterEqual(len(hk1[0]["candidates"]), 3)
 
-        # Turn 2: agent acknowledges with duty="cleanup_ok"
+        # Turn 2: a real drop (one note closed) then cleanup_ok counts.
+        BD.act(self.uid, note_ids[-1], action="done", result="closed one stale note")
         r2 = {"verdict": "pass", "saved": True, "facts": [], "active_project": "skv"}
         TP.finish(r2, dict(base_ctx, duty="cleanup_ok", duty_reason="reviewed, all notes still relevant"))
         self.assertTrue(r2.get("housekeeping_ack"))
@@ -490,7 +493,8 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
         hk22 = [d for d in (r22.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
         self.assertEqual(len(hk22), 1)
 
-        # Turn 23: fast exit alias duty="clean_ok" also works!
+        # Turn 23: fast exit alias duty="clean_ok" counts only after another drop.
+        BD.act(self.uid, note_ids[-2], action="done", result="closed a second stale note")
         r23 = {"verdict": "pass", "saved": True, "facts": [], "active_project": "skv"}
         TP.finish(r23, dict(base_ctx, duty="clean_ok", duty_reason="still relevant"))
         self.assertTrue(r23.get("housekeeping_ack"))

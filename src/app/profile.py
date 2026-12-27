@@ -116,15 +116,27 @@ def ensure(c):
 
 
 # ─── per-account time zone (display only; storage stays UTC) ───
-def get_tz(uid):
+def stored_tz(uid):
+    """None when the account has not set a zone. Explicit UTC is the string UTC."""
+    if not uid:
+        return None
     try:
         c = _db(uid)
         try:
-            return _st(c, "tz", "UTC") or "UTC"
+            stored = _st(c, "tz", None)
         finally:
             c.close()
     except Exception:
-        return "UTC"
+        return None
+    if stored is None:
+        return None
+    text = str(stored).strip()
+    return text or None
+
+
+def get_tz(uid):
+    """Display name. Unset is reported as UTC. Use stored_tz to tell that from an explicit UTC."""
+    return stored_tz(uid) or "UTC"
 
 
 def set_tz(uid, tz):
@@ -427,6 +439,24 @@ def agent_authored_message(text):
     if is_system_or_brief_prompt(t):
         return True
     return bool(_AGENT_MSG.search(t))
+
+
+_ASSISTANT_LINE = re.compile(r"(?i)^\s*(assistant|agent)\s*:")
+
+
+def user_words(user_msg, answer=""):
+    """The user's own words. The agent reply, a Q/A tail, and assistant lines are not candidates."""
+    text = str(user_msg or "").strip()
+    if not text:
+        return ""
+    ans = " ".join(str(answer or "").split())
+    if ans and " ".join(text.split()) == ans:
+        return ""
+    if "\nA:" in text:
+        text = text.split("\nA:", 1)[0]
+        text = re.sub(r"(?i)^Q:\s*", "", text).strip()
+    lines = [ln for ln in text.splitlines() if not _ASSISTANT_LINE.match(ln)]
+    return "\n".join(lines).strip()
 
 
 # ─── validation ───
@@ -1334,8 +1364,9 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         for key in _conflicts(c, new_ids):
             _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn, chain_id=chain_id)
         sig = ""
-        if eid and user_msg and author == "agent" and not agent_authored_message(user_msg):
-            sig = detect_signal(user_msg)
+        words = user_words(user_msg, answer)
+        if eid and words and author == "agent" and not agent_authored_message(words):
+            sig = detect_signal(words)
         handled = any(eid in (n.get("ev") or []) or "__current__" in (n.get("ev") or []) for n in nops + nrops if n["op"] in ("add", "supersede", "confirm", "retract", "noop"))
         if sig and not handled and _candidate_ok(c, sig, user_msg):
             _open_duty(c, "profile_candidate", eid, sig, None, tn, chain_id=chain_id)
@@ -1678,6 +1709,25 @@ def _active_sorted(c, active_project="", uid="", chain_id=""):
     act = _active(c, active_project, uid=uid, chain_id=chain_id)
     act.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback", r["updated_at"]))
     return act
+
+
+def review_snapshot(uid, chain_id=""):
+    """Active profile rows and open duties for the L2 profile_review. Text is not cut."""
+    if not uid or not enabled(uid):
+        return {"rows": [], "open_duties": []}
+    c = _db(uid)
+    try:
+        rows = []
+        for r in _active_sorted(c, "", uid=uid, chain_id=chain_id):
+            rows.append({
+                "id": r["id"],
+                "kind": r["kind"],
+                "scope": r.get("scope") or "",
+                "text": r.get("text") or "",
+            })
+        return {"rows": rows, "open_duties": duties(c, uid=uid, chain_id=chain_id)}
+    finally:
+        c.close()
 
 
 def all_active_lines(uid, active_project="", chain_id=""):

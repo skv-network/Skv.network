@@ -274,11 +274,10 @@ def build_hits(user_id, ordered, budget, top_tokens=500, other_tokens=120, skip_
         if not r:
             continue
         in_window = bool(skip_ids and eid in skip_ids)
-        cap = top_tokens if (i == 0 and not in_window) else other_tokens
-        cap = min(cap, budget - used)
-        if cap < 30:
+        text = strip_critical(r["text"]) or r["text"]
+        need = est_tokens(text) + 32
+        if out and used + need > budget:
             break
-        text = clip(strip_critical(r["text"]) or r["text"], cap, headtail=(i == 0))
         h = {"event_id": eid, "match_type": mt, "date": r["date"], "text": text}
         if sc is not None:
             try:
@@ -287,7 +286,7 @@ def build_hits(user_id, ordered, budget, top_tokens=500, other_tokens=120, skip_
                 pass
         if in_window:
             h["in_window"] = True
-        used += est_tokens(text) + 32
+        used += need
         out.append(h)
     return out, used
 

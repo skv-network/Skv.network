@@ -118,12 +118,13 @@ def clean_draft_rows(rows):
     return kept
 
 
-def deterministic_draft(rows, level=1, raw_chars=None):
+def deterministic_draft(rows, level=1, raw_chars=None, uncapped=False):
     """L1 from cleaned draft lines. L2 is a date label plus the first sentence.
 
     Trim to about 6% only when raw_chars is set and the draft is longer than that.
     Short draft_summary lines are already the compression, so they are not shrunk
-    further. No model call.
+    further. uncapped=True keeps every line: the L1 duty draft is the raw turns.
+    No model call.
     """
     cleaned = clean_draft_rows(rows)
     if not cleaned:
@@ -134,7 +135,8 @@ def deterministic_draft(rows, level=1, raw_chars=None):
             label = item["date"] or item["session"] or "session"
             first = re.split(r"(?<=[.!?])\s", item["text"])[0]
             lines.append("[%s] %s" % (label, first))
-        return "\n".join(lines)[:800]
+        body = "\n".join(lines)
+        return body if uncapped else body[:800]
     parts = []
     prev_ts = None
     stage = 1
@@ -153,12 +155,13 @@ def deterministic_draft(rows, level=1, raw_chars=None):
         total = int(raw_chars or 0)
     except (TypeError, ValueError):
         total = 0
-    if total > 40:
-        cap = max(40, int(total * 0.06))
-        if len(body) > cap:
-            body = body[:cap].rstrip()
-    if len(body) > 800:
-        body = body[:800].rstrip()
+    if not uncapped:
+        if total > 40:
+            cap = max(40, int(total * 0.06))
+            if len(body) > cap:
+                body = body[:cap].rstrip()
+        if len(body) > 800:
+            body = body[:800].rstrip()
     return body
 
 
@@ -1396,9 +1399,13 @@ def _settle(resp, ctx, db, user, session, turn_no):
     rows = rows_for_draft(resp, ctx, db, user, session, scope=scope)
     _quiet_l2(resp, ctx, db, user, session, rows, scope=scope)
     draft = draft_text(texts, 1, rows=rows, raw_chars=ctx.get("raw_chars"))
-    if draft:
-        row["draft"] = draft
-        resp["l1_draft"] = draft
+    # The duty draft is the whole batch. The 6% / 800-char helper stays for
+    # callers that pass raw_chars and want a short extract.
+    full = deterministic_draft(rows, 1, uncapped=True) if rows else ""
+    shown = full or draft
+    if shown:
+        row["draft"] = shown
+        resp["l1_draft"] = shown
     else:
         resp.pop("l1_draft", None)
     row["ignored"] = int(row.get("ignored") or 0) + 1

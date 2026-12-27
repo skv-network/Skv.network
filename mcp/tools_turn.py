@@ -8,6 +8,7 @@ from typing import Any, Optional, Union
 
 _HAD_FIRST_TURN = contextvars.ContextVar("skv_mcp_had_first_turn", default=False)
 _DUP_STEP1 = contextvars.ContextVar("skv_mcp_dup_step1", default=False)
+STEP1_NEXT = "draft, run the self_check, then turn(user_message, draft). The code comes after saving."
 
 
 def bind(ns):
@@ -251,21 +252,55 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
     return out
 
 
+def _recap_already(n):
+    """True when this client ref was already covered or is at or behind the saved cursor."""
+    if not n:
+        return False
+    try:
+        k = _tw_key()
+        c = _tw_cov_db()
+    except Exception:
+        return False
+    try:
+        if c.execute("select 1 from tw_cov where k=? and ref=?", (k, int(n))).fetchone():
+            return True
+        last = c.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
+        return bool(last and int(last[0] or 0) >= int(n))
+    except Exception:
+        return False
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
 def _save_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_token: str = "", duty: str = "", duty_reason: str = "") -> dict:
     """missed_turns duty: save one-line recaps (topic=recap). Each answer is also checked against the seal journal.
     A gap is marked in the seal sidecar. The topic stays recap."""
     items = [x for x in _parse_recap(recap) if x[1] or x[2]][:20]
     sens = [x.strip() for x in (sensitive or "").split("|") if x.strip()]
-    ids, errs = [], []
+    ids, errs, dup, seen = [], [], [], set()
+    fresh = []
     for ref, u, a in items:
+        m = re.search(r"t(\d{1,7})u", ref or "")
+        n = int(m.group(1)) if m else 0
+        if n and (n in seen or _recap_already(n)):
+            dup.append(ref)
+            continue
+        if n:
+            seen.add(n)
+        fresh.append((ref, u, a))
+    for ref, u, a in fresh:
         q = "[recap%s] %s" % ((" " + ref) if ref else "", u[:600])
         body = _uid_body({"query": q, "response": a[:1200], "topic": "recap", "session_id": session_id or "mcp", "sensitive": sens})
         d = _req("POST", "/remember", body)
         e = (d.get("event_id") or ((d.get("saved") or [""])[0])) if isinstance(d, dict) and d.get("ok") is not False else ""
         if e: ids.append(_sid(e))
         else: errs.append(ref or u[:40])
-    _tw_cover([m.group(1) for m in (re.search(r"t(\d{1,7})u", r or "") for r, _u, _a in items) if m])
+    _tw_cover([m.group(1) for m in (re.search(r"t(\d{1,7})u", r or "") for r, _u, _a in fresh) if m])
     out = {"recap_saved": len(ids), "recap_event_ids": ids}
+    if dup: out["recap_already_saved"] = dup
     if errs: out["recap_failed"] = errs
     if not items: out["recap_error"] = "recap is empty or unreadable: pass a JSON list of {ref,user,answer}"
     sg = _gap_mod()
@@ -668,7 +703,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 "consumed": False,
             })
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
-                       **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
+                       **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": STEP1_NEXT, **_rsx})
         if not _single:
             try:
                 # Step 1 is the counted turn: refresh tw.last_turn without advancing last_ref.

@@ -270,8 +270,6 @@ def build_while_away(conn, actor_id, key_id, chain_id, role="assistant", now=Non
         if len(lines) > 5:
             lines = lines[:4] + [lines[-1]]
     text = "\n".join(lines)
-    if len(text) > 700:
-        text = text[:700]
     # Advance past the whole window. Pagination by min(unshown)-1 left the
     # cursor stuck when a lower-id unshown (or a handoff aimed at someone else)
     # sat in front of the shown high-priority lines.

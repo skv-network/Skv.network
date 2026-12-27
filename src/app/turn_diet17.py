@@ -1399,13 +1399,11 @@ def _clip_facts_tokens(facts, budget):
             continue
         text = str(f.get("fact") or "")
         sep = 0.0 if not out else 0.25
-        if out and used + sep + estimate_tokens(text) > budget + 1e-9:
+        cost = sep + estimate_tokens(text)
+        if out and used + cost > budget + 1e-9:
             break
-        row = dict(f)
-        if not out and estimate_tokens(text) > budget + 1e-9:
-            row["fact"] = _clip_tokens(text, budget)
-        out.append(row)
-        used += sep + estimate_tokens(row.get("fact") or "")
+        out.append(dict(f))
+        used += cost
     return out
 
 
@@ -1439,8 +1437,6 @@ def apply_quotas(resp, long_delta=False, message="", tier=""):
             resp["board"] = [row]
             if estimate_tokens(json.dumps(resp["board"], ensure_ascii=False)) > board_cap:
                 resp["board"] = []
-    if isinstance(resp.get("while_away"), str) and estimate_tokens(resp.get("while_away")) > delta_cap:
-        resp["while_away"] = _clip_tokens(resp.get("while_away"), delta_cap)
     sizes = section_tokens(resp)
     spare = (
         max(0.0, duty_cap - sizes["duties"])

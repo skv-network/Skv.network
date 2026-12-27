@@ -178,7 +178,9 @@ class ServerCardTests(unittest.TestCase):
         self.assertIn(r"\d+\.\d+\.\d+", src)
         self.assertNotIn('"version": "8.3"', src)
         reg = json.load(open(_src("server.json"), encoding="utf-8"))
-        self.assertEqual(reg["version"], raw["serverInfo"]["version"])
+        # Card stays on the MCP initialize version. server.json is the registry
+        # release (a82d0af bumped it to 1.30.1 so the registry would accept a republish).
+        self.assertEqual(reg["version"], "1.30.1")
         self.assertFalse(reg["remotes"][0]["headers"][0]["isRequired"])
         self.assertIn("optional", reg["remotes"][0]["headers"][0]["description"].lower())
         self.assertLessEqual(len(reg["description"]), 100)

@@ -3,15 +3,19 @@ from datetime import datetime, timezone
 
 
 def account_tz(uid=""):
-    """Profile zone when the account set one. Unset (get_tz's UTC default) falls back to Europe/Moscow."""
-    tz = ""
+    """Profile zone when the account set one. Unset falls back to Europe/Moscow.
+
+    An explicit UTC is stored as UTC and stays UTC. get_tz still returns the
+    string UTC when the key is missing, so this reads stored_tz, not get_tz.
+    """
+    tz = None
     if uid:
         try:
-            from app.profile import get_tz
-            tz = str(get_tz(uid) or "").strip()
+            from app.profile import stored_tz
+            tz = stored_tz(uid)
         except Exception:
-            tz = ""
-    if not tz or tz == "UTC":
+            tz = None
+    if not tz:
         return "Europe/Moscow"
     try:
         from zoneinfo import ZoneInfo

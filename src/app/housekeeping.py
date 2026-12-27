@@ -232,14 +232,76 @@ def _inspect_profile(user, l2_cycle=False, now_ts=None):
     return out
 
 
-def handle_ack(duty, state, turn_no=0, cooldown_turns=COOLDOWN_TURNS, now=None):
-    """Process fast-exit ack (`cleanup_ok` / `clean_ok`), setting cooldown on session state."""
-    if not is_ack_duty(duty):
+_COUNT_KEYS = ("profile", "board", "notes")
+
+
+def measure_counts(user, active_project="", chain_id=""):
+    """Open profile rows, board items, and notes. Missing shelves count as zero."""
+    profile_n = board_n = notes_n = 0
+    if user:
+        try:
+            from app import profile as _pf
+            profile_n = len(_pf.all_active_lines(user, active_project, chain_id=chain_id) or [])
+        except Exception:
+            profile_n = 0
+        try:
+            from app import board as _bd
+            if _bd.shelf_exists(user):
+                rows = _bd.items(user, include_closed=False, chain_id=chain_id or None) or []
+                board_n = len(rows)
+                notes_n = sum(1 for r in rows if str((r or {}).get("kind") or "") == "note")
+        except Exception:
+            board_n = notes_n = 0
+    return {"profile": int(profile_n), "board": int(board_n), "notes": int(notes_n)}
+
+
+def counts_dropped(before, after):
+    """True when profile rows, board items, or notes are fewer than the snapshot."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
         return False
+    for key in _COUNT_KEYS:
+        try:
+            if int(after.get(key) or 0) < int(before.get(key) or 0):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def note_rejected(resp):
+    """Ack that did not shrink a count: say so, and paint the red clean mark."""
+    if not isinstance(resp, dict):
+        return resp
+    resp["housekeeping_ack"] = False
+    resp["housekeeping_note"] = "не засчитано"
+    seal = str(resp.get("seal") or "")
+    if seal and "[CLEAN ✗]" not in seal:
+        resp["seal"] = seal.rstrip() + " [CLEAN ✗]"
+    return resp
+
+
+def handle_ack(duty, state, turn_no=0, cooldown_turns=COOLDOWN_TURNS, now=None, before=None, after=None):
+    """Ack cleanup_ok / clean_ok / housekeeping_ok.
+
+    Cooldown is set only when profile, board, or note counts dropped.
+    Otherwise the ack is not counted and no cooldown is written.
+    Returns 'ok', 'rejected', or 'ignore'.
+    """
+    if not is_ack_duty(duty):
+        return "ignore"
+    if before is None and isinstance(state, dict):
+        before = state.get("housekeeping_counts")
+    if not counts_dropped(before, after):
+        if isinstance(state, dict):
+            state["housekeeping_rejected"] = "не засчитано"
+        return "rejected"
     if isinstance(state, dict):
+        state.pop("housekeeping_rejected", None)
         state["housekeeping_cooldown_until"] = int(turn_no or 0) + int(cooldown_turns or COOLDOWN_TURNS)
         state["housekeeping_last_ack_at"] = round(_now_ts(now), 2)
-    return True
+        if isinstance(after, dict):
+            state["housekeeping_counts"] = {k: int(after.get(k) or 0) for k in _COUNT_KEYS}
+    return "ok"
 
 
 def evaluate(
@@ -306,7 +368,7 @@ def evaluate(
     ops_example = (
         f'board(action="cleanup", ops=[{{"op":"done|cancel|park|remove|merge|move","id":"{first_board_id}","result":"<why>"}}])'
     )
-    return {
+    out = {
         "id": "housekeeping",
         "kind": "housekeeping",
         "priority": "low",
@@ -326,3 +388,7 @@ def evaluate(
         "nothing_exit": 'turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant")',
         "cooldown_turns": int(cooldown_turns or COOLDOWN_TURNS),
     }
+    out["counts"] = measure_counts(user, active_project=active_project, chain_id=chain_id)
+    if isinstance(st, dict):
+        st["housekeeping_counts"] = dict(out["counts"])
+    return out

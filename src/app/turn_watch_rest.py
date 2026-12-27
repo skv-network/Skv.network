@@ -148,6 +148,17 @@ def duty(missing: list) -> dict:
                   "recap сохраняется как recap-событие без печати. Передавай msg_ref=tNNNu." % (fmt_refs(missing)[:200], len(missing))}
 
 
+def covered_refs(k: str) -> set:
+    """Refs already stored by an earlier recap. A second save of the same ref is a duplicate."""
+    try:
+        c = _db()
+        rows = c.execute("select ref from rtw_cov where k=?", (k,)).fetchall()
+        c.close()
+        return {int(r[0]) for r in rows if r and r[0]}
+    except Exception:
+        return set()
+
+
 def save_recaps(req, key: str, k: str, recap, session_id: str, sensitive, scrub) -> dict:
     """Save recap items via /remember (topic=recap, no seal) and cover their refs. req(key, method, path, body) -> dict."""
     items = [x for x in parse_recap(recap) if x[1] or x[2]][:20]
@@ -155,11 +166,15 @@ def save_recaps(req, key: str, k: str, recap, session_id: str, sensitive, scrub)
     if not items:
         return {"recap_error": "recap is empty or unreadable: pass a JSON list of {ref,user,answer}"}
     done_ref, ids, errs, dup = last_ref(k), [], [], []
+    covered = covered_refs(k)
+    seen = set()
     sens = [x for x in (sensitive or []) if x]
     for ref, u, a in items:
         n = _num(ref)
-        if n and n <= done_ref:
-            dup.append(ref); continue          # that message already has a saved turn
+        if n and (n in seen or n <= done_ref or n in covered):
+            dup.append(ref); continue          # already saved, already covered, or repeated in this list
+        if n:
+            seen.add(n)
         body = {"query": "[recap%s] %s" % ((" " + ref) if ref else "", scrub(u[:600], sens)), "response": scrub(a[:1200], sens), "topic": "recap",
                 "session_id": session_id or "rest", "sensitive": sens}
         d = req(key, "POST", "/remember", body)

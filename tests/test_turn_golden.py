@@ -317,11 +317,17 @@ class McpGoldenTests(_TurnFixture):
                 msg_ref="t4u",
                 note="-",
                 session_id="golden-mcp",
-                recap=[{"ref": "t3u", "user": "where is the harbor", "answer": "The harbor is east."}],
+                recap=[
+                    {"ref": "t3u", "user": "where is the harbor", "answer": "The harbor is east."},
+                    {"ref": "t9u", "user": "where was the buoy", "answer": "The buoy is north."},
+                ],
             )
             second = json.loads(again)
             self.assert_contract(second)
+            # t3u is the turn just saved, so a second recap of it is a duplicate.
+            # t9u is still ahead of the cursor and must be stored.
             self.assertGreaterEqual(second.get("recap_saved") or 0, 1)
+            self.assertIn("t3u", second.get("recap_already_saved") or [])
             self.assertTrue(second.get("recap_event_ids"))
         finally:
             M._req, M.COMPACT_DB, M._rate_seal_suffix = old_req, old_db, old_rate

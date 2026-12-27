@@ -25,6 +25,20 @@ DB = "/data/skv/metadata_store/rest_turn.db"
 SEAL_LOG = "/data/skv/skv_seals.log"
 SEAL_CODE_FMT = "🔐 SKV | #{n:03d}·{c} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
 SEAL_FMT = "🔐 SKV | #{n:03d} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+HALF_SEAL_NEXT = (
+    "write the draft, run the self_check, then call turn again with user_message and draft. "
+    "The code comes after saving."
+)
+
+
+def half_seal(n):
+    """Step-1 seal: the number only. The code is issued after the draft is saved."""
+    return SEAL_FMT.format(n=int(n))
+
+
+def saved_seal(n, code):
+    """Seal after a draft is saved. Same line for the second call and a single call with a draft."""
+    return SEAL_CODE_FMT.format(n=int(n), c=code)
 _LOW = {"yes", "y", "ok", "okay", "continue", "go", "go on", "next", "no", "thanks", "thank you", "да", "ок", "го",
         "продолжай", "дальше", "нет", "спасибо", "работай", "давай", "ага"}
 
@@ -329,6 +343,21 @@ def _next_seal(key, user, same=False):
         return n
     finally:
         c.close()
+
+
+def _preview_seal_n(key, user):
+    """Next seal number for the step-1 half seal. Does not reserve it."""
+    ckey = _seal_counter_key(key, user)
+    try:
+        c = sqlite3.connect(SEAL_CTR_DB, timeout=5)
+        try:
+            row = c.execute("select n from ctr where user=?", (ckey,)).fetchone()
+        finally:
+            c.close()
+        stored = int(row[0] or 0) if row else 0
+    except Exception:
+        stored = 0
+    return stored + 1
 
 
 def _last_seal(key):
@@ -1434,7 +1463,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             pass
         c.close()
         body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
-                "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
+                "next_seal": half_seal(_preview_seal_n(key, user)),
+                "next": _light_ctx_prefix + HALF_SEAL_NEXT}
         body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
         body = _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token)
         if not ext_src:

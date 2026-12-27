@@ -21,6 +21,8 @@ def _gate_at(kind: str) -> int:
     """L1 withholds memory at 8. Every other debt still gates at 4."""
     return L1_GATE_AT if str(kind or "") == "l1" else GATE_AT
 URGENT_EVERY = 10
+# Old-debt L1 (FIFO backlog past this batch) is offered at most once per 5 turns.
+BACKLOG_L1_EVERY = 5
 _REQ = contextvars.ContextVar("skv_duty_now_req", default=None)
 _STITCHED = contextvars.ContextVar("skv_duty_stitched", default=None)
 _RATE_NUDGED = contextvars.ContextVar("skv_duty_rate_nudged", default=None)
@@ -160,8 +162,40 @@ def marks_for(user, source_ids, events_db=""):
         return []
 
 
+def _qa_whole(raw):
+    """User and answer text, uncut. Whitespace inside a side is kept."""
+    text = str(raw or "").strip()
+    if not text:
+        return "", ""
+    m = re.search(
+        r"(?is)^\s*(?:user|u|q)\s*:\s*(.*?)(?:\n+\s*(?:assistant|ai|agent|bot|a)\s*:\s*(.*))?$",
+        text,
+    )
+    if m:
+        return (m.group(1) or "").strip(), (m.group(2) or "").strip()
+    parts = [p.strip() for p in text.split("\n") if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], "\n".join(parts[1:])
+    return text, ""
+
+
+def _turn_from_raw(eid, raw):
+    sid = str(eid or "").split("::")[-1].strip()
+    user, answer = _qa_whole(raw)
+    item = {"event_id": sid, "text": str(raw or "")}
+    if user:
+        item["user"] = user
+    if answer:
+        item["answer"] = answer
+    return item
+
+
 def uncovered_window(user, level=1, events_db="", chain_id=None):
-    """(event_ids, marks) for the uncovered L1 or L2 window from the account db."""
+    """(event_ids, marks, turns) for the uncovered window.
+
+    L1 turns are the raw user + answer texts, whole, oldest first, at most 15.
+    L2 turns are the uncovered L1 summaries, whole. Ids stay for the watermark.
+    """
     path = str(events_db or "").strip()
     if not path and user:
         try:
@@ -172,7 +206,7 @@ def uncovered_window(user, level=1, events_db="", chain_id=None):
         except Exception:
             path = ""
     if not path or not os.path.isfile(path):
-        return [], []
+        return [], [], []
     try:
         from app.t89_rules import critical_marks
         from app.turn_pack import mark_lines_from_raw
@@ -233,24 +267,27 @@ def uncovered_window(user, level=1, events_db="", chain_id=None):
                                 raw_parts.append(mline)
                 except sqlite3.Error:
                     pass
-                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
+                summaries = [{"text": str(t)} for t in l1_texts if str(t or "").strip()]
+                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts)), summaries
             else:
                 from app.summary_package import find_uncovered_l1_rows, L1_MAX_TURNS
                 uncov = find_uncovered_l1_rows(c, chain_id=chain_id)[:L1_MAX_TURNS]
-                ids, raw_parts = [], []
+                ids, raw_parts, turns = [], [], []
                 for _rid, eid, _tstr, raw, _ess in uncov:
                     sid = str(eid or "").split("::")[-1].strip()
                     if sid:
                         ids.append(sid)
-                    if raw:
-                        mline = mark_lines_from_raw(raw)
+                    body = str(raw or _ess or "")
+                    if body:
+                        mline = mark_lines_from_raw(body)
                         if mline:
                             raw_parts.append(mline)
-                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
+                        turns.append(_turn_from_raw(eid, body))
+                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts)), turns
         finally:
             c.close()
     except Exception:
-        return [], []
+        return [], [], []
 
 
 def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", events_db="", shared_db=""):
@@ -284,12 +321,21 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
             if due:
                 out["summary_due"] = due
                 if int(due.get("l1_pending") or 0) >= 20:
-                    duties.append({
+                    _l1_item = {
                         "id": "l1_overdue",
                         "kind": "summary",
                         "do": due.get("l1"),
                         "source_event_ids": due.get("l1_source_event_ids"),
-                    })
+                    }
+                    _pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else {}
+                    if _pkg.get("turns"):
+                        _l1_item["turns"] = _pkg.get("turns")
+                    if _pkg.get("instruction"):
+                        _l1_item["l1_instruction"] = _pkg.get("instruction")
+                        _l1_item["do"] = _pkg.get("instruction")
+                    if _pkg.get("prev_letter"):
+                        _l1_item["letter"] = _pkg.get("prev_letter")
+                    duties.append(_l1_item)
         except Exception:
             pass
     sp = str(shared_db or os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db").strip()
@@ -361,12 +407,12 @@ def prepare_summaries(user, l1, l2, source_ids, session="", db="", events_db="")
         if frozen:
             marks1 = marks_for(user, frozen, events_db) if events_db else marks_for(user, frozen)
         if not marks1:
-            w1_ids, w1_marks = uncovered_window(user, 1, events_db=events_db)
+            w1_ids, w1_marks, _w1_turns = uncovered_window(user, 1, events_db=events_db)
             marks1 = w1_marks or ((marks_for(user, w1_ids, events_db) if events_db else marks_for(user, w1_ids)) if w1_ids else [])
     if body2:
         if frozen:
             marks2 = list(marks_for(user, frozen, events_db) if events_db else marks_for(user, frozen))
-        w2_ids, w2_marks = uncovered_window(user, 2, events_db=events_db)
+        w2_ids, w2_marks, _w2_turns = uncovered_window(user, 2, events_db=events_db)
         for mk in w2_marks:
             if mk not in marks2:
                 marks2.append(mk)
@@ -497,6 +543,30 @@ def _window_suppressed(state, kind, sig):
     return turn_now < int(supp.get("until") or 0) and str(supp.get("sig") or "") == str(sig)
 
 
+def _l1_old_debt(due, item=None):
+    """True when this L1 is the FIFO backlog, not a fresh 10-15 window."""
+    pkg = {}
+    if isinstance(due, dict) and isinstance(due.get("l1_package"), dict):
+        pkg = due["l1_package"]
+    elif isinstance(item, dict) and isinstance(item.get("l1_package"), dict):
+        pkg = item["l1_package"]
+    if pkg.get("backlog"):
+        return True
+    if isinstance(due, dict) and int(due.get("l1_pending") or 0) > 15:
+        return True
+    if isinstance(item, dict) and str(item.get("id") or "") == "l1_overdue":
+        return True
+    return False
+
+
+def _backlog_l1_quiet(state):
+    """Hold an old-debt L1 until 5 turns after it was last offered."""
+    last = int((state or {}).get("l1_backlog_at") or 0)
+    if not last:
+        return False
+    return int((state or {}).get("turn") or 0) - last < BACKLOG_L1_EVERY
+
+
 def collect(resp, state):
     """Open debts, highest priority first. The packet is mechanical, not a summary."""
     resp = resp if isinstance(resp, dict) else {}
@@ -516,7 +586,8 @@ def collect(resp, state):
         _L1_MIN = 10
     _l1_pend = due.get("l1_pending")
     _l1_below = _l1_pend is not None and int(_l1_pend or 0) < int(_L1_MIN)
-    if (due.get("l1") or due.get("l1_pending") or l1_pkg) and l1_ids and not _l1_below and not _window_suppressed(state, "l1", l1_sig):
+    _l1_quiet = _l1_old_debt(due) and _backlog_l1_quiet(state)
+    if (due.get("l1") or due.get("l1_pending") or l1_pkg) and l1_ids and not _l1_below and not _l1_quiet and not _window_suppressed(state, "l1", l1_sig):
         l1_item = {
             "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas,
             "source_event_ids": l1_ids,
@@ -615,6 +686,8 @@ def collect(resp, state):
         if str(item.get("id") or "") == "duty_rules":
             continue
         if kind == "l1":
+            if _l1_old_debt(due, duty if isinstance(duty, dict) else None) and _backlog_l1_quiet(state):
+                continue
             if any(it.get("kind") == "l1" for it in items):
                 continue
             d_ids = _ids_of((duty.get("source_event_ids") if isinstance(duty, dict) else "") or "")
@@ -719,8 +792,8 @@ def _render(item, state, queued, author=""):
                 draft["active_open_tails"] = list(pkg["active_open_tails"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
-            # prev_letter stays on the package and on letter_from_past.
-            # Copying it into the draft made the same letter travel twice.
+            if pkg.get("prev_letter"):
+                draft["letter"] = pkg.get("prev_letter")
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True
@@ -1144,6 +1217,8 @@ def apply(resp, ctx=None):
                     state["sync_closed_sig"] = sig
                     state["sync_closed_turn"] = int(state.get("turn") or 0)
             elif kind in ("l1", "l2"):
+                if kind == "l1":
+                    state["l1_backlog_at"] = int(state.get("turn") or 0)
                 sd = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
                 raw_ids = sd.get("l1_source_event_ids") if kind == "l1" else (sd.get("l2_source_event_ids") or sd.get("l1_source_event_ids"))
                 sig = ",".join(_ids_of(raw_ids or ""))
@@ -1285,6 +1360,11 @@ def apply(resp, ctx=None):
             shown["do"] = _L1_FOCUS if not do or do.startswith("FOCUS:") else (_L1_FOCUS + " " + do)
         resp["duty_now"] = shown
         resp["next_step"] = shown.get("do") or ""
+        if str(chosen.get("kind") or "") == "l1" and _l1_old_debt(
+            resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {},
+            chosen,
+        ):
+            state["l1_backlog_at"] = int(state.get("turn") or 0)
         if gated:
             resp["gate_info"] = {
                 "withheld": ["memory.hits", "facts", "ctx", "cubes"],

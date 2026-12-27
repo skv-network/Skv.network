@@ -178,7 +178,7 @@ class TestSealViolationBadges(unittest.TestCase):
             self.assertTrue(any("[CUBE ✗]" in x and "cube_nothing" in x for x in mand), mand)
             self.assertTrue(any("[GAP ✗]" in x and "recap=" in x for x in mand), mand)
 
-            # Turn 3: ack housekeeping with cleanup_ok -> [CLEAN ✗] disappears, others stay
+            # Turn 3: cleanup_ok with no count drop is not counted. [CLEAN ✗] stays.
             r3 = {
                 "verdict": "pass",
                 "seal": BASE_SEAL,
@@ -186,7 +186,9 @@ class TestSealViolationBadges(unittest.TestCase):
                 "duties": [hk_duty, vote_duty, cube_duty, gap_duty],
             }
             tp_core.finish(r3, _ctx(path, session="all4", duty="cleanup_ok", duty_reason="reviewed"))
-            self.assertNotIn("[CLEAN ✗]", r3["seal"])
+            self.assertEqual(r3.get("housekeeping_note"), "не засчитано")
+            self.assertFalse(r3.get("housekeeping_ack"))
+            self.assertIn("[CLEAN ✗]", r3["seal"])
             self.assertIn("[VOTE ✗]", r3["seal"])
             self.assertIn("[CUBE ✗]", r3["seal"])
             self.assertIn("[GAP ✗]", r3["seal"])

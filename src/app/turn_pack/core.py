@@ -128,14 +128,38 @@ def _when_on():
 
 
 
-def window_for_turn(message, when=None, today=None):
-    """SKV_WHEN off keeps the word guess and ignores when. On uses resolve_window."""
+def window_for_turn(message, when=None, today=None, uid=""):
+    """SKV_WHEN off keeps the word guess and ignores when. On uses resolve_window.
+
+    uid selects that account's zone for the word 'today'. Empty uid keeps the default zone.
+    """
     try:
         if _when_on():
-            return resolve_window(message, when, today=today)
+            return resolve_window(message, when, today=today, uid=uid)
     except Exception:
         pass
-    return date_window(message, today=today), ""
+    return date_window(message, today=today, uid=uid), ""
+
+
+_USED_IDS_HINT = "Memory hits were shown. Pass used_ids with the event ids you used."
+
+
+def note_used_ids(resp, used_ids):
+    """When hits are on the turn and used_ids is empty, ask for the ids. Does not trim hits."""
+    if not isinstance(resp, dict):
+        return
+    if str(used_ids or "").strip():
+        return
+    hits = resp.get("facts") or resp.get("memory") or []
+    if not hits:
+        return
+    g = resp.get("guidance")
+    if not isinstance(g, dict):
+        g = {"mandatory": [], "optional": []}
+        resp["guidance"] = g
+    opt = g.setdefault("optional", [])
+    if isinstance(opt, list) and _USED_IDS_HINT not in opt:
+        opt.append(_USED_IDS_HINT)
 
 
 _WHEN_HINT = 'If the user refers to time, pass when={since,until} ISO dates, or when="-" when the words are only an example.'
@@ -940,6 +964,7 @@ def _load_sess(db, user, session):
         "last_l1_msg_key": str((raw_seen or {}).get("last_l1_msg_key") or "") if isinstance(raw_seen, dict) else "",
         "housekeeping_cooldown_until": int((raw_seen or {}).get("housekeeping_cooldown_until") or 0) if isinstance(raw_seen, dict) else 0,
         "housekeeping_last_ack_at": float((raw_seen or {}).get("housekeeping_last_ack_at") or 0) if isinstance(raw_seen, dict) else 0,
+        "housekeeping_counts": dict((raw_seen or {}).get("housekeeping_counts") or {}) if isinstance(raw_seen, dict) and isinstance((raw_seen or {}).get("housekeeping_counts"), dict) else {},
         "l2_pkg_sig": str((raw_seen or {}).get("l2_pkg_sig") or "") if isinstance(raw_seen, dict) else "",
         "l2_pkg_turn": int((raw_seen or {}).get("l2_pkg_turn") or 0) if isinstance(raw_seen, dict) else 0,
         "last_compressed": bool((raw_seen or {}).get("last_compressed")) if isinstance(raw_seen, dict) else False,
@@ -1019,6 +1044,11 @@ def _seen_blob(st):
             blob["housekeeping_cooldown_until"] = int(st.get("housekeeping_cooldown_until") or 0)
         if st.get("housekeeping_last_ack_at"):
             blob["housekeeping_last_ack_at"] = float(st.get("housekeeping_last_ack_at") or 0)
+        if isinstance(st.get("housekeeping_counts"), dict) and st.get("housekeeping_counts"):
+            blob["housekeeping_counts"] = {
+                k: int((st.get("housekeeping_counts") or {}).get(k) or 0)
+                for k in ("profile", "board", "notes")
+            }
         if st.get("l2_pkg_sig"):
             blob["l2_pkg_sig"] = str(st.get("l2_pkg_sig") or "")[:32]
         if st.get("l2_pkg_turn"):
@@ -1614,6 +1644,7 @@ def _finish(resp, ctx):
         search_as=search_as,
         seen_out=seen_dropped,
         when=ctx.get("when"),
+        uid=user,
     )
     if not facts and seen_dropped:
         # The packed facts were all shown on recent turns: name them instead of an empty list.
@@ -1626,7 +1657,7 @@ def _finish(resp, ctx):
         records, placed = nest_critical(records, criticals, ctx.get("rows"))
         resp["records"] = _public_records(records)
         facts = [f for f in facts if str(f.get("ev") or "").split("::")[-1] not in placed]
-    window, wsrc = window_for_turn(message, ctx.get("when"), today=today)
+    window, wsrc = window_for_turn(message, ctx.get("when"), today=today, uid=user)
     if window and user and (not is_secondary or "window_loader" in (ctx or {})):
         have = {str(f.get("ev") or "").split("::")[-1] for f in facts if isinstance(f, dict)}
         for extra in _window_pack(ctx, user, window):
@@ -1904,14 +1935,22 @@ def _finish(resp, ctx):
     try:
         from app import housekeeping as _hk
         if _hk.is_ack_duty(duty):
-            _hk.handle_ack(duty, st, turn_no=turn_no, now=ctx.get("now"))
-            closed_now["housekeeping"] = True
-            resp["housekeeping_ack"] = True
-            if isinstance(resp.get("duties"), list):
-                resp["duties"] = [
-                    d for d in resp["duties"]
-                    if not (isinstance(d, dict) and str(d.get("id") or "") == "housekeeping")
-                ]
+            _after = _hk.measure_counts(
+                user,
+                active_project=str(ctx.get("active_project") or resp.get("active_project") or ""),
+                chain_id=str(ctx.get("chain") or ""),
+            )
+            _verdict = _hk.handle_ack(duty, st, turn_no=turn_no, now=ctx.get("now"), after=_after)
+            if _verdict == "ok":
+                closed_now["housekeeping"] = True
+                resp["housekeeping_ack"] = True
+                if isinstance(resp.get("duties"), list):
+                    resp["duties"] = [
+                        d for d in resp["duties"]
+                        if not (isinstance(d, dict) and str(d.get("id") or "") == "housekeeping")
+                    ]
+            else:
+                _hk.note_rejected(resp)
         elif user and not _is_step2 and not _is_second_turn:
             _l2_done = bool(
                 str(ctx.get("l2_summary") or "").strip()
@@ -1966,15 +2005,15 @@ def _finish(resp, ctx):
                 id_where = "summary_build.source_event_ids"
             ev_db = _events_db_for(user, ctx)
             frozen_raw = _l1_freeze_load(db, user, sess_key) if level == 1 else []
-            win_ids, win_marks = [], []
+            win_ids, win_marks, win_turns = [], [], []
             if not _uniq_ids(ctx.get("source_event_ids")) and not _uniq_ids(shown_raw) and not frozen_raw:
                 try:
                     from app.duty_now import uncovered_window as _uncov_win
-                    win_ids, win_marks = _uncov_win(user, level, events_db=ev_db, chain_id=chain_id or None)
+                    win_ids, win_marks, win_turns = _uncov_win(user, level, events_db=ev_db, chain_id=chain_id or None)
                     if win_ids:
                         shown_raw = win_ids
                 except Exception:
-                    win_ids, win_marks = [], []
+                    win_ids, win_marks, win_turns = [], [], []
             resolved = resolve_l1_ids(
                 ctx.get("source_event_ids"),
                 shown_raw,
@@ -2265,6 +2304,10 @@ def _finish(resp, ctx):
             extra_candidates=_seal_extra,
         )
         apply_seal_violations(resp, violations)
+        if resp.get("housekeeping_note") == "не засчитано":
+            _hk_seal = str(resp.get("seal") or "")
+            if _hk_seal and "[CLEAN ✗]" not in _hk_seal:
+                resp["seal"] = _hk_seal.rstrip() + " [CLEAN ✗]"
         try:
             from app import drive_files as _df
             _cur_facts = list(resp.get("facts") or []) if isinstance(resp.get("facts"), list) else []
@@ -2348,6 +2391,10 @@ def _finish(resp, ctx):
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
             from app.signal_log import flush as _sig_flush
             _sig_flush()
+    except Exception:
+        pass
+    try:
+        note_used_ids(resp, ctx.get("used_ids"))
     except Exception:
         pass
     return resp

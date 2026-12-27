@@ -27,6 +27,24 @@ SUMMARY_LEASE_TTL_SEC = 180
 L1_OWNER_PRIORITY_GRACE = 5
 
 
+def _qa_whole(raw):
+    """User and answer sides, uncut."""
+    text = str(raw or "").strip()
+    if not text:
+        return "", ""
+    import re
+    m = re.search(
+        r"(?is)^\s*(?:user|u|q)\s*:\s*(.*?)(?:\n+\s*(?:assistant|ai|agent|bot|a)\s*:\s*(.*))?$",
+        text,
+    )
+    if m:
+        return " ".join((m.group(1) or "").split()), " ".join((m.group(2) or "").split())
+    parts = [p.strip() for p in text.split("\n") if p.strip()]
+    if len(parts) >= 2:
+        return " ".join(parts[0].split()), " ".join(" ".join(parts[1:]).split())
+    return " ".join(text.split()), ""
+
+
 def _short_eid(eid: str) -> str:
     s = str(eid or "").strip()
     return s.split("::")[-1] if "::" in s else s
@@ -101,6 +119,8 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "MANDATORY L2 SUMMARY (%d L1 summaries): Synthesize the L1 summaries below into a higher-level "
         "L2 period summary covering major milestones, architectural/business decisions, open threads, "
         "and lasting user context. "
+        "Profile cleanup is part of this L2: in profile_review, keep, supersede, retract, or dismiss "
+        "the rows in profile_rows (and open profile duties), or send no_changes with a reason. "
         'Optional: for lasting items in l2_tail_candidates, add "PROMOTE_TAILS: <id>" (max 2) or '
         '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
         "Save in your Step 2 draft call (turn(user_message=..., draft=..., l2_summary=\"<your L2 summary>\", "
@@ -514,11 +534,16 @@ def build_l1_package(
         ev_agent = agent_by_rowid.get(int(rowid), "")
         raw_body = str(raw or ess or "")
         text = format_l1_turn_text(raw_body, ev_agent)
+        user_txt, answer_txt = _qa_whole(raw_body)
         turn_entry = {
             "event_id": sid,
             "time": str(tstr or ""),
             "text": text,
         }
+        if user_txt:
+            turn_entry["user"] = user_txt
+        if answer_txt:
+            turn_entry["answer"] = answer_txt
         if ev_agent:
             turn_entry["agent_id"] = ev_agent
         turns.append(turn_entry)
@@ -528,7 +553,8 @@ def build_l1_package(
     if not source_ids:
         return None
 
-    turns, source_ids = _fit_l1_batch(turns, source_ids)
+    # Keep every turn in the batch. _fit_l1_batch still exists for a shorter
+    # batch, but the L1 duty must carry all 15 raw turns whole.
     if not source_ids:
         return None
     last_rowid = int(batch[len(turns) - 1][0])
@@ -659,7 +685,7 @@ def build_l2_package(
             "created_at": str(ts or ""),
             "from_rowid": fr,
             "to_rowid": tr,
-            "text": _trim(text or "", L2_L1_TEXT_CLIP),
+            "text": " ".join(str(text or "").split()),
         })
     ids_csv = ",".join(l1_ids)
     pkg = {
@@ -681,6 +707,15 @@ def build_l2_package(
         board_items = compact_open_board_items(user_id, chain_id=chain_id or "")
         if board_items:
             pkg["open_board_items"] = board_items
+        try:
+            from app.profile import review_snapshot
+            snap = review_snapshot(user_id, chain_id=chain_id or "")
+            if snap.get("rows"):
+                pkg["profile_rows"] = snap["rows"]
+            if snap.get("open_duties"):
+                pkg["profile_duties"] = snap["open_duties"]
+        except Exception:
+            pass
     return pkg
 
 

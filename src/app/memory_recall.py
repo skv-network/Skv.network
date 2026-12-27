@@ -370,7 +370,7 @@ def _best_snippet(text, words, cap_tokens, names=()):
         return text
     parts = [p.strip() for p in _SENT.split(text) if p and p.strip()]
     if not parts:
-        return clip(text, cap_tokens)
+        return text
     nl = {n.lower() for n in names}
     lw = [w.lower() for w in words if w]
     def score(p):
@@ -386,7 +386,9 @@ def _best_snippet(text, words, cap_tokens, names=()):
         used += tk
         if used >= cap_tokens:
             break
-    return clip(" ".join(parts[i] for i in sorted(keep)), cap_tokens)
+    if not keep:
+        return parts[scored[0]]
+    return " ".join(parts[i] for i in sorted(keep))
 
 
 def facts(user_id, q, budget, skip_ids=(), max_facts=None, v=3, now=None):

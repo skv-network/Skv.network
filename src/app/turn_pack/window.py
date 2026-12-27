@@ -14,19 +14,31 @@ def _pull_core():
 _pull_core()
 del _pull_core
 
-def msk_today(now=None):
+def _today_zone(uid=""):
+    """Account zone when a user id is passed. Empty id keeps the live default zone."""
+    if uid:
+        try:
+            from app.server_time import account_zone
+            return account_zone(uid)
+        except Exception:
+            return _MSK
+    return _MSK
+
+
+def msk_today(now=None, uid=""):
     if isinstance(now, date) and not isinstance(now, datetime):
         return now
+    zone = _today_zone(uid)
     if now is None:
-        if _MSK is not None:
-            return datetime.now(_MSK).date()
+        if zone is not None:
+            return datetime.now(zone).date()
         return datetime.utcnow().date()
     if isinstance(now, datetime):
-        if now.tzinfo is None and _MSK is not None:
-            return now.replace(tzinfo=_MSK).date()
-        if now.tzinfo is not None and _MSK is not None:
-            return now.astimezone(_MSK).date()
-        return now.date()
+        if zone is None:
+            return now.date()
+        if now.tzinfo is None:
+            return now.replace(tzinfo=zone).date()
+        return now.astimezone(zone).date()
     return now
 
 
@@ -76,14 +88,14 @@ def _parse_explicit(text, today):
     return None
 
 
-def date_window(message, today=None):
-    """MSK window for a time phrase. None when the message has no time reference.
+def date_window(message, today=None, uid=""):
+    """Calendar window for a time phrase in the account zone. None when the message has no time reference.
 
     yesterday / позавчера: that calendar day (since=until).
     a week ago / неделю назад: today-7 ± 3 days.
     An explicit date: that day ± 1, rank false (14.11 decision).
     """
-    today = msk_today(today)
+    today = msk_today(today, uid=uid)
     text = message or ""
     low = text.lower()
     explicit = _parse_explicit(text, today)
@@ -111,7 +123,7 @@ def date_window(message, today=None):
     return None
 
 
-def resolve_window(message, when, today=None):
+def resolve_window(message, when, today=None, uid=""):
     """(window or None, source). source is opt_out, agent, guess, or none.
 
     when=\"-\" opts out of the word guess. A dict {since, until} is validated
@@ -156,13 +168,13 @@ def resolve_window(message, when, today=None):
                     resolve_window.last_warning = "when ignored: empty window"
         elif when not in (None, "", "invalid"):
             resolve_window.last_warning = "when ignored: unrecognized"
-        window = date_window(message, today=today)
+        window = date_window(message, today=today, uid=uid)
         if window:
             return window, "guess"
         return None, "none"
     except Exception:
         try:
-            window = date_window(message, today=today)
+            window = date_window(message, today=today, uid=uid)
         except Exception:
             return None, "none"
         if window:
