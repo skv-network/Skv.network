@@ -45,7 +45,7 @@ _OPEN_TAILS_LINE_RE = re.compile(r"(?im)^\s*OPEN_TAILS\s*:\s*(.+?)\s*$")
 _CLOSED_TAILS_LINE_RE = re.compile(r"(?im)^\s*CLOSED_TAILS\s*:\s*(.+?)\s*$")
 _PROMOTE_TAILS_LINE_RE = re.compile(r"(?im)^\s*PROMOTE_TAILS\s*:\s*(.+?)\s*$")
 _TAIL_ID_RE = re.compile(r"\btl_[a-f0-9]{6}\b", re.I)
-_TASK_ID_RE = re.compile(r"\bT[A-Za-z0-9_]{1,40}\b")
+_TASK_ID_RE = re.compile(r"\bT(?:\d+[A-Za-z0-9_]{0,39}|_[A-Z0-9_]{2,39})\b")
 
 _CLOSE_TASK_VERB_RE = re.compile(
     r"(?i)(?:\b(?:close|done|finish|complete|mark\s+done|cancel)\b|"
@@ -281,7 +281,7 @@ def _board_suppression_resolution(
         st_low = str(bstatus or "").strip().lower()
         if st_low in _CLOSED_BOARD_STATUSES:
             continue
-        if has_close_verb and str(item_id) in task_refs:
+        if str(item_id) in task_refs:
             continue
         btoks = _tokenize(f"{title} {body}")
         if _jaccard(tokens, btoks) >= DEDUP_JACCARD:

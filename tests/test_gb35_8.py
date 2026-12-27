@@ -32,6 +32,12 @@ class TestBoardTaskLinking(unittest.TestCase):
         self.assertEqual(extract_task_ids("Working on T85 and T83, also T85."), ["T85", "T83"])
         self.assertEqual(extract_task_ids("No tasks here."), [])
         self.assertEqual(extract_task_ids(""), [])
+        self.assertEqual(
+            extract_task_ids("T182 T_RAIL_FIX T93_BACKFILL The Telegram Turn True"),
+            ["T182", "T_RAIL_FIX", "T93_BACKFILL"],
+        )
+        for word in ("The", "Telegram", "Turn", "True", "This", "Table", "TODO"):
+            self.assertEqual(extract_task_ids(word), [])
 
     def test_link_event_and_weight(self):
         from app.board_tasks import link_event, task_weight

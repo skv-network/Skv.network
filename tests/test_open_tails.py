@@ -179,6 +179,13 @@ class TestOpenTails(unittest.TestCase):
         self.assertEqual(act_drift, "added")
         self.assertTrue(tid_drift.startswith("tl_"))
 
+        # Title overlap with an explicit T-id must not Jaccard-drop the tail.
+        tid_ov, act_ov = ot.add_tail(
+            self.uid, "T184: Проверить деплой роутера на сервере", project="skv", now=self.t0
+        )
+        self.assertIn(act_ov, ("added", "refreshed"))
+        self.assertTrue(tid_ov.startswith("tl_"))
+
     # 6. Auto-close on board done/cancel & auto-promote on board add
     def test_board_act_hooks_auto_close_and_promote(self):
         board.act(self.uid, item_id="T200", action="add", kind="task", title="Отдельный таск", project="skv")

@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 
-_TASK = re.compile(r"\bT[A-Za-z0-9_]{1,40}\b")
+_TASK = re.compile(r"\bT(?:\d+[A-Za-z0-9_]{0,39}|_[A-Z0-9_]{2,39})\b")
 
 
 def extract_task_ids(text):

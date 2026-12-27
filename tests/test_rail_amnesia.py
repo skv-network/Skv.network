@@ -101,6 +101,13 @@ class TestOpenTailsHowAndBoardList(unittest.TestCase):
         self.assertEqual(act, "added")
         self.assertIn("T_RAIL_FIX", ot._extract_task_ids("OPEN_TAILS: T_RAIL_FIX | leftover"))
 
+    def test_cited_tid_not_dropped_when_title_overlaps(self):
+        board.act(self.uid, item_id="T182", action="add", kind="task", title="Telegram outreach", project="skv")
+        tid, act = ot.add_tail(self.uid, "T182: Telegram outreach", project="skv")
+        self.assertEqual(act, "added")
+        self.assertTrue(tid.startswith("tl_"))
+        self.assertEqual(ot._extract_task_ids("The Turn True Telegram T182"), ["T182"])
+
 
 class TestUnseenTailsNotArchived(unittest.TestCase):
     def setUp(self):
