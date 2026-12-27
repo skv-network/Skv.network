@@ -293,7 +293,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
-         map_update: str = "") -> str:
+         map_update: str = "", letter: Union[list, str, dict] = "") -> str:
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
     compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns.
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
@@ -320,7 +320,13 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             duty=duty or "",
             recap=recap,
             message=user_message or "",
+            letter=letter,
         )
+        try:
+            from app.l1_letter import set_pending as _set_let
+            _set_let(letter)
+        except Exception:
+            pass
         _dn.store_stitched("", "")
         _dn.store_rate_nudged(None)
         if _dn._yes(unsealed_ack) and not str(duty or "").strip():
@@ -821,6 +827,13 @@ def _turn_core_write(state):
                           "profile": profile or None, "profile_review": profile_review or None, "l1_task": l1_task or "",
                           "msg_ref": _ref_clean, "agent_token": state.get("agent_token") or "",
                           "note": state.get("note") or ""})
+        try:
+            from app.l1_letter import pending as _let_pending
+            _let = _let_pending()
+            if _let not in (None, "", [], {}):
+                body["letter"] = _let
+        except Exception:
+            pass
         try:
             from app.turn_context import remember_fields
             body.update(remember_fields(_topics_tag(search_as), draft_summary, t.get("last_eid") or ""))

@@ -10,7 +10,10 @@ _L1_L2_KEYS = frozenset({
     "l1_draft", "l2_draft", "l1_summary", "l2_summary", "l1_map", "l2_map",
 })
 # L1/L2 duty instructions must stay whole; shorten the source text, never cut with …(trimmed).
-_DUTY_INSTR_KEYS = frozenset({"do", "instruction", "how"})
+_DUTY_INSTR_KEYS = frozenset({
+    "do", "instruction", "how", "source_event_ids", "letter", "letter_from_past",
+    "prev_letter", "l1_package", "l2_package", "points",
+})
 
 
 def _is_l1_l2_text(text: str) -> bool:
@@ -99,6 +102,7 @@ _KEEP_KEYS = frozenset({
     "seal", "ok", "error", "status", "verdict", "mode", "turn_mode",
     "duty", "duties", "duty_now", "event_id", "saved", "updated",
     "next_step", "hint", "_trimmed", "_dropped_keys",
+    "summary_due", "letter_from_past", "letter", "source_event_ids",
 })
 
 

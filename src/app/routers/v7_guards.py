@@ -115,6 +115,7 @@ class TurnRequest(BaseModel):
     sensitive: List[str] = []
     critical: str = ""
     l1_summary: str = ""
+    letter: Any = None
     l2_summary: str = ""
     source_event_ids: Any = []
     user_id: str = ""
@@ -188,7 +189,7 @@ def _with_pin(r):
 def agent_turn_post(req: TurnRequest, request: Request):
     """REST twin of the MCP tool turn: self-check context, [ev:] id check, save, server seal #NNN·code."""
     from app.rest_turn import turn as _t
-    return _with_pin(_t(_turn_key(request), req.user_message, req.draft, req.query, req.session_id, req.duty, req.duty_reason, req.task_done, req.critical, req.l1_summary, req.l2_summary, req.source_event_ids, req.sensitive, req.compact, req.answer, req.draft_summary, req.profile, req.profile_review, source=req.source, second_look=req.second_look, search_as=req.search_as, note=req.note, agent_token=req.agent_token, context_state=req.context_state, kind=req.kind, msg_ref=req.msg_ref, recap=req.recap, const_ack=req.const_ack, ack=req.ack, context_reset=req.context_reset, context_compressed_at=req.context_compressed_at, compressed=req.compressed, used_fact_ids=req.used_fact_ids, context_compacted=req.context_compacted, last_seal=req.last_seal, when=req.when, used_ids=req.used_ids, reminder_status=req.reminder_status, associations=req.associations, duty_ack=req.duty_ack, unsealed_ack=req.unsealed_ack, urgent_context=req.urgent_context, l1_edit=req.l1_edit, l2_edit=req.l2_edit))
+    return _with_pin(_t(_turn_key(request), req.user_message, req.draft, req.query, req.session_id, req.duty, req.duty_reason, req.task_done, req.critical, req.l1_summary, req.l2_summary, req.source_event_ids, req.sensitive, req.compact, req.answer, req.draft_summary, req.profile, req.profile_review, source=req.source, second_look=req.second_look, search_as=req.search_as, note=req.note, agent_token=req.agent_token, context_state=req.context_state, kind=req.kind, msg_ref=req.msg_ref, recap=req.recap, const_ack=req.const_ack, ack=req.ack, context_reset=req.context_reset, context_compressed_at=req.context_compressed_at, compressed=req.compressed, used_fact_ids=req.used_fact_ids, context_compacted=req.context_compacted, last_seal=req.last_seal, when=req.when, used_ids=req.used_ids, reminder_status=req.reminder_status, associations=req.associations, duty_ack=req.duty_ack, unsealed_ack=req.unsealed_ack, urgent_context=req.urgent_context, l1_edit=req.l1_edit, l2_edit=req.l2_edit, letter=req.letter))
 
 
 @router.get("/agent/turn")

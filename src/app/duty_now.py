@@ -710,6 +710,8 @@ def _render(item, state, queued, author=""):
                 draft["active_open_tails"] = list(pkg["active_open_tails"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
+            if pkg.get("prev_letter"):
+                draft["prev_letter"] = pkg["prev_letter"]
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True

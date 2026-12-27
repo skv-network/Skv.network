@@ -33,6 +33,7 @@ PROTECTED = (
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "step_one_context", "idle_delta", "housekeeping_ack", "reminders", "focus", "deep_search", "deep_search_call",
     "saved", "updated", "answer_check", "review_needed", "review_reason", "unsealed_gaps", "unsealed_gaps_total", "server_time",
+    "summary_due", "letter_from_past", "letter",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)

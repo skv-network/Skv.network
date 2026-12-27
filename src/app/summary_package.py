@@ -37,9 +37,10 @@ def _trim(text: str, cap: int) -> str:
 
 
 OPEN_TAILS_HOW = (
-    "Nothing forgotten? Compare the conversation with the open board items listed below and open tails; "
-    "write OPEN_TAILS: <item or T-id> | ... for anything discussed/active that was dropped or drifted from; "
-    "omit the line if nothing."
+    "First close each point of the previous letter: done / carried / dropped, then write a new letter "
+    "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — unfinished promises, "
+    "risks/security, user rules from these 15 steps, focus for the next ~15). "
+    "Nothing forgotten vs board/tails: OPEN_TAILS: <item or T-id> | ... inside l1_summary; omit if nothing."
 )
 
 
@@ -553,6 +554,13 @@ def build_l1_package(
         board_items = compact_open_board_items(user_id, chain_id=chain_id or "")
         if board_items:
             pkg["open_board_items"] = board_items
+        try:
+            from app import l1_letter as _ll
+            prev_letter = _ll.prev_for_package(user_id, actor=agent_id or "", chain=chain_id or "")
+            if prev_letter:
+                pkg["prev_letter"] = prev_letter
+        except Exception:
+            pass
     return pkg
 
 

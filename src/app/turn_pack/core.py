@@ -2290,6 +2290,18 @@ def _finish(resp, ctx):
             except Exception:
                 pass
             try:
+                from app import l1_letter as _ll
+                _ll.attach(
+                    resp,
+                    user,
+                    actor=str(ctx.get("actor") or ctx.get("agent_token") or "")[:80],
+                    chain=str(ctx.get("chain") or ctx.get("chain_id") or ""),
+                    turn_no=int(turn_no or 0),
+                    is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)),
+                )
+            except Exception:
+                pass
+            try:
                 from app import capture_hints as _ch
                 _cap_hint = _ch.suggest(
                     resp=resp,

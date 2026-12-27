@@ -410,6 +410,17 @@ async def remember(req: RememberRequest, request: Request = None):
                 except Exception:
                     _ot_proj = "inbox"
                 if _l1_accepted and req.l1_summary:
+                    try:
+                        from app import l1_letter as _ll
+                        _ll.save(
+                            req.user_id,
+                            actor=str(getattr(req, "agent_token", None) or "")[:80],
+                            chain=_req_chain_early or "",
+                            l1_sid=str(_l1_sid or ""),
+                            letter=getattr(req, "letter", None),
+                        )
+                    except Exception:
+                        pass
                     _ot.ingest_from_summary(
                         req.user_id,
                         req.l1_summary,

@@ -928,7 +928,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update=""):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
@@ -949,7 +949,13 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             duty=duty or "",
             recap=recap,
             message=user_message or "",
+            letter=letter,
         )
+        try:
+            from app.l1_letter import set_pending as _set_let
+            _set_let(letter)
+        except Exception:
+            pass
         _dn.store_stitched("", "")
         _dn.store_rate_nudged(None)
         if _dn._yes(unsealed_ack) and not str(duty or "").strip():
@@ -1594,6 +1600,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 "profile": profile or None, "profile_review": profile_review or None,
                 "msg_ref": _ref_clean, "chain_id": _bchain or "", "agent_token": agent_token or "",
                 "used_ids": used_ids or "", "note": note or ""}
+        try:
+            from app.l1_letter import pending as _let_pending
+            _let = _let_pending()
+            if _let not in (None, "", [], {}):
+                body["letter"] = _let
+        except Exception:
+            pass
         try:
             from app.turn_context import remember_fields
             body.update(remember_fields(_topics_tag(search_as), draft_summary, last_eid if last_eid else ""))

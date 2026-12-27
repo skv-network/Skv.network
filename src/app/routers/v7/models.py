@@ -247,6 +247,8 @@ class RememberRequest(BaseModel):
     topic: str = ""
     pin: bool = False
     l1_summary: str = ""
+    letter: Any = None
+    agent_token: str = ""
     l2_map: str = ""
     sensitive: List[str] = []   # agent marks exact secret strings: masked as [SECRET] before saving
     source_event_ids: List[str] = []

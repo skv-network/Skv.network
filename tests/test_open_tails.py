@@ -62,7 +62,8 @@ class TestOpenTails(unittest.TestCase):
         l1_inst = sp.l1_instruction(10, "e1,e2")
         self.assertNotIn("ONLY if there is an explicit", l1_inst)
         self.assertIn("CLOSED_TAILS:", l1_inst)
-        self.assertIn("Nothing forgotten?", sp.OPEN_TAILS_HOW)
+        self.assertIn("OPEN_TAILS:", sp.OPEN_TAILS_HOW)
+        self.assertIn("letter", sp.OPEN_TAILS_HOW.lower())
         self.assertIn("T-id", sp.OPEN_TAILS_HOW)
 
         l2_inst = sp.l2_instruction(10, "l1:1,l1:2")
