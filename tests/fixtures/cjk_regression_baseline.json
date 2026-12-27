@@ -1,0 +1,1696 @@
+{
+  "uid": "u_cjk_reg",
+  "n_queries": 32,
+  "n_events": 20,
+  "cjk_tables_after_non_cjk": [],
+  "rows": [
+    {
+      "q": "сервер",
+      "query_terms": [
+        [
+          "сервер",
+          "сервер",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            2.25123776
+          ],
+          [
+            "u_cjk_reg::e05",
+            1.43472947
+          ],
+          [
+            "u_cjk_reg::e08",
+            1.37500438
+          ],
+          [
+            "u_cjk_reg::e01",
+            1.26932514
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e05",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e08",
+            0.01587302
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.015625
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "сервера",
+      "query_terms": [
+        [
+          "сервера",
+          "сервер",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            2.25123776
+          ],
+          [
+            "u_cjk_reg::e05",
+            1.43472947
+          ],
+          [
+            "u_cjk_reg::e08",
+            1.37500438
+          ],
+          [
+            "u_cjk_reg::e01",
+            1.26932514
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e05",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e08",
+            0.01587302
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.015625
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "поиска",
+      "query_terms": [
+        [
+          "поиска",
+          "поиск",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            1.77721715
+          ],
+          [
+            "u_cjk_reg::e01",
+            1.57232875
+          ],
+          [
+            "u_cjk_reg::e16",
+            1.4097986
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e16",
+            0.01587302
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "фильтры шума",
+      "query_terms": [
+        [
+          "фильтры",
+          "фильтр",
+          false
+        ],
+        [
+          "шума",
+          "шум",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e01",
+            3.22465658
+          ],
+          [
+            "u_cjk_reg::e16",
+            2.89132684
+          ],
+          [
+            "u_cjk_reg::e13",
+            1.32005305
+          ],
+          [
+            "u_cjk_reg::e20",
+            1.26932514
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e01",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e16",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e13",
+            0.01587302
+          ],
+          [
+            "u_cjk_reg::e20",
+            0.015625
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "резервное копирование",
+      "query_terms": [
+        [
+          "резервное",
+          "резервн",
+          false
+        ],
+        [
+          "копирование",
+          "копирован",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e02",
+            5.42886599
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e02",
+            0.01639344
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "How do we fuse vector",
+      "query_terms": [
+        [
+          "fuse",
+          "fuse",
+          false
+        ],
+        [
+          "vector",
+          "vector",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e03",
+            4.20387115
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e03",
+            0.01639344
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "COS_BEFORE_FUSION",
+      "query_terms": [
+        [
+          "COS_BEFORE_FUSION",
+          "cos_before_fusion",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            1.94629701
+          ],
+          [
+            "u_cjk_reg::e16",
+            1.4097986
+          ],
+          [
+            "u_cjk_reg::e03",
+            1.31890901
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e16",
+            0.03225806
+          ],
+          [
+            "u_cjk_reg::e03",
+            0.03174603
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "FastAPI worker timeout",
+      "query_terms": [
+        [
+          "FastAPI",
+          "fastapi",
+          true
+        ],
+        [
+          "worker",
+          "worker",
+          false
+        ],
+        [
+          "timeout",
+          "timeout",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            2.21012849
+          ],
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e04",
+            0.03225806
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "FastAPI и SQLite",
+      "query_terms": [
+        [
+          "FastAPI",
+          "fastapi",
+          true
+        ],
+        [
+          "SQLite",
+          "sqlite",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            5.04246639
+          ],
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e04",
+            0.03225806
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "SKV_CORE_RRF2",
+      "query_terms": [
+        [
+          "SKV_CORE_RRF2",
+          "skv_core_rrf2",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            3.10179922
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "w_words_latin",
+      "query_terms": [
+        [
+          "w_words_latin",
+          "w_words_latin",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            3.10179922
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e06",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "2026-11-02",
+      "query_terms": [
+        [
+          "2026",
+          "2026",
+          true
+        ],
+        [
+          "11",
+          "11",
+          true
+        ],
+        [
+          "02",
+          "02",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e07",
+            5.48299164
+          ],
+          [
+            "u_cjk_reg::e20",
+            5.48299164
+          ],
+          [
+            "u_cjk_reg::e11",
+            1.46010862
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e07",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e20",
+            0.03225806
+          ],
+          [
+            "u_cjk_reg::e11",
+            0.03174603
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "【важно】",
+      "query_terms": [
+        [
+          "важно",
+          "важн",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            2.118125
+          ],
+          [
+            "u_cjk_reg::e14",
+            2.03347524
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e14",
+            0.01612903
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "проверить сервер",
+      "query_terms": [
+        [
+          "проверить",
+          "провер",
+          false
+        ],
+        [
+          "сервер",
+          "сервер",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            3.21194663
+          ],
+          [
+            "u_cjk_reg::e08",
+            3.07823932
+          ],
+          [
+            "u_cjk_reg::e01",
+            2.84165389
+          ],
+          [
+            "u_cjk_reg::e12",
+            2.25123776
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e08",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.01587302
+          ],
+          [
+            "u_cjk_reg::e12",
+            0.015625
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "events_fts_stem",
+      "query_terms": [
+        [
+          "events_fts_stem",
+          "events_fts_stem",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            2.118125
+          ],
+          [
+            "u_cjk_reg::e09",
+            2.03347524
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e09",
+            0.03225806
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "память агентов",
+      "query_terms": [
+        [
+          "память",
+          "памя",
+          false
+        ],
+        [
+          "агентов",
+          "агент",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e10",
+            5.01161753
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e10",
+            0.01639344
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "rare_df",
+      "query_terms": [
+        [
+          "rare_df",
+          "rare_df",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e11",
+            2.32696437
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e11",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "Document frequency",
+      "query_terms": [
+        [
+          "Document",
+          "document",
+          true
+        ],
+        [
+          "frequency",
+          "frequency",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e11",
+            2.32696437
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e11",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "серверу",
+      "query_terms": [
+        [
+          "серверу",
+          "сервер",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            2.25123776
+          ],
+          [
+            "u_cjk_reg::e05",
+            1.43472947
+          ],
+          [
+            "u_cjk_reg::e08",
+            1.37500438
+          ],
+          [
+            "u_cjk_reg::e01",
+            1.26932514
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e12",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e05",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e08",
+            0.01587302
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.015625
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "фильтр after restart",
+      "query_terms": [
+        [
+          "фильтр",
+          "фильтр",
+          false
+        ],
+        [
+          "after",
+          "after",
+          false
+        ],
+        [
+          "restart",
+          "restart",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e13",
+            5.95948039
+          ],
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ],
+          [
+            "u_cjk_reg::e01",
+            1.26932514
+          ],
+          [
+            "u_cjk_reg::e20",
+            1.26932514
+          ],
+          [
+            "u_cjk_reg::e16",
+            1.13811618
+          ]
+        ],
+        "rare": 0
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e13",
+            0.00819672
+          ],
+          [
+            "u_cjk_reg::e04",
+            0.00806452
+          ],
+          [
+            "u_cjk_reg::e01",
+            0.00793651
+          ],
+          [
+            "u_cjk_reg::e20",
+            0.0078125
+          ],
+          [
+            "u_cjk_reg::e16",
+            0.00769231
+          ]
+        ],
+        "rare": 0
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "(важно)",
+      "query_terms": [
+        [
+          "важно",
+          "важн",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            2.118125
+          ],
+          [
+            "u_cjk_reg::e14",
+            2.03347524
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e08",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e14",
+            0.01612903
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "critical",
+      "query_terms": [
+        [
+          "critical",
+          "critical",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e14",
+            2.6059521
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e14",
+            0.01639344
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "fts_ranked",
+      "query_terms": [
+        [
+          "fts_ranked",
+          "fts_ranked",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e18",
+            2.42039442
+          ],
+          [
+            "u_cjk_reg::e09",
+            2.03347524
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e18",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e09",
+            0.03225806
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "выкаткой",
+      "query_terms": [
+        [
+          "выкаткой",
+          "выкатк",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e02",
+            2.118125
+          ],
+          [
+            "u_cjk_reg::e08",
+            2.118125
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e02",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e08",
+            0.01612903
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "launch",
+      "query_terms": [
+        [
+          "launch",
+          "launch",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ],
+          [
+            "u_cjk_reg::e07",
+            1.95533144
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e04",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e07",
+            0.01612903
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "weighted RRF",
+      "query_terms": [
+        [
+          "weighted",
+          "weight",
+          false
+        ],
+        [
+          "RRF",
+          "rrf",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e03",
+            2.10193558
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e03",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "0.35",
+      "query_terms": [
+        [
+          "0",
+          "0",
+          true
+        ],
+        [
+          "35",
+          "35",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e16",
+            3.16300926
+          ],
+          [
+            "u_cjk_reg::e03",
+            2.95909032
+          ],
+          [
+            "u_cjk_reg::e11",
+            1.46010862
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e16",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e03",
+            0.03225806
+          ],
+          [
+            "u_cjk_reg::e11",
+            0.03174603
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "настройки поиска",
+      "query_terms": [
+        [
+          "настройки",
+          "настройк",
+          false
+        ],
+        [
+          "поиска",
+          "поиск",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e01",
+            4.07813752
+          ],
+          [
+            "u_cjk_reg::e05",
+            1.77721715
+          ],
+          [
+            "u_cjk_reg::e16",
+            1.4097986
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e01",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e05",
+            0.01612903
+          ],
+          [
+            "u_cjk_reg::e16",
+            0.01587302
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "FastAPI",
+      "query_terms": [
+        [
+          "FastAPI",
+          "fastapi",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            2.21012849
+          ],
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.03278689
+          ],
+          [
+            "u_cjk_reg::e04",
+            0.03225806
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "SQLite",
+      "query_terms": [
+        [
+          "SQLite",
+          "sqlite",
+          true
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            2.8323379
+          ]
+        ],
+        "rare": 2
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e05",
+            0.03278689
+          ]
+        ],
+        "rare": 2
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "что мы обсуждали",
+      "query_terms": [],
+      "fts_ranked": {
+        "hits": [],
+        "rare": false
+      },
+      "hybrid": {
+        "hits": [],
+        "rare": false
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    },
+    {
+      "q": "when did the meeting",
+      "query_terms": [
+        [
+          "meeting",
+          "meet",
+          false
+        ]
+      ],
+      "fts_ranked": {
+        "hits": [
+          [
+            "u_cjk_reg::e04",
+            1.95533144
+          ],
+          [
+            "u_cjk_reg::e07",
+            1.95533144
+          ]
+        ],
+        "rare": 1
+      },
+      "hybrid": {
+        "hits": [
+          [
+            "u_cjk_reg::e04",
+            0.01639344
+          ],
+          [
+            "u_cjk_reg::e07",
+            0.01612903
+          ]
+        ],
+        "rare": 1
+      },
+      "grouped": {
+        "mode": "grouped",
+        "groups": [],
+        "results": [],
+        "no_confident_match": true,
+        "explanation": "Точных совпадений нет. Слабые похожие записи не показаны, чтобы не путать.",
+        "note": "best similarity 0.00; words never seen in memory: -",
+        "deep_search": {
+          "available": true,
+          "how": "Ask the user first. Then POST /api/v7/memory/recall_later {user_id, query}: a delayed cheap agent (5-30 lens steps) writes a report with sources. Poll GET /api/v7/memory/recall_later/{job_id}; also arrives later in /memory as 'remembered'."
+        }
+      },
+      "text_search": []
+    }
+  ]
+}

@@ -193,7 +193,11 @@ def _expr(terms):
 
 def _board(uid, query, top_k):
     from app import search_v2 as _v2
-    stems = [s for _, s, _ in _v2.query_terms(query)]
+    if _v2.has_cjk(query):
+        from app import search_cjk as _cjk
+        stems = [tok for _, tok, *_r in _cjk.query_terms_cjk(query)]
+    else:
+        stems = [s for _, s, _ in _v2.query_terms(query)]
     c = _sq3.connect(_v2._db(uid), timeout=10)
     try:
         rows = c.execute("SELECT item_id, kind, title, body, status, updated_at FROM board_items WHERE COALESCE(removed,0)=0").fetchall()
@@ -205,8 +209,13 @@ def _board(uid, query, top_k):
     for iid, kind, title, body, st, up in rows:
         txt = "%s %s" % (title or "", body or "")
         low = txt.lower()
-        st_txt = set(_v2.stem_text(txt).split())
-        hit = sum(1 for s in stems if s in st_txt or (len(s) >= 5 and any(w.startswith(s[:max(4, len(s) - 2)]) for w in st_txt)))
+        if _v2.has_cjk(query):
+            from app import search_cjk as _cjk
+            st_txt = set(_cjk.cjk_index_text(txt).split())
+            hit = sum(1 for s in stems if s in st_txt)
+        else:
+            st_txt = set(_v2.stem_text(txt).split())
+            hit = sum(1 for s in stems if s in st_txt or (len(s) >= 5 and any(w.startswith(s[:max(4, len(s) - 2)]) for w in st_txt)))
         if query.strip().lower() in low:
             hit += len(stems) + 1
         if hit:
@@ -250,6 +259,20 @@ def filtered_search(uid, query, top_k=20, since=None, until=None, exclude_import
             meta[eid] = ts or ""
         terms = _v2.query_terms(query)
         fts, fseen = [], set()
+        if _v2.has_cjk(query):
+            from app import search_cjk as _cjk
+            _cjk.sync_cjk(c)
+            cjk_terms = _cjk.query_terms_cjk(query)
+            ex_c = _expr([(t, tok, False) for t, tok, *_r in cjk_terms])
+            if ex_c and meta:
+                for eid, sc in c.execute(
+                    "SELECT event_id, bm25(events_fts_cjk) FROM events_fts_cjk WHERE events_fts_cjk MATCH ? "
+                    "ORDER BY bm25(events_fts_cjk) LIMIT 3000", (ex_c,)):
+                    if eid in meta and eid not in fseen:
+                        fseen.add(eid); fts.append((eid, -sc))
+                        if len(fts) >= 80:
+                            break
+            terms = []
         ex = _expr(terms)
         if ex and meta:
             for eid, sc in c.execute("SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
@@ -299,6 +322,9 @@ def _visible(ctx, eid):
 
 def _stems(query):
     from app import search_v2 as _v2
+    if _v2.has_cjk(query):
+        from app import search_cjk as _cjk
+        return [tok for _, tok, *_r in _cjk.query_terms_cjk(query)]
     return [st for _, st, _ in _v2.query_terms(query)]
 
 
@@ -311,6 +337,14 @@ def _match(stems, query, text):
     from app import search_v2 as _v2
     if not stems or not text:
         return 0.0
+    if _v2.has_cjk(query):
+        from app import search_cjk as _cjk
+        st_txt = set(_cjk.cjk_index_text(text).split())
+        hit = sum(1 for s in stems if s in st_txt)
+        import unicodedata as _ud
+        if _ud.normalize("NFKC", query or "").strip().lower() in _ud.normalize("NFKC", text or "").lower():
+            hit = len(stems)
+        return hit / len(stems)
     st_txt = set(_v2.stem_text(text).split())
     hit = sum(1 for s in stems if s in st_txt or (len(s) >= 5 and any(w.startswith(s[:max(4, len(s) - 2)]) for w in st_txt)))
     if query.strip().lower() in text.lower():

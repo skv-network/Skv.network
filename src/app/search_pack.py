@@ -117,6 +117,9 @@ def date_specific(query, window=None):
 def name_exact(uid, query, limit=40):
     from app import search_v2 as _v2
     names = _v2.anchors(query)
+    if not names and _v2.has_cjk(query):
+        import re as _re
+        names = _re.findall(r"[A-Z][A-Za-z0-9_]{2,}", query or "")
     if not names:
         return []
     try:
@@ -127,13 +130,24 @@ def name_exact(uid, query, limit=40):
         _v2.sync(conn)
         clause = _ln.attach_vis(conn)
         seen, out = set(), []
+        use_cjk = _v2.has_cjk(query)
+        if use_cjk:
+            from app import search_cjk as _cjk
+            _cjk.sync_cjk(conn)
         for n in names[:6]:
             st = _v2.stem(n)
-            rows = conn.execute(
-                "SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
-                "AND event_id IN (SELECT event_id FROM event_metadata) %s "
-                "ORDER BY bm25(events_fts_stem) LIMIT ?" % clause,
-                ('"' + st.replace('"', "") + '"', limit)).fetchall()
+            if use_cjk:
+                rows = conn.execute(
+                    "SELECT event_id, bm25(events_fts_cjk) FROM events_fts_cjk WHERE events_fts_cjk MATCH ? "
+                    "AND event_id IN (SELECT event_id FROM event_metadata) %s "
+                    "ORDER BY bm25(events_fts_cjk) LIMIT ?" % clause,
+                    ('"' + st.replace('"', "") + '"', limit)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
+                    "AND event_id IN (SELECT event_id FROM event_metadata) %s "
+                    "ORDER BY bm25(events_fts_stem) LIMIT ?" % clause,
+                    ('"' + st.replace('"', "") + '"', limit)).fetchall()
             for eid, sc in rows:
                 if eid not in seen:
                     seen.add(eid)

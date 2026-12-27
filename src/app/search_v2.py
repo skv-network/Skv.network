@@ -6,7 +6,7 @@ import json, os, re, sqlite3, zlib
 
 CFG_PATH = "/data/skv/search_config.json"
 DEF = {"search_v2": False, "vec_k": 50, "w_vec": 1.0, "w_words": 0.5, "w_words_rare": 1.0, "w_words_latin": 2.0,
-       "rare_df": 0.02, "min_cos": 0.40, "weak_cos": 0.50, "common_df": 0.25, "fts_limit": 30}
+       "rare_df": 0.02, "min_cos": 0.40, "weak_cos": 0.50, "common_df": 0.25, "fts_limit": 30, "cjk_search": True}
 
 
 def cfg():
@@ -219,8 +219,16 @@ def build_fts_qa(db_path):
         conn.close()
 
 
+def has_cjk(text):
+    from app import search_cjk as _cjk
+    return _cjk.has_cjk(text)
+
+
 def fts_ranked(uid, query, limit=30):
     """Return (ranked [(eid, score)], rare: bool). Uses informative stems only."""
+    from app import search_cjk as _cjk
+    if _cjk.has_cjk(query):
+        return _cjk.fts_ranked_cjk(uid, query, limit=limit)
     c = cfg()
     terms = query_terms(query)
     if not terms:
@@ -586,6 +594,9 @@ SEARCH_SNIPPET_CHARS = 380
 def _snippet(raw, q, chars=None):
     if chars is None:
         chars = SEARCH_SNIPPET_CHARS
+    from app import search_cjk as _cjk
+    if _cjk.has_cjk(q):
+        return _cjk.snippet_cjk(raw, q, chars=chars)
     from app.recall_polish import clean
     t = clean(raw or "")
     stems = {s for _, s, _ in query_terms(q)}
@@ -759,6 +770,9 @@ def _tags(d, m, sup, crit=()):
 
 def missing_terms(uid, query):
     """Informative query words that occur nowhere in the user's memory."""
+    from app import search_cjk as _cjk
+    if _cjk.has_cjk(query):
+        return _cjk.missing_terms_cjk(uid, query)
     try:
         conn = sqlite3.connect(_db(uid), timeout=10)
         try:
@@ -1104,8 +1118,28 @@ def core_search(ctx, query, k=40, weights=None, vec=None, rrf_k=60):
     from app import semantic as _sem, evec as _ev
     w = dict({"w_fts": 1.25, "w_vec": 1.0}, **(weights or {}))
     sig = {}
-    terms = query_terms(query)
-    fts = []
+    from app import search_cjk as _cjk
+    if _cjk.has_cjk(query):
+        fts = []
+        try:
+            conn = sqlite3.connect("file:%s?mode=ro" % ctx["db_path"], uri=True, timeout=10)
+            try:
+                if _cjk.cjk_table_exists(conn):
+                    terms_c = _cjk.query_terms_cjk(query)
+                    if terms_c:
+                        expr_c = " OR ".join('"' + s.replace('"', '') + '"' for _t, s, *_r in terms_c[:24])
+                        rows_c = conn.execute(
+                            "SELECT event_id, bm25(events_fts_cjk) FROM events_fts_cjk WHERE events_fts_cjk MATCH ? "
+                            "ORDER BY bm25(events_fts_cjk) LIMIT ?", (expr_c, k)).fetchall()
+                        fts = [(e, -b, -b, None) for e, b in rows_c]
+            finally:
+                conn.close()
+        except Exception:
+            fts = []
+        terms = []
+    else:
+        terms = query_terms(query)
+        fts = []
     if terms:
         expr = " OR ".join('"' + s.replace('"', '') + '"' for _t, s, _l in terms[:12])
         conn = sqlite3.connect("file:%s?mode=ro" % ctx["db_path"], uri=True, timeout=10)

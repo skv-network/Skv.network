@@ -69,7 +69,17 @@ def _terms(query):
 def search_conn(conn, query, limit=5):
     if not _has(conn):
         return []
-    terms = [t for t in _terms(query) if len(t) >= 3]
+    cjk_q = False
+    try:
+        from app.search_v2 import has_cjk
+        from app.search_cjk import query_terms_cjk
+        cjk_q = bool(has_cjk(query))
+        if cjk_q:
+            terms = [tok for _, tok, *_r in query_terms_cjk(query)][:8]
+        else:
+            terms = [t for t in _terms(query) if len(t) >= 3]
+    except Exception:
+        terms = [t for t in _terms(query) if len(t) >= 3]
     if not terms:
         return []
     from app.archive_store import text_of
@@ -83,8 +93,12 @@ def search_conn(conn, query, limit=5):
             raw = text_of(raw0, bz)
         except Exception:
             continue
-        lo = raw.lower()
-        hit = sum(1 for t in terms if t in lo)
+        if cjk_q:
+            import unicodedata as _ud
+            lo = _ud.normalize("NFKC", raw or "").lower()
+        else:
+            lo = raw.lower()
+        hit = sum(1 for t in terms if t.lower() in lo)
         if not hit:
             continue
         pos = min([lo.find(t) for t in terms if t in lo] or [0])

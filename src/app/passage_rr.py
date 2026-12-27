@@ -70,6 +70,12 @@ def _texts(uid, ids):
 
 def rerank(uid, query, out, cfg):
     """out: list of dicts with event_id (search_text output). Returns a reordered list (same items)."""
+    try:
+        from app.search_v2 import has_cjk as _has_cjk
+        if _has_cjk(query):
+            return out
+    except Exception:
+        pass
     if (os.environ.get("SKV_PASSAGE_RR") or "").strip().lower() in ("0", "off", "false", "no"):
         return out
     if not cfg.get("passage_rr", 1) or not out or len(out) < 2:
