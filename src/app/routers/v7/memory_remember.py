@@ -412,12 +412,14 @@ async def remember(req: RememberRequest, request: Request = None):
                 if _l1_accepted and req.l1_summary:
                     try:
                         from app import l1_letter as _ll
+                        _raw_actor = str(getattr(req, "agent_token", None) or "")[:80]
                         _ll.save(
                             req.user_id,
-                            actor=str(getattr(req, "agent_token", None) or "")[:80],
+                            actor=_raw_actor,
                             chain=_req_chain_early or "",
                             l1_sid=str(_l1_sid or ""),
                             letter=getattr(req, "letter", None),
+                            turn_no=_ll.current_turn(req.user_id, chain=_req_chain_early or "", session=req.session_id or "mcp"),
                         )
                     except Exception:
                         pass

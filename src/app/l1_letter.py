@@ -109,17 +109,93 @@ def _norm_chain(chain):
     return "" if ch == "session" else ch
 
 
+def _token_hash(token):
+    import hashlib
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
+def canonical_actor(uid, actor=""):
+    """Map an identify token to the stable agent name (grok-bot). Leave names as-is."""
+    actor = _norm_actor(actor)
+    if not actor or not uid:
+        return actor
+    try:
+        from app.room.identity import check_name
+        check_name(actor)
+        return actor
+    except Exception:
+        pass
+    try:
+        c = _conn(uid)
+        try:
+            row = c.execute(
+                "SELECT id, name FROM agents WHERE token_hash=? ORDER BY rowid DESC LIMIT 1",
+                (_token_hash(actor),),
+            ).fetchone()
+        finally:
+            c.close()
+        if row:
+            return _norm_actor(row[1] or row[0] or "") or actor
+    except Exception:
+        pass
+    return actor
+
+
+def actor_aliases(uid, actor=""):
+    """Token and resolved name so save/attach still meet after a rotate or raw-token write."""
+    actor = _norm_actor(actor)
+    names = []
+    for item in (actor, canonical_actor(uid, actor)):
+        item = _norm_actor(item)
+        if item and item not in names:
+            names.append(item)
+    if actor and uid:
+        try:
+            c = _conn(uid)
+            try:
+                rows = c.execute(
+                    "SELECT id, name FROM agents WHERE name=? OR id=?",
+                    (actor, actor),
+                ).fetchall()
+            finally:
+                c.close()
+            for rid, name in rows or []:
+                for item in (rid, name):
+                    item = _norm_actor(item)
+                    if item and item not in names:
+                        names.append(item)
+        except Exception:
+            pass
+    return names
+
+
+def current_turn(uid, chain="", session="mcp"):
+    if not uid:
+        return 0
+    try:
+        import os
+        from app.turn_pack.core import _DEFAULT_DB, _chain_sess, _load_sess
+        db = os.environ.get("SKV_TURN_PACK_DB") or _DEFAULT_DB
+        sess = _chain_sess(uid, session or "mcp", chain or "")
+        st, _existed = _load_sess(db, uid, sess)
+        return int((st or {}).get("turn") or 0)
+    except Exception:
+        return 0
+
+
 def save(uid, actor="", chain="", l1_sid="", letter=None, turn_no=0, now=None):
     points, close = parse_letter(letter)
     if not uid:
         return None
-    actor = _norm_actor(actor)
     chain = _norm_chain(chain)
+    actor = canonical_actor(uid, actor) or _norm_actor(actor)
+    if not turn_no:
+        turn_no = current_turn(uid, chain=chain)
     try:
         c = _conn(uid)
         try:
             ensure(c)
-            prev = _latest_row(c, actor, chain)
+            prev = _latest_row(c, actor, chain, uid=uid)
             if prev and close:
                 pts = list(prev["points"])
                 for i, st in enumerate(close):
@@ -157,17 +233,25 @@ def save(uid, actor="", chain="", l1_sid="", letter=None, turn_no=0, now=None):
         return None
 
 
-def _latest_row(c, actor, chain):
-    row = c.execute(
-        "SELECT id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth "
-        "FROM l1_letter WHERE actor_id=? AND chain_id=? ORDER BY id DESC LIMIT 1",
-        (actor, chain),
-    ).fetchone()
+def _latest_row(c, actor, chain, uid=""):
+    names = actor_aliases(uid, actor) if uid else [_norm_actor(actor)]
+    names = [n for n in names if n]
+    if not names:
+        return None
+    marks = ",".join("?" * len(names))
+    cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth"
+    row = None
+    if chain:
+        row = c.execute(
+            "SELECT %s FROM l1_letter WHERE actor_id IN (%s) AND chain_id=? ORDER BY id DESC LIMIT 1"
+            % (cols, marks),
+            (*names, chain),
+        ).fetchone()
     if not row:
         row = c.execute(
-            "SELECT id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth "
-            "FROM l1_letter WHERE actor_id=? ORDER BY id DESC LIMIT 1",
-            (actor,),
+            "SELECT %s FROM l1_letter WHERE actor_id IN (%s) ORDER BY id DESC LIMIT 1"
+            % (cols, marks),
+            tuple(names),
         ).fetchone()
     if not row:
         return None
@@ -196,7 +280,7 @@ def prev_for_package(uid, actor="", chain=""):
         c = _conn(uid)
         try:
             ensure(c)
-            row = _latest_row(c, _norm_actor(actor), _norm_chain(chain))
+            row = _latest_row(c, actor, _norm_chain(chain), uid=uid)
         finally:
             c.close()
     except Exception:
@@ -224,7 +308,7 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True):
         c = _conn(uid)
         try:
             ensure(c)
-            row = _latest_row(c, _norm_actor(actor), _norm_chain(chain))
+            row = _latest_row(c, actor, _norm_chain(chain), uid=uid)
             if not row or not row["points"]:
                 return resp
             n = int(turn_no or 0)

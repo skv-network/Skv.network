@@ -1,6 +1,7 @@
 """MCP tools moved unchanged from mcp_skv.py."""
 from __future__ import annotations
 import hashlib
+import json
 
 import contextvars
 from typing import Any, Optional, Union
@@ -704,7 +705,9 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         pass
         except Exception:
             pass
-        return _dumps(_plain)
+        # Shrink once in _t84_pack after finish() attaches letter_from_past.
+        # An early _dumps can step-4 the payload to seal-only and skip attach.
+        return json.dumps(_plain, ensure_ascii=False, separators=(",", ":"))
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
         "event_id": event_id, "duty": duty, "duty_reason": duty_reason, "task_done": task_done,

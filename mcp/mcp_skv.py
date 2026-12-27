@@ -2342,6 +2342,24 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         except Exception:
             pass
         _tp.finish(o, _ctx)
+        if (
+            isinstance(o, dict)
+            and "letter_from_past" not in o
+            and not bool(second_turn)
+            and not bool(duplicate_step_one)
+        ):
+            try:
+                from app import l1_letter as _ll
+                _ll.attach(
+                    o,
+                    _ctx.get("user") or "",
+                    actor=str(_ctx.get("actor") or "")[:80],
+                    chain=str(_ctx.get("chain") or ""),
+                    turn_no=0,
+                    is_step1=True,
+                )
+            except Exception:
+                pass
     except Exception as exc:
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
         if isinstance(o, dict):
