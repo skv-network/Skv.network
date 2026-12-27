@@ -304,18 +304,48 @@ def _tw_cover(refs) -> None:
         pass
 
 
+def _tw_peer_keys(k: str) -> list:
+    """Turn-watch keys that are this same actor: the suffixed key, tok: aliases, and the
+    unsuffixed key when this call resolved only through actor_alias (those turns were saved there)."""
+    keys = [k]
+    try:
+        who = _tr().get("room_who") if isinstance(_tr().get("room_who"), dict) else {}
+        base = k.split("#", 1)[0] if "#" in k else k
+        if who.get("via_alias"):
+            keys.append(base)
+        for name in who.get("alias_ids") or []:
+            name = str(name or "").strip()
+            if name:
+                keys.append("%s#%s" % (base, name))
+    except Exception:
+        pass
+    out = []
+    for key in keys:
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
 def _tw_ref(k: str, ref, saved: bool):
     """Returns (previous saved ref, gap, missing refs). ref = int or (lo, hi). Gap = client messages skipped
-    between the previous saved turn and lo, minus messages covered by recaps. On save the high end is stored."""
+    between the previous saved turn and lo, minus messages covered by recaps. On save the high end is stored.
+    Alias keys and the pre-alias base key share one sequence, so a rename is not a gap."""
     lo, hi = (ref if isinstance(ref, tuple) else (ref, ref))
     if not hi:
         return 0, 0, []
     c = _tw_cov_db()
-    r = c.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
-    prev = int(r[0]) if r and r[0] else 0
+    keys = _tw_peer_keys(k)
+    prev = 0
+    for key in keys:
+        r = c.execute("select last_ref from tw_ref where k=?", (key,)).fetchone()
+        if r and r[0]:
+            prev = max(prev, int(r[0]))
     missing = []
     if prev and lo > prev + 1:
-        cov = {int(x[0]) for x in c.execute("select ref from tw_cov where k=? and ref>? and ref<?", (k, prev, lo))}
+        cov = set()
+        for key in keys:
+            cov.update(int(x[0]) for x in c.execute(
+                "select ref from tw_cov where k=? and ref>? and ref<?", (key, prev, lo)))
         missing = [n for n in range(prev + 1, lo) if n not in cov]
     if saved and hi >= prev:
         c.execute("insert or replace into tw_ref values(?,?,?)", (k, hi, _time.time()))
@@ -368,10 +398,13 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0, count=None) -> dict:
                 lo = ref[0] if isinstance(ref, tuple) else ref
                 cc = _tw_cov_db()
                 try:
-                    row = cc.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
+                    prev_ack = 0
+                    for key in _tw_peer_keys(k):
+                        row = cc.execute("select last_ref from tw_ref where k=?", (key,)).fetchone()
+                        if row and row[0]:
+                            prev_ack = max(prev_ack, int(row[0]))
                 finally:
                     cc.close()
-                prev_ack = int(row[0]) if row and row[0] else 0
                 if prev_ack and lo and lo > prev_ack + 1:
                     start = prev_ack + 1
                     if lo - start > 500:
@@ -458,12 +491,14 @@ def _user_tz() -> str:
     t = _tr(); c = t.get("tz")
     if c and _time.time() - c[0] < 600:
         return c[1]
-    tz = "UTC"
+    tz = ""
     try:
         d = _req("POST", "/account/timezone", _uid_body({}))
-        tz = (d.get("tz") if isinstance(d, dict) else None) or "UTC"
+        tz = (d.get("tz") if isinstance(d, dict) else None) or ""
     except Exception:
-        pass
+        tz = ""
+    if not tz:
+        return c[1] if c else "UTC"
     t["tz"] = (_time.time(), tz)
     return tz
 
@@ -4432,7 +4467,18 @@ def _with_time(fn, name=""):
             try:
                 o = json.loads(r)
                 if isinstance(o, dict):
-                    o.setdefault("server_time", st)
+                    cur = o.get("server_time")
+                    if isinstance(cur, str) and re.search(r"UTC|\bZ\b|\+00:00", cur):
+                        try:
+                            loc = _local_times(cur, _user_tz())
+                            if loc and "UTC" not in loc:
+                                o["server_time"] = loc
+                            else:
+                                o.setdefault("server_time", st)
+                        except Exception:
+                            o.setdefault("server_time", st)
+                    else:
+                        o.setdefault("server_time", st)
                     if name in ("step_zero", "constitution", "memory_start", "constitution_status", "constitution_get", "constitution_install"):
                         o.setdefault("constitution_version", _const_version())
                     return json.dumps(o, ensure_ascii=False, separators=(",", ":"))

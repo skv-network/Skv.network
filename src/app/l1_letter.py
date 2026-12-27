@@ -326,6 +326,9 @@ def prev_for_package(uid, actor="", chain=""):
 def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True):
     if not is_step1 or not uid or not isinstance(resp, dict):
         return resp
+    # A failed save must not deliver or consume the letter. The next saved turn still shows it.
+    if str(resp.get("verdict") or "") == "revise" or resp.get("saved") is False:
+        return resp
     try:
         c = _conn(uid)
         try:

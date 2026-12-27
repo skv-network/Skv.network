@@ -53,6 +53,21 @@ class LetterStore(unittest.TestCase):
         L.attach(r_s2, self.uid, actor="grok-build", chain="ch1", turn_no=11, is_step1=False)
         self.assertNotIn("letter_from_past", r_s2)
 
+    def test_revise_does_not_mark_or_skip_letter(self):
+        L.save(self.uid, actor="grok-bot", chain="ch1", l1_sid="s1", letter=["still open"], turn_no=10)
+        failed = {"verdict": "revise", "saved": False, "seal": None}
+        L.attach(failed, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
+        self.assertNotIn("letter_from_past", failed)
+        row = L._conn(self.uid)
+        try:
+            got = row.execute("SELECT shown_first, shown_fifth FROM l1_letter").fetchone()
+        finally:
+            row.close()
+        self.assertEqual(tuple(got), (0, 0))
+        ok = {}
+        L.attach(ok, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
+        self.assertIn("letter_from_past", ok)
+
     def test_prev_letter_in_package_and_carry_hint(self):
         c = L._conn(self.uid)
         L.ensure(c)

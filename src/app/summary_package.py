@@ -204,7 +204,7 @@ def check_or_acquire_lease(
     aid = str(agent_id or "").strip()
     row = get_summary_lease_row(conn, ch, lvl)
     if row and row["watermark"] == wm and row["agent_id"] and row["expires_at"] > now_ts:
-        if row["agent_id"] != aid:
+        if not _same_agent(conn, row["agent_id"], aid):
             return False
         # Same agent already holds active lease on this watermark; keep original expiry so stalled agents expire at +180s.
         return True
@@ -310,6 +310,17 @@ def _lookup_batch_agents(conn, batch) -> dict[int, str]:
     except Exception:
         pass
     return out
+
+
+def _same_agent(conn, left: str, right: str) -> bool:
+    """A tok: label and the name it is bound to are one agent."""
+    if str(left or "").strip() == str(right or "").strip():
+        return bool(str(left or "").strip())
+    try:
+        from app.room.identity import same_actor
+        return same_actor(conn, left, right)
+    except Exception:
+        return False
 
 
 def batch_owner_agent(batch_agents: list[str], batch_size: int) -> str:
@@ -476,7 +487,7 @@ def build_l1_package(
             and lease_row["agent_id"]
             and lease_row["expires_at"] > now_ts
         ):
-            if lease_row["agent_id"] != req_agent:
+            if not _same_agent(conn, lease_row["agent_id"], req_agent):
                 return None
         else:
             # Batch-owner priority (< threshold + 5), unless owner's previous lease on this watermark already expired.
@@ -488,7 +499,7 @@ def build_l1_package(
             )
             if (
                 owner_id
-                and req_agent != owner_id
+                and not _same_agent(conn, req_agent, owner_id)
                 and pending_total < int(min_turns) + L1_OWNER_PRIORITY_GRACE
                 and not owner_lease_expired
             ):

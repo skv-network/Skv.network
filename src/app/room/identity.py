@@ -199,6 +199,70 @@ def lookup_actor_alias(conn, label):
     return (row[0] or "").strip() if row else ""
 
 
+def alias_labels(conn, actor):
+    """Name and tok: labels that are one actor, both directions. The name itself is always included."""
+    actor = (actor or "").strip()
+    out = []
+
+    def add(value):
+        value = (value or "").strip()
+        if value and value not in out:
+            out.append(value)
+
+    add(actor)
+    if conn is None or not actor:
+        return out
+    try:
+        ensure_actor_alias(conn)
+        named = lookup_actor_alias(conn, actor) if actor.startswith("tok:") else ""
+        add(named)
+        owner = named or actor
+        for (lab,) in conn.execute(
+            "SELECT label FROM actor_alias WHERE actor_id=?",
+            (owner,),
+        ):
+            add(lab)
+        if named:
+            for (lab,) in conn.execute(
+                "SELECT label FROM actor_alias WHERE actor_id=?",
+                (named,),
+            ):
+                add(lab)
+    except Exception:
+        return out
+    return out
+
+
+def same_actor(conn, left, right):
+    """True when both strings are the same agent, including a tok: label bound to the name."""
+    left = (left or "").strip()
+    right = (right or "").strip()
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return right in alias_labels(conn, left) or left in alias_labels(conn, right)
+
+
+def latest_actor_time(conn, actor):
+    """Newest event_metadata.time_str for this actor or any alias. Empty when none."""
+    labels = alias_labels(conn, actor)
+    if conn is None or not labels:
+        return ""
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
+        if "actor_agent_id" not in cols or "time_str" not in cols:
+            return ""
+        marks = ",".join("?" * len(labels))
+        row = conn.execute(
+            "SELECT MAX(time_str) FROM event_metadata WHERE actor_agent_id IN (%s)" % marks,
+            tuple(labels),
+        ).fetchone()
+    except Exception:
+        return ""
+    return (row[0] or "").strip() if row else ""
+
+
 def _agent_row_for_alias(conn, label, chain_id=""):
     name = lookup_actor_alias(conn, label)
     if not name:
@@ -264,14 +328,41 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
         row = find_by_token(conn, key_id, chain_id, th)
         if not row:
             return {"ok": False, "error": "BAD_TOKEN", "saved": False}
+        direct = None
+        try:
+            if chain_id:
+                direct = conn.execute(
+                    "SELECT 1 FROM agents WHERE chain_id=? AND token_hash=?",
+                    (chain_id, th),
+                ).fetchone()
+            if not direct and key_id:
+                direct = conn.execute(
+                    "SELECT 1 FROM agents WHERE key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
+                    (key_id, th),
+                ).fetchone()
+        except Exception:
+            direct = None
+        via_alias = direct is None
         try:
             bind_actor_alias(conn, "tok:" + th[:16], row[0] or row[2] or "", commit=False)
         except Exception:
             pass
         prev_seen, prev_session = row[4] or "", row[3] or ""
+        try:
+            ev_at = latest_actor_time(conn, row[0] or row[2] or "")
+            if ev_at and ev_at > prev_seen:
+                prev_seen = ev_at
+        except Exception:
+            pass
         _touch_seen(conn, row[5] or key_id, row[0], session_id, now_dt)
         conn.commit()
-        return {"ok": True, "actor_id": row[0], "role": row[1], "name": row[2], "implicit": False, "multi": n_explicit > 0, "key_id": key_id, "chain_id": chain_id, "prev_seen_at": prev_seen, "prev_session": prev_session}
+        labels = alias_labels(conn, row[0] or row[2] or "")
+        return {
+            "ok": True, "actor_id": row[0], "role": row[1], "name": row[2],
+            "implicit": False, "multi": n_explicit > 0, "key_id": key_id, "chain_id": chain_id,
+            "prev_seen_at": prev_seen, "prev_session": prev_session,
+            "via_alias": via_alias, "alias_ids": labels,
+        }
     if n_explicit == 0:
         return {
             "ok": True,
