@@ -1063,8 +1063,11 @@ def _hits(query: str, top_k: int = 6, lines: str = "", turn_context: bool = Fals
             continue                            # only the latest version of a revised turn
         if key in seen or "[lightweight]" in summ[:40]:
             continue                            # dedupe repeated old hits / skip lightweight turns
-        if (not _turn_rel_ok(query, summ)) if turn_context else _rel(query, summ) < 0.5:
-            continue                            # lexical relevance: unrelated questions get no memory_check
+        # Turn keeps the rows /search already returned. memory_search does not
+        # apply a second lexical cutoff, and a score around 0.05 must stay.
+        # The non-turn helper still drops a row below _rel 0.5.
+        if not turn_context and _rel(query, summ) < 0.5:
+            continue
         seen.add(key)
         meta = r.get("metadata") or {}
         _row = {"event_id": r.get("event_id"), "score": round(sc, 4), "summary": _fact_text(_norm_seal(summ)),
@@ -2422,7 +2425,9 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         pass
     if isinstance(o, dict):
         o.pop("_mem_v2_done", None)
-        if str(answer or "").strip() and not context_reset:
+        # A single call (draft + search_as, no earlier step 1) must keep the
+        # memory hits. Only a real second turn drops the heavy context.
+        if second_turn and str(answer or "").strip() and not context_reset:
             try:
                 from app.turn_layer import SECOND_TURN_STRIP_KEYS as _ST_KEYS
                 for _k in _ST_KEYS:

@@ -1,4 +1,4 @@
-"""One duty per turn, and a context gate after the fourth miss.
+"""One duty per turn. Most debts gate context after the fourth miss. L1 warns then, and gates at eight.
 
 The server does not write a semantic summary. For an L1 or L2 debt the
 packet is the how-to, the verbatim >>> marks, and the source event ids.
@@ -11,6 +11,15 @@ import re
 import sqlite3
 
 GATE_AT = 4
+# L1: warn at the old gate, withhold memory only after eight reminders. Batch stays 15.
+L1_FOCUS_AT = 4
+L1_GATE_AT = 8
+_L1_FOCUS = "FOCUS: write the L1 summary for these steps (up to 15) with turn(l1_summary=...)."
+
+
+def _gate_at(kind: str) -> int:
+    """L1 withholds memory at 8. Every other debt still gates at 4."""
+    return L1_GATE_AT if str(kind or "") == "l1" else GATE_AT
 URGENT_EVERY = 10
 _REQ = contextvars.ContextVar("skv_duty_now_req", default=None)
 _STITCHED = contextvars.ContextVar("skv_duty_stitched", default=None)
@@ -759,7 +768,7 @@ def _render(item, state, queued, author=""):
         "kind": kind,
         "priority": _LABEL.get(pri, "P5"),
         "reminded": reminded,
-        "gate_at": GATE_AT,
+        "gate_at": L1_GATE_AT if kind == "l1" else GATE_AT,
         "queued": queued,
         "do": item.get("do") or "",
         "draft": draft,
@@ -1248,7 +1257,7 @@ def apply(resp, ctx=None):
     if chosen and gateable and count_turn and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
-        if int(state["miss"][kind]) >= GATE_AT:
+        if int(state["miss"][kind]) >= _gate_at(kind):
             state["gate_kind"] = kind
     gated = False
     # A close in this call lifts the gate even when another debt remains.
@@ -1256,7 +1265,7 @@ def apply(resp, ctx=None):
     # duty_rules, kind other, and an empty do never count and never hide context.
     if chosen and gateable and not bypass and not rejected_now and not accepted:
         kind = chosen.get("kind") or "other"
-        gated = int(state["miss"].get(kind) or 0) >= GATE_AT
+        gated = int(state["miss"].get(kind) or 0) >= _gate_at(kind)
     if gated:
         _blank_context(resp)
         resp["context_gate"] = "GATED"
@@ -1267,6 +1276,13 @@ def apply(resp, ctx=None):
         resp.pop("gate_info", None)
     if chosen and shown:
         shown["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
+        if (
+            str(chosen.get("kind") or "") == "l1"
+            and int(shown["reminded"]) >= L1_FOCUS_AT
+            and not gated
+        ):
+            do = str(shown.get("do") or "").strip()
+            shown["do"] = _L1_FOCUS if not do or do.startswith("FOCUS:") else (_L1_FOCUS + " " + do)
         resp["duty_now"] = shown
         resp["next_step"] = shown.get("do") or ""
         if gated:
@@ -1276,7 +1292,7 @@ def apply(resp, ctx=None):
                     shown.get("id") or chosen.get("id") or "",
                     shown.get("kind") or chosen.get("kind") or "",
                     int(shown.get("reminded") or 0),
-                    GATE_AT,
+                    _gate_at(chosen.get("kind") or ""),
                 ),
                 "unlock_call": str(shown.get("do") or ""),
             }

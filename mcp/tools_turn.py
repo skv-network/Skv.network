@@ -647,12 +647,10 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     cg = None
     _nim = {} if (_skip_2nd_search or facts or _is_low(user_message)) else {"facts_note": _NOT_IN_MEMORY}
     try:
-        if not _skip_2nd_search:
-            _ft = " ".join(f.get("fact") or "" for f in facts)
-            _cyr = lambda x: bool(re.search(r"[а-яё]", (x or "").lower()))
-            _weak = bool(facts) and _cyr(q) == _cyr(_ft) and _qwords(q) and not any(_rel(q, f.get("fact") or "") > 0 for f in facts)
-            if not _is_low(user_message) and (not facts or _weak):
-                _nim = {**_nim, **_recall_hint(q)}
+        # A hit /search already returned is reliable enough to show. The
+        # "nothing reliable" line is only for an empty list, not a low cosine.
+        if not _skip_2nd_search and not _is_low(user_message) and not facts:
+            _nim = {**_nim, **_recall_hint(q)}
     except Exception:
         pass
     if not draft:

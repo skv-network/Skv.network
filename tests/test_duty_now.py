@@ -696,15 +696,30 @@ class DutyNow(unittest.TestCase):
         }
         due_state = {"miss": {"l1": 3}, "turn": 3}
         out = D.apply(due, {"state": due_state, "message": "fourth"})
-        self.assertEqual(out["context_gate"], "GATED")
-        info = out["gate_info"]
+        self.assertNotIn("context_gate", out)
+        self.assertEqual(len(out["facts"]), 2)
+        self.assertEqual(out["duty_now"]["reminded"], 4)
+        self.assertEqual(out["duty_now"]["gate_at"], D.L1_GATE_AT)
+        self.assertTrue(str(out["duty_now"]["do"]).startswith("FOCUS:"))
+        self.assertIn("l1_summary", out["duty_now"]["do"])
+        due_state["miss"]["l1"] = 7
+        due8 = {
+            "saved": True,
+            "facts": [{"fact": "hide me", "ev": "e1"}, {"kind": "prohibition", "fact": "never share secrets"}],
+            "cubes": [{"cube_id": "cube_abcdef1234"}],
+            "ctx": {"lines": ["m1"]},
+            "summary_due": {"l1": "send the stages", "l1_source_event_ids": ["e1"]},
+        }
+        out8 = D.apply(due8, {"state": due_state, "message": "eighth"})
+        self.assertEqual(out8["context_gate"], "GATED")
+        info = out8["gate_info"]
         self.assertEqual(info["withheld"], ["memory.hits", "facts", "ctx", "cubes"])
         self.assertIn("l1", info["why"])
-        self.assertIn("gate_at=4", info["why"])
-        self.assertIn("4", info["why"])
+        self.assertIn("gate_at=8", info["why"])
+        self.assertIn("8", info["why"])
         self.assertTrue(str(info["unlock_call"]).strip())
         self.assertIn("l1_summary", info["unlock_call"])
-        self.assertEqual(out["cubes"], [])
+        self.assertEqual(out8["cubes"], [])
 
         prof = {
             "saved": True,
