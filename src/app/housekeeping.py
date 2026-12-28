@@ -1,9 +1,10 @@
-"""T143 Part 2: Periodic Housekeeping Duty ("уборка") for profile, board, and project folder.
+"""T143 Part 2: Periodic Housekeeping Duty ("уборка") for board, notes, and inbox.
+
+Profile review is not part of normal-turn housekeeping; it belongs to step_one and L2 (app.profile).
 
 Low-noise, rare guidance:
   - Silent when all thresholds are healthy.
   - Triggers only when:
-      * Profile active entries > 25 (or once per L2 cycle).
       * Board / active project folder open notes >= 8 (of 10 cap).
       * Any open task or note untouched for > 14 days.
       * Inbox has > 5 old notes (> 7 days untouched).
@@ -16,7 +17,6 @@ from __future__ import annotations
 import datetime as _dt
 import time
 
-PROFILE_ENTRY_THRESHOLD = 25
 BOARD_NOTES_THRESHOLD = 8
 STALE_ITEM_DAYS = 14
 INBOX_OLD_NOTES_THRESHOLD = 5
@@ -179,59 +179,6 @@ def _inspect_board(user, active_project="", chain_id="", now_ts=None):
     return out
 
 
-def _inspect_profile(user, l2_cycle=False, now_ts=None):
-    """Inspect active profile rows for housekeeping triggers and oldest candidates."""
-    out = {
-        "triggers": [],
-        "candidates": [],
-        "active_count": 0,
-    }
-    if not user:
-        return out
-    try:
-        from app import profile as _pf
-        if not _pf.enabled(user):
-            return out
-        c = _pf._db(user)
-        try:
-            rows = c.execute(
-                "SELECT id, kind, scope, text, updated_at, created_at, author "
-                "FROM profile_rows WHERE status='active'"
-            ).fetchall()
-        finally:
-            c.close()
-    except Exception:
-        return out
-
-    out["active_count"] = len(rows)
-    if len(rows) <= PROFILE_ENTRY_THRESHOLD and not l2_cycle:
-        return out
-
-    if len(rows) > PROFILE_ENTRY_THRESHOLD:
-        out["triggers"].append(f"profile_entries:{len(rows)}(>{PROFILE_ENTRY_THRESHOLD})")
-    if l2_cycle and rows:
-        out["triggers"].append("profile_l2_cycle")
-
-    cands = []
-    for pid, kind, scope, text, upd, cr, author in rows:
-        age = _age_days(upd or cr or "", now_ts)
-        cands.append({
-            "id": "prof:" + str(pid),
-            "area": "profile",
-            "kind": str(kind or "rule"),
-            "project": str(scope or "global"),
-            "title": _short_title(text or ""),
-            "age_days": round(age, 1),
-            "_unconfirmed": 1 if author == "server_fallback" else 0,
-        })
-    # Prioritize unconfirmed & oldest entries
-    cands.sort(key=lambda x: (-x["_unconfirmed"], -x["age_days"], x["id"]))
-    for c in cands:
-        c.pop("_unconfirmed", None)
-    out["candidates"] = cands
-    return out
-
-
 _COUNT_KEYS = ("profile", "board", "notes")
 
 
@@ -342,7 +289,6 @@ def evaluate(
     chain_id="",
     state=None,
     turn_no=0,
-    l2_cycle=False,
     now=None,
     cooldown_turns=COOLDOWN_TURNS,
 ):
@@ -357,16 +303,15 @@ def evaluate(
 
     now_ts = _now_ts(now)
     b_info = _inspect_board(user, active_project=active_project, chain_id=chain_id, now_ts=now_ts)
-    p_info = _inspect_profile(user, l2_cycle=l2_cycle, now_ts=now_ts)
 
-    triggers = list(b_info["triggers"]) + list(p_info["triggers"])
+    triggers = list(b_info["triggers"])
     if not triggers:
         return None
 
     # Deduplicate and pick 3-5 oldest/stale candidates across triggered areas
     picked = []
     seen = set()
-    pool = list(b_info["candidates"]) + list(p_info["candidates"])
+    pool = list(b_info["candidates"])
     pool.sort(key=lambda c: (-c.get("age_days", 0.0), c.get("id", "")))
     for cand in pool:
         key = (cand.get("area"), cand.get("id"))
@@ -414,7 +359,6 @@ def evaluate(
         "candidates": picked,
         "do": (
             f'{ops_example} '
-            'or profile=[{"op":"retract|merge",...}] '
             'or turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant")'
         ),
         "nothing_exit": 'turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant")',

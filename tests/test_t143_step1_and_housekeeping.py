@@ -339,7 +339,7 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
         self.assertEqual(cands[0]["id"], ids[0])
         self.assertGreaterEqual(cands[0]["age_days"], 17.5)
 
-    def test_inbox_old_notes_and_profile_threshold_triggers(self):
+    def test_inbox_old_notes_trigger_and_profile_does_not(self):
         now = _dt.datetime(2026, 12, 21, 12, 0, 0, tzinfo=_dt.timezone.utc)
         # 6 old notes in inbox (> 5 threshold, > 7d old)
         for i in range(6):
@@ -366,9 +366,46 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
         finally:
             c.close()
 
+        # Profile review belongs to step_one and L2, not to normal-turn housekeeping.
         duty_prof = HK.evaluate(self.uid, active_project="skv", state={}, turn_no=1, now=now)
-        self.assertIsNotNone(duty_prof)
-        self.assertTrue(any("profile_entries:26" in t for t in duty_prof["triggers"]))
+        if duty_prof is not None:
+            self.assertFalse(any("profile" in t for t in duty_prof["triggers"]))
+            self.assertFalse(any(c.get("area") == "profile" for c in duty_prof["candidates"]))
+
+    def test_large_and_stale_profile_alone_does_not_trigger_housekeeping(self):
+        now = _dt.datetime(2026, 12, 21, 12, 0, 0, tzinfo=_dt.timezone.utc)
+        PF.set_flag(self.uid, True)
+        c = PF._db(self.uid)
+        try:
+            for i in range(30):
+                c.execute(
+                    "INSERT INTO profile_rows (id, kind, scope, text, status, priority, author, confidence, source_event_ids, created_at, updated_at) "
+                    "VALUES (?, 'preference', 'global', ?, 'active', 2, 'agent', 0.9, '[]', ?, ?)",
+                    (f"q_{i:02d}", f"Old distinct profile rule number {i} for testing", _iso_days_ago(40 + i, base_dt=now), _iso_days_ago(40 + i, base_dt=now)),
+                )
+            c.commit()
+        finally:
+            c.close()
+        self.assertIsNone(HK.evaluate(self.uid, active_project="skv", state={}, turn_no=1, now=now))
+
+        # Board notes still trigger housekeeping on their own.
+        BD.act(self.uid, action="add", kind="folder", project="skv", title="SKV")
+        topics = [
+            "Postgres vacuum tuning strategy",
+            "Nginx TLS certificate renewal plan",
+            "Graphify incremental code index",
+            "Redis cache eviction policy",
+            "Backup encryption rotation schedule",
+            "Docker memory cgroup limits",
+            "MCP stdio framing diagnostics",
+            "SQLite WAL checkpoint interval",
+        ]
+        for i in range(8):
+            BD.act(self.uid, action="add", kind="note", project="skv", title=topics[i])
+        duty = HK.evaluate(self.uid, active_project="skv", state={}, turn_no=1, now=now)
+        self.assertIsNotNone(duty)
+        self.assertTrue(any("board_notes_near_cap" in t for t in duty["triggers"]))
+        self.assertFalse(any(c.get("area") == "profile" for c in duty["candidates"]))
 
     def test_batch_board_cleanup_and_profile_merge_in_one_call(self):
         BD.act(self.uid, action="add", kind="folder", project="skv", title="SKV")

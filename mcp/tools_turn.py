@@ -8,7 +8,6 @@ from typing import Any, Optional, Union
 
 _HAD_FIRST_TURN = contextvars.ContextVar("skv_mcp_had_first_turn", default=False)
 _DUP_STEP1 = contextvars.ContextVar("skv_mcp_dup_step1", default=False)
-STEP1_NEXT = "draft, run the self_check, then turn(user_message, draft). The code comes after saving."
 
 
 def bind(ns):
@@ -740,8 +739,9 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 "t": _now_ctx,
                 "consumed": False,
             })
+        from app.rest_turn import HALF_SEAL_NEXT as _half_next, half_seal as _half_seal
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
-                       **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": STEP1_NEXT, **_rsx})
+                       **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "next": _half_next, **_rsx})
         if not _single:
             try:
                 # Step 1 is the counted turn: refresh tw.last_turn without advancing last_ref.

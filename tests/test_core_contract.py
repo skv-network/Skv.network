@@ -51,13 +51,43 @@ def _events(path, n, raw_for):
 class TestCoreContract(unittest.TestCase):
     def test_a_two_step_seal_and_single_call_format(self):
         preview = half_seal(12)
-        self.assertEqual(preview, SEAL_FMT.format(n=12))
-        self.assertNotIn("·", preview.split("|")[1])
-        self.assertIn("The code comes after saving.", HALF_SEAL_NEXT)
-        self.assertIn("The code comes after saving.", tools_turn.STEP1_NEXT)
+        self.assertEqual(preview, "🔐 SKV | #012·!!!! | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]")
+        self.assertIn("·!!!!", preview)
+        self.assertIn("The code comes after the second turn.", HALF_SEAL_NEXT)
+        self.assertFalse(hasattr(tools_turn, "STEP1_NEXT"))
         full = saved_seal(12, "ab12")
         self.assertIn("·ab12", full)
         self.assertIn("·{c}", SEAL_CODE_FMT)
+
+    def test_a2_mcp_step1_returns_half_seal_with_bangs(self):
+        from unittest import mock
+
+        import mcp_skv  # binds mcp_skv helpers into tools_turn
+
+        tt = tools_turn
+
+        def fake_req(method, path, body=None, params=None, **kw):
+            if str(path).startswith("/turn") and method == "POST":
+                return {"mode": "context", "facts": [], "cubes": [], "self_check": []}
+            return {}
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ, {"SKV_TURN_PACK_DB": os.path.join(td, "pack.db"), "SKV_METADATA_DIR": td}), \
+             mock.patch.object(tt, "_not_installed_reply", return_value=None), \
+             mock.patch.object(tt, "_board_gate", return_value=None), \
+             mock.patch.object(tt, "_turn_hits", return_value=("nginx port", [])), \
+             mock.patch.object(tt, "_req", side_effect=fake_req), \
+             mock.patch.object(tt, "_board_paint", side_effect=lambda payload, *a, **kw: payload), \
+             mock.patch.object(tt, "_topics_chat", return_value=False), \
+             mock.patch.object(tt, "_caller_id", return_value="gb91_test_user"), \
+             mock.patch.object(mcp_skv, "_caller_id", return_value="gb91_test_user"), \
+             mock.patch.object(tt, "_last_seal", return_value=11):
+            raw = tt.turn(user_message="Which port does nginx use on this host?", search_as="nginx port")
+        out = json.loads(raw) if isinstance(raw, str) else raw
+        self.assertEqual(out.get("mode"), "context")
+        self.assertIn("·!!!!", out.get("next_seal") or "")
+        self.assertEqual(out.get("next_seal"), half_seal(int((out.get("next_seal") or "#0").split("#")[1].split("·")[0])))
+        self.assertEqual(out.get("next"), HALF_SEAL_NEXT)
 
     def test_b_l1_duty_carries_15_whole_turns_instruction_and_letter(self):
         fd, path = tempfile.mkstemp(suffix=".db")

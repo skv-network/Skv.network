@@ -27,13 +27,16 @@ SEAL_CODE_FMT = "🔐 SKV | #{n:03d}·{c} | [READ ✓] [VERIFY ✓] [CORRECT ✓
 SEAL_FMT = "🔐 SKV | #{n:03d} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
 HALF_SEAL_NEXT = (
     "write the draft, run the self_check, then call turn again with user_message and draft. "
-    "The code comes after saving."
+    "The code comes after the second turn."
 )
 
 
+HALF_SEAL_FMT = "🔐 SKV | #{n:03d}·!!!! | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+
+
 def half_seal(n):
-    """Step-1 seal: the number only. The code is issued after the draft is saved."""
-    return SEAL_FMT.format(n=int(n))
+    """Step-1 seal: the number, and !!!! where the code goes. The code is issued after the second turn."""
+    return HALF_SEAL_FMT.format(n=int(n))
 
 
 def saved_seal(n, code):

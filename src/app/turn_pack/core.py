@@ -1952,18 +1952,12 @@ def _finish(resp, ctx):
             else:
                 _hk.note_rejected(resp)
         elif user and not _is_step2 and not _is_second_turn:
-            _l2_done = bool(
-                str(ctx.get("l2_summary") or "").strip()
-                or resp.get("l2_closed")
-                or ("l2" in (resp.get("saved_parts") or []))
-            )
             _hk_duty = _hk.evaluate(
                 user,
                 active_project=str(ctx.get("active_project") or resp.get("active_project") or ""),
                 chain_id=str(ctx.get("chain") or ""),
                 state=st,
                 turn_no=turn_no,
-                l2_cycle=_l2_done,
                 now=ctx.get("now"),
             )
             if _hk_duty:
