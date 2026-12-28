@@ -86,7 +86,8 @@ class TestTurnNoCompact(unittest.TestCase):
             self.assertTrue(mem.get("hits"))
             body = mem["hits"][0].split("] ", 1)[1]
             self.assertGreaterEqual(len(body), 200)
-            self.assertLessEqual(len(body), MM.HIT_SNIPPET_CHARS)
+            self.assertIn("final conclusion at the end of the paragraph.", body)
+            self.assertFalse(body.endswith("…"))
             self.assertNotIn("[cut]", body)
 
 

@@ -13,6 +13,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from app import duty_now
+from app import memory_merge
 from app import search_pack
 from app.cube_suggest import filter_turn_cubes
 from app.search_v2 import _snippet
@@ -260,6 +261,32 @@ class ContextCoverTests(unittest.TestCase):
         with mock.patch("app.profile.stored_tz", return_value="UTC"):
             utc = format_event_time("acct", "2026-12-27 21:25:00")
         self.assertTrue(utc.startswith("2026-12-27 21:25:00"), utc)
+
+    def test_turn_memory_hits_keep_parent_and_sentences_whole(self):
+        parent = "L2 27.12 " + ("сниппеты блока. " * 80)
+        self.assertGreater(len(parent), 1000)
+        mem, _, alias = memory_merge.build_memory(
+            facts=[{"event_id": "ch::remember_1798411040404702539", "time": "2026-12-27", "score": 0.8, "fact": parent}],
+            query="сниппеты",
+        )
+        line = mem["hits"][0]
+        self.assertIn("remember_1798411040404702539", line)
+        self.assertTrue(line.endswith(parent.strip()[-20:]))
+        self.assertNotIn("…", line)
+        self.assertNotIn("[cut]", line)
+        self.assertNotIn("...", line)
+        self.assertEqual(alias[0]["fact"], parent.strip())
+        sentences = "Alpha one stays here. Beta two is quiet. The proxy token lives in this center sentence."
+        mem2, _, _ = memory_merge.build_memory(
+            facts=[{"event_id": "ch::ev_raw", "time": "2026-12-27", "score": 0.4, "fact": sentences}],
+        )
+        self.assertTrue(mem2["hits"][0].endswith(sentences))
+        budgeted, _, _ = memory_merge.build_memory(
+            facts=[{"event_id": "ch::ev_raw", "time": "2026-12-27", "score": 0.4, "fact": parent}],
+            line_chars=130,
+        )
+        self.assertLessEqual(len(budgeted["hits"][0]), 130)
+        self.assertTrue(budgeted["hits"][0].endswith("…"))
 
     def test_long_turn_query_can_still_match_a_cube(self):
         pool = [

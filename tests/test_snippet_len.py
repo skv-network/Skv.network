@@ -18,10 +18,10 @@ class TestTurnHitSnippet(unittest.TestCase):
         mem, _, _ = MM.build_memory(
             facts=[{"event_id": "u1::remember_1", "time": "2026-12-12", "score": 1.0, "fact": fact}])
         body = mem["hits"][0].split("] ", 1)[1]
-        self.assertEqual(len(body), MM.HIT_SNIPPET_CHARS)
-        self.assertEqual(MM.HIT_SNIPPET_CHARS, 240)
-        self.assertTrue(body.endswith("…"))
-        self.assertGreater(len(body), 100)
+        self.assertEqual(body, fact.strip())
+        self.assertGreater(len(body), MM.HIT_SNIPPET_CHARS)
+        self.assertFalse(body.endswith("…"))
+        self.assertNotIn("[cut]", body)
 
     def test_explicit_line_budget_still_bounds_the_whole_line(self):
         fact = "слово " * 80

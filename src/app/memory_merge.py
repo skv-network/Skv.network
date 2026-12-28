@@ -53,7 +53,8 @@ def _qa_lead_answer(s, q_chars=40):
     return a
 
 
-# Text after the [mN ev:…] header. The old whole-line budget of 130 left about 80–100 characters.
+# Old body cap. Default turn hits are no longer cut to this.
+# An explicit line_chars budget still clips.
 HIT_SNIPPET_CHARS = 240
 
 
@@ -236,13 +237,13 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
             rec["sev"],
             (" " + rec["date"]) if rec["date"] else "",
         )
-        if line_chars is None:
-            avail = HIT_SNIPPET_CHARS
-        else:
-            avail = max(16, int(line_chars) - len(head))
         body = rec["text"]
-        if len(body) > avail:
-            body = body[: max(1, avail - 1)].rstrip() + "…"
+        # Turn memory.hits (line_chars unset) keeps the parent summary or the
+        # 3-sentence window whole. An explicit line budget still clips.
+        if line_chars is not None:
+            avail = max(16, int(line_chars) - len(head))
+            if len(body) > avail:
+                body = body[: max(1, avail - 1)].rstrip() + "…"
         hits.append(head + body)
         if len(alias_facts) < 3:
             alias_facts.append({
