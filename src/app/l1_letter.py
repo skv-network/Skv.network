@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 _PENDING = contextvars.ContextVar("skv_l1_letter", default=None)
 
 MAX_POINTS = 5
-MAX_POINT_CHARS = 220
 CLOSE_STATUSES = ("done", "carried", "dropped")
 
 LETTER_HOW = (
@@ -56,7 +55,7 @@ def parse_letter(raw):
             if st in CLOSE_STATUSES:
                 close.append(st)
             if text:
-                points.append(text[:MAX_POINT_CHARS])
+                points.append(text)
         else:
             text = str(item or "").strip()
             low, _, rest = text.partition(":")
@@ -64,7 +63,7 @@ def parse_letter(raw):
                 close.append(low.strip().lower())
                 continue
             if text:
-                points.append(text[:MAX_POINT_CHARS])
+                points.append(text)
         if len(points) >= MAX_POINTS:
             break
     return points[:MAX_POINTS], close

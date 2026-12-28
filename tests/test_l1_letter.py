@@ -33,6 +33,21 @@ class LetterStore(unittest.TestCase):
         self.assertEqual(pts, ["next focus"])
         self.assertEqual(close, ["done", "carried"])
 
+    def test_long_point_survives_whole(self):
+        """GB-95: no length cap on a letter point (owner decision); only the 5-point cap stays."""
+        long_a = "длинный пункт письма " + ("подробность " * 60)
+        long_b = "second long point " + ("detail " * 90)
+        self.assertGreater(len(long_a), 600)
+        self.assertGreater(len(long_b), 600)
+        pts, _ = L.parse_letter([long_a, {"text": long_b}])
+        self.assertEqual(pts, [long_a.strip(), long_b.strip()])
+        L.save(self.uid, actor="grok-bot", chain="ch1", l1_sid="s-long", letter=[long_a, long_b], turn_no=5)
+        r = {}
+        L.attach(r, self.uid, actor="grok-bot", chain="ch1", turn_no=6, is_step1=True)
+        self.assertEqual([p["text"] for p in r["letter_from_past"]["points"]], [long_a.strip(), long_b.strip()])
+        prev = L.prev_for_package(self.uid, actor="grok-bot", chain="ch1")
+        self.assertEqual([p["text"] for p in prev["points"]], [long_a.strip(), long_b.strip()])
+
     def test_save_and_show_first_then_fifth(self):
         L.save(self.uid, actor="grok-build", chain="ch1", l1_sid="s1",
                letter=["unfinished X", "risk Y"], turn_no=10)
