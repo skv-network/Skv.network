@@ -1435,7 +1435,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": h.get("summary") or ""} for h in hits if _sid(h["event_id"]) != own]
         cubes = []
         try:
-            if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
+            # GB-90: a short ack ("Ок") still searches cubes when the agent gave a real search_as topic.
+            try:
+                from app.cube_query import cube_turn_query as _ctq_gate
+                _cube_topic = bool(_ctq_gate("", search_as))
+            except Exception:
+                _cube_topic = False
+            if (q or _cube_topic) and (_cube_topic or not _is_low(user_message)) and not _topics_chat():   # chat mode skips the work-only cube search
                 try:
                     from app.cube_query import cube_turn_query as _cube_turn_query
                     _cq_src = _cube_turn_query(q, search_as)

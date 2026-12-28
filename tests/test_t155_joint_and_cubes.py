@@ -325,3 +325,14 @@ class TestCubeTurnQueryAndReasoning(unittest.TestCase):
         self.assertEqual(self._translate_with({"content": "small server out of memory", "reasoning": 'x "ignored phrase here"'}),
                          "small server out of memory")
         self.assertEqual(self._translate_with({"content": "", "reasoning": 'только "русский текст тут"'}), "")
+
+    def test_short_ack_with_search_as_still_searches_cubes(self):
+        from app.cube_query import cube_turn_query
+        # "Ок" is a low ack: the cube block must still run when search_as names a topic.
+        self.assertTrue(cube_turn_query("", "VPS out of memory OOM crash server RAM"))
+        self.assertFalse(cube_turn_query("", "-"))
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("mcp/tools_turn.py", "src/app/rest_turn.py"):
+            src = (root / rel).read_text(encoding="utf-8")
+            self.assertIn("(_cube_topic or not _is_low(user_message))", src, rel)
+            self.assertNotIn("if q and not _is_low(user_message) and not _topics_chat()", src, rel)
