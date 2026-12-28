@@ -309,7 +309,7 @@ async def _guardian_l1_memory_impl(req: MemoryRequest, buffer: ChronoBufferV77Ul
         topics = [r[0] for r in _c.execute("SELECT topic FROM summary_l1 WHERE topic IS NOT NULL GROUP BY topic HAVING COUNT(*) > 1 LIMIT 3")]
         _c.close()
         if raw_n >= 8 and l1_n * 12 < raw_n:
-            reminders += "MISSED? L1 summary — raw waiting; L1 5–7% of batch (MCP: turn(l1_summary=, source_event_ids=); REST: /remember l1_summary).\n"
+            reminders += "MISSED? L1 summary — raw waiting; L1 at most 5% of batch, code fences excluded (MCP: turn(l1_summary=, source_event_ids=); REST: /remember l1_summary).\n"
         if l1_n >= 3 and l2_n == 0:
             reminders += "MISSED? L2 summary — ~5% of L1 (MCP: turn(l2_summary=); REST: /remember l2_map).\n"
         if topics:

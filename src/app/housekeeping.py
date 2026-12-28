@@ -280,6 +280,38 @@ def note_rejected(resp):
     return resp
 
 
+def strip_accepted_badge(resp):
+    """Drop [CLEAN ✗] after an accepted cleanup ack. A rejected ack keeps the mark."""
+    if not isinstance(resp, dict):
+        return resp
+    if resp.get("housekeeping_note") == "не засчитано" or not resp.get("housekeeping_ack"):
+        return resp
+    seal = resp.get("seal")
+    if isinstance(seal, str) and seal and "[CLEAN ✗]" in seal:
+        resp["seal"] = seal.replace(" [CLEAN ✗]", "").replace("[CLEAN ✗]", "").rstrip()
+    guide = resp.get("guidance")
+    if isinstance(guide, dict):
+        for bucket in ("mandatory", "optional"):
+            lines = guide.get(bucket)
+            if not isinstance(lines, list):
+                continue
+            kept = []
+            for line in lines:
+                text = str(line or "")
+                low = text.lower()
+                if "[CLEAN ✗]" in text or "housekeeping overdue" in low:
+                    continue
+                kept.append(line)
+            if bucket == "mandatory" and not kept:
+                kept = ["save turn: answer and end with the server seal"]
+            guide[bucket] = kept
+    step = str(resp.get("next_step") or "")
+    low = step.lower()
+    if "accepted" not in low and ("[CLEAN ✗]" in step or low.startswith("close duty housekeeping")):
+        resp["next_step"] = "HOUSEKEEPING accepted."
+    return resp
+
+
 def handle_ack(duty, state, turn_no=0, cooldown_turns=COOLDOWN_TURNS, now=None, before=None, after=None):
     """Ack cleanup_ok / clean_ok / housekeeping_ok.
 

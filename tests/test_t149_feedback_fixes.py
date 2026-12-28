@@ -186,7 +186,7 @@ class T149FeedbackFixesTests(unittest.TestCase):
             # Cross-language vector fallback (Russian query -> English cube with strong vector score)
             raw_xlang = {
                 "results": [
-                    {"cube_id": "cube_en1", "title": "harvesting and authoring cubes", "topic": "cubes", "content": "Turn rework into compact cubes", "score": 0.72},
+                    {"cube_id": "cube_en1", "title": "harvesting and authoring cubes", "topic": "cubes", "content": "Turn rework into compact cubes", "vector_score": 0.72},
                 ]
             }
             ranked_x = m._rank_cubes("как писать кубы опыта", raw_xlang)

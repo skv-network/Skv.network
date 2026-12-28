@@ -816,7 +816,7 @@ def _import_cfg():
 
 
 
-_L1_SYSTEM = "You write long-term memory for an AI agent: an L1 summary of one stretch of a user's conversations with AI agents. This is an import of old chats. Output STRICT JSON only (no prose, no code fences) with keys: topic: 1-3 lowercase words joined by underscores (e.g. skv_memory); summary: chronological STAGES, one per line, each 'STAGE n: done ...; decided ...; outcome ...' (only what happened in the text), final line 'OPEN: ...' if tasks remain; about 5-8 percent of the input; in the language of the dialogue; keep names, numbers, codes, file names exactly; critical: 0-3 lasting facts the agent must always remember: decisions taken, standing rules, agreements, names and roles of people other than the user, account or project facts; each fact specific (the concrete value: number, name, setting, decision). Not plans, opinions, general knowledge, dates alone or links alone; not trivial facts (who the user is, that the user leads the project, that a rule exists or is mandatory). Empty list if none; sensitive: exact strings from the text that are real secrets (passwords, private API keys, tokens, card numbers, private codes). Public keys (ssh-ed25519/ssh-rsa), IPs, domains and emails are NOT secrets. Empty list if none. Never copy a secret into summary or critical. Use only facts present in the text. Never invent."
+_L1_SYSTEM = "You write long-term memory for an AI agent: an L1 summary of one stretch of a user's conversations with AI agents. This is an import of old chats. Output STRICT JSON only (no prose, no code fences) with keys: topic: 1-3 lowercase words joined by underscores (e.g. skv_memory); summary: chronological STAGES, one per line, each 'STAGE n: done ...; decided ...; outcome ...' (only what happened in the text), final line 'OPEN: ...' if tasks remain; at most 5 percent of the input, code fences excluded; Do not copy code into L1: write what changed + file/function + commit hash; code lives in git; in the language of the dialogue; keep names, numbers, codes, file names exactly; critical: 0-3 lasting facts the agent must always remember: decisions taken, standing rules, agreements, names and roles of people other than the user, account or project facts; each fact specific (the concrete value: number, name, setting, decision). Not plans, opinions, general knowledge, dates alone or links alone; not trivial facts (who the user is, that the user leads the project, that a rule exists or is mandatory). Empty list if none; sensitive: exact strings from the text that are real secrets (passwords, private API keys, tokens, card numbers, private codes). Public keys (ssh-ed25519/ssh-rsa), IPs, domains and emails are NOT secrets. Empty list if none. Never copy a secret into summary or critical. Use only facts present in the text. Never invent."
 _L1_ECHO = ('"..."', "STAGE n:", "lowercase words joined")
 
 _STOP = set("""
@@ -1090,8 +1090,12 @@ def _one_l1(db, user_id, source, n, parts, from_rowid=None, to_rowid=None, cfg=N
             return old[0]
     except Exception:
         pass
-    _wlen = sum(len(p) for p in parts)
-    _target = max(250, int(_wlen * 0.06))
+    try:
+        from app.task_cubes import strip_fences as _strip_fences
+        _wlen = len(_strip_fences("\n---\n".join(parts)))
+    except Exception:
+        _wlen = sum(len(p) for p in parts)
+    _target = max(250, int(_wlen * 0.05))
     prompt = (f"Window: {_wlen} characters; summary about {_target} characters.\n\n" + "\n---\n".join(parts))
     try:
         data = _l1_parse(_polza(prompt, system=_L1_SYSTEM, max_tokens=min(1800, 500 + _target // 2), model=_route_cfg(cfg).get("l1_model")))

@@ -1169,7 +1169,7 @@ def _strip_carried_badges(resp, shown_kind, accepted_kind):
     """Red L1/L2 marks only while that packet is on this response and still open.
 
     A quiet pace window and an accepted close leave no carried mark.
-    [CLEAN ✗] is untouched.
+    [CLEAN ✗] stays unless this response already accepted a cleanup ack.
     """
     if not isinstance(resp, dict):
         return
@@ -1349,6 +1349,11 @@ def apply(resp, ctx=None):
             ctx["state"].update(state)
         _acc = str(result.get("kind") or "") if accepted else ""
         _strip_carried_badges(resp, "", _acc)
+        try:
+            from app.housekeeping import strip_accepted_badge as _strip_clean
+            _strip_clean(resp)
+        except Exception:
+            pass
         return resp
     items = collect(resp, state)
     if accepted:
@@ -1463,4 +1468,9 @@ def apply(resp, ctx=None):
         ctx["state"].update(state)
     _acc = str(result.get("kind") or "") if accepted else ""
     _strip_carried_badges(resp, _shown_level(resp), _acc)
+    try:
+        from app.housekeeping import strip_accepted_badge as _strip_clean
+        _strip_clean(resp)
+    except Exception:
+        pass
     return resp

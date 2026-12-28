@@ -121,7 +121,8 @@ def clean_draft_rows(rows):
 def deterministic_draft(rows, level=1, raw_chars=None, uncapped=False):
     """L1 from cleaned draft lines. L2 is a date label plus the first sentence.
 
-    Trim to about 6% only when raw_chars is set and the draft is longer than that.
+    Trim to at most 5% only when raw_chars is set and the draft is longer than that.
+    raw_chars is the fence-stripped raw length (``` blocks already excluded).
     Short draft_summary lines are already the compression, so they are not shrunk
     further. uncapped=True keeps every line: the L1 duty draft is the raw turns.
     No model call.
@@ -157,7 +158,7 @@ def deterministic_draft(rows, level=1, raw_chars=None, uncapped=False):
         total = 0
     if not uncapped:
         if total > 40:
-            cap = max(40, int(total * 0.06))
+            cap = max(40, int(total * 0.05))
             if len(body) > cap:
                 body = body[:cap].rstrip()
         if len(body) > 800:
@@ -1399,7 +1400,7 @@ def _settle(resp, ctx, db, user, session, turn_no):
     rows = rows_for_draft(resp, ctx, db, user, session, scope=scope)
     _quiet_l2(resp, ctx, db, user, session, rows, scope=scope)
     draft = draft_text(texts, 1, rows=rows, raw_chars=ctx.get("raw_chars"))
-    # The duty draft is the whole batch. The 6% / 800-char helper stays for
+    # The duty draft is the whole batch. The 5% / 800-char helper stays for
     # callers that pass raw_chars and want a short extract.
     full = deterministic_draft(rows, 1, uncapped=True) if rows else ""
     shown = full or draft

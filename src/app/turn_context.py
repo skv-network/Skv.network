@@ -504,8 +504,23 @@ def agent_key(token):
     return "a" + hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+_CHAIN = contextvars.ContextVar("skv_gloss_chain", default="")
+
+
 def set_agent(token):
     _AGENT.set(agent_key(token))
+
+
+def current_agent():
+    return _AGENT.get() or ""
+
+
+def set_chain(chain):
+    _CHAIN.set(str(chain or "").strip())
+
+
+def current_chain():
+    return _CHAIN.get() or ""
 
 
 def gloss_revise_reason():

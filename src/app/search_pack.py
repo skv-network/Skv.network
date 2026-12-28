@@ -351,7 +351,12 @@ def _sentences(text):
 
 
 def sentence_window(text, query=""):
-    """1 sentence before the match, then the match and the next sentence. Whole sentences."""
+    """Up to 3 whole sentences around the best match.
+
+    A match on the first sentence takes that sentence and the next two.
+    A match on the last sentence takes the two before it and the match.
+    A middle match takes one before, the match, and one after.
+    """
     parts = _sentences(text)
     if not parts:
         return str(text or "").strip()
@@ -365,12 +370,12 @@ def sentence_window(text, query=""):
             n = len(q & words)
             if n > best_n:
                 best, best_n = i, n
-    chosen = []
-    if best > 0:
-        chosen.append(parts[best - 1])
-    chosen.append(parts[best])
-    if best + 1 < len(parts):
-        chosen.append(parts[best + 1])
+    if best <= 0:
+        chosen = parts[:3]
+    elif best >= len(parts) - 1:
+        chosen = parts[-3:]
+    else:
+        chosen = parts[best - 1:best + 2]
     return " ".join(chosen)
 
 
@@ -439,6 +444,7 @@ def present_context_hits(uid, hits, query="", limit=CONTEXT_PARENTS):
             item = dict(h)
             item["event_id"] = eid
             item["summary"] = text
+            item["context_id"] = key
             out.append(item)
     finally:
         conn.close()

@@ -58,8 +58,9 @@ PINNED = "Overdue duty "   # prefix of the escalated (pinned) line; other module
 def rule_text(duty):
     """Soft rule: what / when / how it looks. Short, English."""
     return {
-        "l1": "RULE L1: at the start or end of a big task, or when a topic closes, send l1_summary (stages done / decided / outcome, ~5-8% of the raw text) "
-              "+ source_event_ids. Copy every >>> mark; list the user's key ideas as dated facts. When summary_due is set, use the summary_build ready call.",
+        "l1": "RULE L1: at task start, end, or topic close, send l1_summary (done/decided/outcome, <=5% of raw text, fences excluded) "
+              "+ source_event_ids. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git. "
+              "Copy every >>> mark. Use summary_build if summary_due is set.",
         "critical": "RULE critical: when the user states a lasting fact (name, codename, standing rule, decision), send critical=\"<one fact>\" in that turn "
                     "(several: separate with ' | '). Skip passing details.",
         "l2": "RULE L2: after ~10 L1 send l2_summary (topic map: one headline per stage + open items, ~5% of those L1) + source_event_ids + profile_review. "

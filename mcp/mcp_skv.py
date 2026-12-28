@@ -2384,6 +2384,11 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         pass
     if isinstance(o, dict):
         o.pop("_mem_v2_done", None)
+        try:
+            from app.shown_recent import stamp as _stamp_shown
+            _stamp_shown(o)
+        except Exception:
+            pass
         # A single call (draft + search_as, no earlier step 1) must keep the
         # memory hits. Only a real second turn drops the heavy context.
         # finish() puts facts and memory back after shape_second_turn, so this

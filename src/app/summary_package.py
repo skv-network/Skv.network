@@ -110,7 +110,9 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
     return (
         prefix
         + "Read the raw turns below and prev_l1 (for continuity). "
-        "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts. "
+        "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts, "
+        "at most 5%% of the raw text (code fences excluded). "
+        "Do not copy code into L1: write what changed + file/function + commit hash; code lives in git. "
         "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "
         'critical="<fact 1> | <fact 2>". '

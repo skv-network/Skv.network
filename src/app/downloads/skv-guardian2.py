@@ -6,7 +6,7 @@ for non-MCP agents and is draft insurance even with MCP. MCP agents: bootstrap â
   memory_consult -> draft+service lines -> save turn (POST /remember) -> second_look -> cube_vote -> clean answer to the user.
   (MCP agents: turn is the only save tool; answers sent without turn go into the next turn as recap='tNu: ask => answer'.)
 Service lines the agent must write (hidden from the user):
-  L1: <stage summary, only when the guard asks: about every 15 turns; stages = done / decided / outcome; 5-8% of the raw text>
+  L1: <stage summary, only when the guard asks: about every 15 turns; stages = done / decided / outcome; at most 5% of the raw text, code fences excluded. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git.>
   L2: <headlines, rare: after 10 stage L1s; about 5% of L1>
   CRITICAL: <lasting fact, or none>
   SENSITIVE: <exact secret strings from this turn separated by |, or none>
@@ -54,7 +54,7 @@ PROTOCOL CHECKLIST (mandatory order â€” do not dump all MCP tools here):
 
 Run: SKV_KEY=sk_... LLM_KEY=... python3 skv-guardian2.py "<question>" [session_id]
 Every draft must end with hidden service lines, each on its own line:
-  L1: <stage summary, only when the guard asks: about every 15 turns; stages = done / decided / outcome; 5-8% of the raw text>
+  L1: <stage summary, only when the guard asks: about every 15 turns; stages = done / decided / outcome; at most 5% of the raw text, code fences excluded. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git.>
   L2: <headlines, rare: after 10 stage L1s; about 5% of L1>
   CRITICAL: <lasting fact, or none>
   SENSITIVE: <exact secret strings from this turn separated by |, or none>
@@ -172,7 +172,7 @@ def parse(draft, new_ids, need_l1=True, need_l2=False, used_ids=()):
         out["rates"][m.group(1)] = (int(m.group(2)), m.group(3).strip())
     missing = []
     if need_l1 and not out["l1"]:
-        missing.append("L1: <stage summary of the last turns: what was done, what was decided, how it ended; 5-8% of their text>")
+        missing.append("L1: <stage summary of the last turns: what was done, what was decided, how it ended; at most 5% of their text, code fences excluded. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git.>")
     if need_l2 and not out["l2"]:
         missing.append("L2: <headlines of the stages below, about 5% of their L1 text>")
     if out["critical"] is None:
@@ -328,11 +328,23 @@ _since_l1 = {}   # session_id -> turns since last stage L1
 _l1_log = {}     # session_id -> stage L1 texts since the last L2
 
 
-def ratio_issue(summary, source, lo, hi, name):
-    """Length rule: L1 about 5-8% of raw turns, L2 about 5% of L1. Loose bounds (x0.4 .. x2) to avoid nagging."""
+def _plain_source(text):
+    """Same fence pattern as the server (rest_turn / task_cubes). Percent uses this length."""
+    return re.sub(r"```.*?(```|$)", " ", text or "", flags=re.S)
+
+
+def ratio_issue(summary, source, lo, hi, name, ceiling=False):
+    """L1 is a ceiling (hi percent of fence-stripped raw text). L2 keeps a loose band (x0.4 .. x2)."""
+    source = _plain_source(source)
     if not summary or not source or len(source) < 400:
         return None
     r = len(summary) / float(len(source))
+    if ceiling:
+        if r > hi / 100.0:
+            return "%s is too long (%.0f%% of its source; at most %d%%, code fences excluded): keep stages only" % (name, r * 100, hi)
+        if r < lo / 100.0 * 0.4:
+            return "%s is too short (%.1f%% of its source; aim about %d%%): name each stage" % (name, r * 100, hi)
+        return None
     if r > hi / 100.0 * 2:
         return "%s is too long (%.0f%% of its source; aim %d-%d%%): keep stages / headlines only" % (name, r * 100, lo, hi)
     if r < lo / 100.0 * 0.4:
@@ -407,7 +419,7 @@ def ask(message, session_id="guardian2"):
               + "When the task is done and it taught a reusable rule, write a CUBE (not CUBE_NOTHING). An agent's first cubes are its proven skills; if a skill is platform or third-party text, rewrite its method in your own words (never copy verbatim) and publish as carrier=skill.\n"
               + (FULL_STEPS if PROTOCOL == "full" else "")
               + "After the answer add hidden service lines, each on its own line:\n"
-              + ("L1: <STAGE summary of the turns since the last L1 (shown below): chronological stages, each = what was done, what was decided, how it ended; 5-8% of their text>\n" if need_l1 else "")
+              + ("L1: <STAGE summary of the turns since the last L1 (shown below): chronological stages, each = what was done, what was decided, how it ended; at most 5% of their text, code fences excluded. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git.>\n" if need_l1 else "")
               + ("L2: <headlines only for these stages, about 5% of their L1 text>\nSTAGE L1s SINCE LAST L2:\n" + "\n".join(_l1_log.get(session_id, []))[:4000] + "\n" if need_l2 else "")
               + "CRITICAL: <lasting fact or none>\n" + "SENSITIVE: <exact secret strings, | separated, or none>\n"
               + "PROFILE: <JSON list of ops, e.g. [{\"op\":\"add\",\"kind\":\"prohibition|rule|decision|preference|identity\",\"text\":\"<one rule>\",\"scope\":\"global\",\"ev\":[\"this\"]}], when the user stated a lasting rule about how to work with them; else none>\n"
@@ -424,7 +436,7 @@ def ask(message, session_id="guardian2"):
         used = sorted(set(CUBE_ID_ANY.findall(d or "")) & cube_ids - set(new_ids))
         inf, miss = parse(d, new_ids, need_l1, need_l2, used)
         inf["used_cubes"] = used
-        for x in ((ratio_issue(inf["l1"], window_text, 5, 8, "L1") if need_l1 else None),
+        for x in ((ratio_issue(inf["l1"], window_text, 5, 5, "L1", ceiling=True) if need_l1 else None),
                   (ratio_issue(inf.get("l2"), "\n".join(_l1_log.get(session_id, []) + [inf["l1"] or ""]), 3, 7, "L2") if need_l2 else None)):
             if x:
                 miss.append(x)

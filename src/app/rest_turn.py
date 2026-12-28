@@ -191,7 +191,13 @@ def _context_hits(user, q, hits):
     """Parents for this turn only. Ranking already happened. Failures keep the hits."""
     try:
         from app.search_pack import present_context_hits
-        return q, present_context_hits(user or "", hits, query=q or "")
+        rows = present_context_hits(user or "", hits, query=q or "")
+        try:
+            from app.shown_recent import filter_shown
+            rows = filter_shown(rows)
+        except Exception:
+            pass
+        return q, rows
     except Exception:
         return q, hits
 
@@ -1043,6 +1049,8 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
+        from app.shown_recent import begin_step as _begin_shown
+        _begin_shown()
     except Exception:
         pass
     try:
@@ -1351,6 +1359,11 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             pin_last(payload, "next_step")
         except Exception:
             pass
+        try:
+            from app.shown_recent import stamp as _stamp_shown
+            payload = _stamp_shown(payload)
+        except Exception:
+            pass
         return payload
 
     _ack = bool(const_ack) or ("const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()])
@@ -1377,6 +1390,11 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     # ext/hook: the same prompt on another site (or sent again in a new reply) is a NEW turn, not a revision -> hash includes the source
     _um_h = "h:" + hashlib.sha256(((user_message or "") + (("|" + str(source)) if ext_src else "")).encode()).hexdigest()  # state keeps a hash, never the raw text
     _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
+    try:
+        from app import turn_context as _tc_chain
+        _tc_chain.set_chain(_bchain)
+    except Exception:
+        pass
     _ctx_scope = "%s|%s|%s" % (user, _bchain or "", session_id or "rest")
     _ref_pre = str(msg_ref or "").strip()
     from app.turn_layer import STEP1_REF_WINDOW_SEC as _S1_REF_WIN, base_msg_ref as _base_msg_ref, match_step1_marker as _match_s1

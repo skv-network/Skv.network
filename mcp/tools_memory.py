@@ -683,7 +683,7 @@ def memory_remember(
     Always pass query=text + response after every reply (verbatim, user language).
     duty=cube_nothing|vote_nothing + duty_reason when ending a task with nothing to write/rate.
     task_done=true when task finished (then cube or cube_nothing required).
-    critical= lasting fact; l1_summary ~5–8%; l2_map ~5% of L1.
+    critical= lasting fact; l1_summary at most 5% of raw text (code fences excluded; do not copy code); l2_map ~5% of L1.
     Optional cube via cube_topic/cube_rules/cube_essence. Cubes are shared. cube_publish=false is refused and stores nothing.
     Skill-cube: set cube_skill_md + cube_hooks (+ cube_carrier=skill|answer|robotics). Same shelf."""
     body = _uid_body({
@@ -842,7 +842,7 @@ def memory_forget_restore(token: str, user_confirmed: bool = True) -> str:
 
 def memory_import_text(text: str, source: str = "text_import") -> str:
     """Import dialogue/text with topic-window pipeline — POST /import/text.
-    Topic-aware windows; cheap L1/L2 (5–7% / ~5% of L1); routes secrets→vault,
+    Topic-aware windows; cheap L1/L2 (at most 5% / ~5% of L1); routes secrets→vault,
     critical→Critical layer, heavy→Drive queue stub. Separate import:<source> chain."""
     body = _uid_body({"text": text, "source": source or "text_import"})
     return _dumps(_req("POST", "/import/text", body))

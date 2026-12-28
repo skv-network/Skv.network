@@ -53,7 +53,13 @@ def _context_hits(q, hits):
             uid, _chain = _turn_user_and_chain()
         except Exception:
             uid = ""
-        return q, present_context_hits(uid or "", hits, query=q or "")
+        rows = present_context_hits(uid or "", hits, query=q or "")
+        try:
+            from app.shown_recent import filter_shown
+            rows = filter_shown(rows)
+        except Exception:
+            pass
+        return q, rows
     except Exception:
         return q, hits
 
@@ -411,6 +417,8 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
+        from app.shown_recent import begin_step as _begin_shown
+        _begin_shown()
     except Exception:
         pass
     try:
@@ -598,6 +606,11 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     _now_ctx = _time.time()
     _ref_c = str(msg_ref or "").strip()
     _u_sc, _ch_sc = _turn_user_and_chain()
+    try:
+        from app import turn_context as _tc_chain
+        _tc_chain.set_chain(_ch_sc)
+    except Exception:
+        pass
     _ctx_scope = "%s|%s|%s" % (_u_sc or _caller_id() or "", _ch_sc or "", session_id or "mcp")
     _um_h = "h:" + hashlib.sha256((user_message or "").encode()).hexdigest()
     from app.turn_layer import base_msg_ref as _base_msg_ref, match_step1_marker as _match_s1

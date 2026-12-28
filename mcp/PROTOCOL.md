@@ -128,7 +128,7 @@ Tools without a matching V7 route were **not** invented.
 
 ### L1 / L2 quality (write discipline)
 - **Raw** every turn (`turn` saves it; answers sent without turn: `turn recap=` in the next call)
-- **L1** at the start and at the end of a big task, or when a topic closes — about **5–8%** of that raw text, with `source_event_ids`. Not "every 10–15 turns" as the agent's duty.
+- **L1** at the start and at the end of a big task, or when a topic closes — **at most 5%** of that raw text (fenced code excluded), with `source_event_ids`. Do not copy code into L1: write what changed + file/function + commit hash; code lives in git. Not "every 10–15 turns" as the agent's duty.
 - **L2** headlines ≈ **5% of L1** when `summary_due.l2` appears (topic titles, not essays)
 - The server writes a fallback summary only if the agent skips it, about 15 turns after `summary_due`
 - Critical = rare lasting facts (`memory_critical`)

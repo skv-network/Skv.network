@@ -2308,6 +2308,12 @@ def _finish(resp, ctx):
             _hk_seal = str(resp.get("seal") or "")
             if _hk_seal and "[CLEAN ✗]" not in _hk_seal:
                 resp["seal"] = _hk_seal.rstrip() + " [CLEAN ✗]"
+        elif resp.get("housekeeping_ack"):
+            try:
+                from app.housekeeping import strip_accepted_badge as _strip_clean
+                _strip_clean(resp)
+            except Exception:
+                pass
         try:
             from app import drive_files as _df
             _cur_facts = list(resp.get("facts") or []) if isinstance(resp.get("facts"), list) else []

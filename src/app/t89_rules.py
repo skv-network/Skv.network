@@ -193,7 +193,8 @@ def summary_steps(level):
     ]
     if level == 1:
         return [
-            "Write L1 as stages: done / decided / outcome, about 5-8% of the raw text.",
+            "Write L1 as stages: done / decided / outcome, at most 5% of the raw text (code fences excluded).",
+            "Do not copy code into L1: write what changed + file/function + commit hash; code lives in git.",
             "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks.",
             *common,
             "Send it with source_event_ids. The server returns whatever is missing.",
@@ -247,10 +248,10 @@ def summary_build(level=1, draft="", source_event_ids="", material="", today="",
         packet["ok"] = False
         packet["missing"] = ["draft"]
         return packet
-    return {**packet, **summary_check(level, draft, ids, marks, ideas, covered_ids=covered_ids, where=where)}
+    return {**packet, **summary_check(level, draft, ids, marks, ideas, covered_ids=covered_ids, where=where, material=material)}
 
 
-def summary_check(level, draft, source_ids=None, marks=None, ideas=None, covered_ids=None, where=""):
+def summary_check(level, draft, source_ids=None, marks=None, ideas=None, covered_ids=None, where="", material=""):
     """Server check: verbatim marks, source ids, sane size, key ideas present.
 
     An id listed in the source_event_ids parameter counts. It does not also
@@ -264,6 +265,14 @@ def summary_check(level, draft, source_ids=None, marks=None, ideas=None, covered
         missing.append("size: shorter than %d characters" % lo)
     if len(text) > hi:
         missing.append("size: longer than %d characters" % hi)
+    if level == 1 and material:
+        try:
+            from app.task_cubes import strip_fences
+            raw = strip_fences(material)
+        except Exception:
+            raw = str(material or "")
+        if len(raw) >= 400 and len(text) > int(len(raw) * 0.05):
+            missing.append("size: longer than 5% of the raw text (code fences excluded)")
     for mark in marks or []:
         if mark not in text:
             missing.append("mark: " + mark)

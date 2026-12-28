@@ -30,7 +30,7 @@ MAIN PATH = one turn call per user message. memory_consult / second_look / remem
 
 MEMORY:
 - Search queries in English; keep names/rare terms as-is. Raw remember text = user language.
-- L1 ~5–7% of a closed batch (not every line). L2 ~5% of L1. Critical = rare lasting facts.
+- L1 at most 5% of a closed batch, code fences excluded (not every line). Do not copy code into L1: write what changed + file/function + commit hash; code lives in git. L2 ~5% of L1. Critical = rare lasting facts.
 - Named sk_ key = one chain. Write only to your own chain.
 
 SEAL (every response): copy it from turn, e.g. 🔐 SKV | #068·a3f9 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]. The code after the number is made by the server; never draw, change or renumber a seal. A seal without a turn call is a violation.

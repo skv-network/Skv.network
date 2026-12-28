@@ -64,12 +64,21 @@ def detect(l1, l1_task=""):
     return out
 
 
+# Same fence pattern as rest_turn._real_cites. L1 percent uses the stripped length.
+_FENCE_RE = re.compile(r"```.*?(```|$)", re.S)
+
+
+def strip_fences(text):
+    """Drop fenced code blocks (```...```). The raw length for an L1 percent excludes them."""
+    return _FENCE_RE.sub(" ", text or "")
+
+
 # ---------------- scrub ----------------
 def scrub_text(text, sensitive=None):
     """Anonymize for the shared pool: code, secrets, emails, phones, cards, ips, paths, hosts, ids. Returns clean text."""
     t = text or ""
     t = _TASKNO.sub(" ", t)
-    t = re.sub(r"```.*?(```|$)", " [code] ", t, flags=re.S)
+    t = _FENCE_RE.sub(" [code] ", t)
     t = re.sub(r"`[^`\n]{10,}`", "[code]", t)
     t = "\n".join("[code]" if _CODE_LINE.match(ln) else ln for ln in t.splitlines())
     from app import secret_scrub

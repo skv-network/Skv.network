@@ -219,6 +219,13 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
         except Exception:
             pass
     chosen = ranked[:max_hits]
+    # Auto turn list only. Drop ids shown in the previous 3 steps.
+    # Do not pull the next row from `ranked`: the list just gets shorter.
+    try:
+        from app.shown_recent import filter_shown
+        chosen = filter_shown(chosen)
+    except Exception:
+        pass
 
     hits = []
     short_map = {}
