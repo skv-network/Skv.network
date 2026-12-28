@@ -88,7 +88,12 @@ def _translate(text: str) -> str:
             print(f"[cube_query] translate http {r.status_code}", flush=True)
             return ""
         d = r.json()
-        content = ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        msg = ((d.get("choices") or [{}])[0].get("message") or {})
+        content = msg.get("content") or ""
+        if not content.strip():
+            # Some models spend max_tokens on reasoning and leave content empty:
+            # the translation is then the last quoted English phrase in reasoning.
+            content = _translation_from_reasoning(msg.get("reasoning") or "")
         line = content.strip().strip('"').strip("«»")
         line = line.splitlines()[0].strip() if line else ""
         line = re.sub(r"^(translation|english)\s*:\s*", "", line, flags=re.I).strip()
@@ -106,3 +111,35 @@ def _translate(text: str) -> str:
     except Exception as e:
         print(f"[cube_query] translate skipped: {type(e).__name__}", flush=True)
         return ""
+
+
+def _translation_from_reasoning(text: str) -> str:
+    """Best-effort English translation from a reasoning trace; "" when unsure."""
+    t = str(text or "")
+    cands = re.findall(r'"([^"\n]{3,240})"', t)
+    m = re.search(r'"([^"\n]{3,240})$', t.strip())
+    if m:
+        cands.append(m.group(1))
+    eng = [c.strip() for c in cands
+           if len(_LAT.findall(c)) >= 3 and len(_CYR.findall(c)) * 2 <= len(_LAT.findall(c))
+           and "translate" not in c.lower()]
+    if eng:
+        return eng[-1]
+    lines = [x.strip() for x in t.strip().splitlines() if x.strip()]
+    last = lines[-1] if lines else ""
+    if last and not _CYR.search(last) and len(last) <= 200 and not last.endswith(":"):
+        return last
+    return ""
+
+
+def cube_turn_query(q, search_as) -> str:
+    """Text for the automatic cube search in turn: the agent's search_as topic when
+    it is a real one (not empty, not "-"), otherwise the turn query q."""
+    try:
+        from app.turn_context import forms
+        picked = [x for x in forms(search_as) if x.strip() and x.strip() != "-"]
+    except Exception:
+        picked = []
+    if picked:
+        return " ".join(picked)[:200]
+    return q or ""

@@ -1436,7 +1436,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         cubes = []
         try:
             if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
-                cd = _req(key, "GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
+                try:
+                    from app.cube_query import cube_turn_query as _cube_turn_query
+                    _cq_src = _cube_turn_query(q, search_as)
+                except Exception:
+                    _cq_src = q
+                cd = _req(key, "GET", "/api/cubes/search", params={"query": (_cq_src or q)[:200]}, base=SITE)
                 from app.cube_suggest import filter_turn_cubes as _filter_turn_cubes
                 raw_results = ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []
                 cube_q = (cd.get("cube_query") if isinstance(cd, dict) else None) or q

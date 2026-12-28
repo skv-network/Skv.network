@@ -1,4 +1,5 @@
 """T155 targeted tests: Joint Projects UI & routes + Cube turn filtering, truncation & cleanup script."""
+import unittest
 import ast
 import sqlite3
 import sys
@@ -256,3 +257,71 @@ def test_cleanup_noisy_cubes_script(tmp_path):
     second = cnc.run_cleanup(str(db), apply=True)
     assert second["to_archive_count"] == 0
     assert second["updated_count"] == 0
+
+
+class TestCubeTurnQueryAndReasoning(unittest.TestCase):
+    """GB-90: cubes were always empty. turn searched cubes with the Russian
+    user_message instead of the English search_as, and the translator left
+    content empty (text went to reasoning)."""
+
+    OOM = "small VPS keeps hitting OOM out of memory; leftover long-running processes from old agent or CLI sessions; how to free memory on the server"
+    RU = "Кубыиопыта посмотри что есть и попробуй сделать терн по теме,"
+
+    def _pool(self):
+        return [{
+            "cube_id": "cube_615ceb374857", "kind": "lifehack", "status": "community",
+            "topic": "Skill: fix OOM on a small VPS by reaping leftover agent and tool processes",
+            "essence": "When a small VPS keeps hitting OOM, first look for leftover long-running processes from old agent or CLI sessions before buying RAM or tuning the app.",
+            "content": "Confirm OOM, list processes by RSS, stop stale ones safely.",
+        }]
+
+    def test_russian_message_with_english_search_as_returns_matching_cube(self):
+        from app.cube_query import cube_turn_query
+        from app.cube_suggest import filter_turn_cubes
+        sent = cube_turn_query(self.RU, self.OOM)
+        self.assertEqual(sent, self.OOM)
+        got = filter_turn_cubes(self._pool(), sent, raw_query=self.RU, limit=3)
+        self.assertEqual([c["cube_id"] for c in got], ["cube_615ceb374857"])
+        # Without search_as the Russian message alone does not match the English cube.
+        self.assertEqual(filter_turn_cubes(self._pool(), cube_turn_query(self.RU, "-"), raw_query=self.RU, limit=3), [])
+
+    def test_cube_turn_query_falls_back_when_search_as_missing_or_dash(self):
+        from app.cube_query import cube_turn_query
+        self.assertEqual(cube_turn_query("abc", ""), "abc")
+        self.assertEqual(cube_turn_query("abc", "-"), "abc")
+        self.assertEqual(cube_turn_query("abc", None), "abc")
+        self.assertEqual(cube_turn_query("abc", ["-", "topic words"]), "topic words")
+
+    def test_turn_paths_use_cube_turn_query(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("mcp/tools_turn.py", "src/app/rest_turn.py"):
+            src = (root / rel).read_text(encoding="utf-8")
+            self.assertIn("cube_turn_query", src, rel)
+            self.assertNotIn('"/api/cubes/search", params={"query": q[:200]}', src, rel)
+
+    def _translate_with(self, message):
+        import app.cube_query as cq
+        from app import security
+
+        class R:
+            status_code = 200
+            def json(self):
+                return {"choices": [{"message": message}]}
+
+        orig = security.polza_post
+        security.polza_post = lambda *a, **k: R()
+        try:
+            return cq._translate("на маленьком сервере кончается память")
+        finally:
+            security.polza_post = orig
+
+    def test_translate_reads_reasoning_when_content_empty(self):
+        reasoning = ('The phrase is "на маленьком сервере кончается память" which means '
+                     '"on a small server, memory is running out" or "the small server is running out of memory."')
+        self.assertEqual(self._translate_with({"role": "assistant", "content": "", "reasoning": reasoning}),
+                         "the small server is running out of memory.")
+
+    def test_translate_prefers_content_and_keeps_latin_check(self):
+        self.assertEqual(self._translate_with({"content": "small server out of memory", "reasoning": 'x "ignored phrase here"'}),
+                         "small server out of memory")
+        self.assertEqual(self._translate_with({"content": "", "reasoning": 'только "русский текст тут"'}), "")

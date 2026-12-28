@@ -673,7 +673,12 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                     from app.cube_suggest import filter_turn_cubes as _filter_turn_cubes, is_turn_noise_cube as _is_noise, format_turn_essence as _fmt_ess
                 except Exception:
                     _filter_turn_cubes = None
-                cd = _req("GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
+                try:
+                    from app.cube_query import cube_turn_query as _cube_turn_query
+                    _cq_src = _cube_turn_query(q, search_as)
+                except Exception:
+                    _cq_src = q
+                cd = _req("GET", "/api/cubes/search", params={"query": (_cq_src or q)[:200]}, base=SITE)
                 if isinstance(cd, dict) and isinstance(cd.get("results"), list):
                     _cube_q = cd.get("cube_query") or q
                     rk = _rank_cubes(_cube_q, cd)
