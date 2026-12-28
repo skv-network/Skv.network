@@ -94,7 +94,7 @@ def format_l1_turn_text(raw_body: str, ev_agent: str = "") -> str:
 
 OPEN_TAILS_HOW = (
     "First close each point of the previous letter: done / carried / dropped, then write a new letter "
-    "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — unfinished promises, "
+    "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — unfinished promises, logic check / possibly better solution, "
     "risks/security, user rules from these 15 steps, focus for the next ~15). "
     "Nothing forgotten vs board/tails: OPEN_TAILS: <item or T-id> | ... inside l1_summary; omit if nothing."
 )
