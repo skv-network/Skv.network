@@ -348,7 +348,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
-         map_update: str = "", letter: Union[list, str, dict] = "") -> str:
+         map_update: str = "", letter: Union[list, str, dict] = "", ctx_tag: str = "") -> str:
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
     compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns.
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
@@ -394,14 +394,40 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             pass  # l1_nothing/l2_nothing/sync_nothing stay; never revise here
     except Exception:
         _dn_tok = None
+    _cc_step1 = not str(draft or "").strip() and not str(answer or "").strip()
+    _cc_detected = False
+    _cc_uid = ""
     try:
-        return _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=map_update)
+        from app import ctx_canary as _cc
+        _cc_uid = _caller_id() or ""
+        if (_cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip()
+                and _cc.check(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)):
+            context_reset = True
+            _cc_detected = True
+    except Exception:
+        _cc_detected = False
+    try:
+        _cc_res = _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=map_update)
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty
             _reset_duty(_dn_tok)
         except Exception:
             pass
+    try:
+        from app import ctx_canary as _cc
+        return _cc.finish(_cc_res, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp",
+                          step1=_cc_step1, detected=_cc_detected)
+    except Exception:
+        return _cc_res
+
+
+def _let_pending():
+    try:
+        from app.l1_letter import pending as _p
+        return _p()
+    except Exception:
+        return None
 
 
 def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=""):
@@ -585,7 +611,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
 
     if _rc is not None and not (draft or answer) and not _single:
         _recap_body = _with_gap({"mode": "recap", **_rc, "next": "recaps saved; call turn(user_message, answer=<final>) for the current answer"})
-        _recap_body = _accept_summary_on_context(_recap_body, session_id, l1_summary, l2_summary, source_event_ids)
+        _recap_body = _accept_summary_on_context(_recap_body, session_id, l1_summary, l2_summary, source_event_ids, letter=_let_pending())
         return _dumps_turn(_recap_body)
     _rsx = {}
     if _single:
@@ -754,7 +780,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         _plain = _accept_summary_on_context(
             _plain, session_id, l1_summary, l2_summary, source_event_ids,
             critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token,
-        )
+            letter=_let_pending())
         try:
             _cd = None
             if _room_local():

@@ -229,6 +229,7 @@ async def remember(req: RememberRequest, request: Request = None):
             pass
     path = f"/data/skv/metadata_store/{name}.db"
     from app.duty_now import validate_remember_summaries as _val_sum
+    _l1_accepted = False
     _l1_text, _l2_text, _v_l1_err, _l2_error = _val_sum(req.l1_summary, req.l2_map)
     if _v_l1_err:
         _l1_error = _v_l1_err
@@ -441,6 +442,24 @@ async def remember(req: RememberRequest, request: Request = None):
                         _ot_tail_res = _ot_l2
             except Exception:
                 pass
+    # GB-92: a letter sent on its own (no accepted L1 on this call) is still saved and starts a new letter cycle.
+    _letter_in = getattr(req, "letter", None)
+    if _letter_in not in (None, "", [], {}) and not (_l1_accepted and req.l1_summary):
+        try:
+            from app import l1_letter as _ll_early
+            _pts_e, _close_e = _ll_early.parse_letter(_letter_in)
+            if _pts_e or _close_e:
+                _ll_early.save(
+                    req.user_id,
+                    actor=_actor_scope,
+                    chain=_req_chain_early or "",
+                    l1_sid="",
+                    letter=_letter_in,
+                    turn_no=_ll_early.current_turn(req.user_id, chain=_req_chain_early or "", session=req.session_id or "mcp"),
+                )
+                saved.append("letter")
+        except Exception:
+            pass
     _cube_info = None
     if req.cube_topic and req.cube_rules:
         import uuid

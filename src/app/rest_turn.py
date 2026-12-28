@@ -987,7 +987,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None, ctx_tag=""):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
@@ -1028,13 +1028,33 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         tok = None
     try:
-        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note, map_update=map_update)
+        _cc_step1 = not str(draft or "").strip() and not str(answer or "").strip()
+        _cc_detected = False
+        _cc_uid = ""
+        try:
+            from app import ctx_canary as _cc
+            _cc_uid = str((_lookup_ro(key) or {}).get("user_id") or "") if key else ""
+            if (_cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip()
+                    and _cc.check(_cc_uid, agent_token or "", session_id or "rest", ctx_tag)):
+                context_reset = True
+                _cc_detected = True
+        except Exception:
+            _cc_detected = False
+        _cc_res = _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note, map_update=map_update)
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty
             _reset_duty(tok)
         except Exception:
             pass
+    try:
+        from app import ctx_canary as _cc
+        if not _cc_uid and key:
+            _cc_uid = str((_lookup_ro(key) or {}).get("user_id") or "")
+        return _cc.finish(_cc_res, _cc_uid, agent_token or "", session_id or "rest",
+                          step1=_cc_step1, detected=_cc_detected)
+    except Exception:
+        return _cc_res
 
 
 def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-", map_update=""):
@@ -1275,11 +1295,19 @@ def _fold_context_profile(body, user, profile, profile_review, actor_id="", sess
         return body
 
 
-def _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token=""):
+def _step1_letter():
+    try:
+        from app.l1_letter import pending as _p
+        return _p()
+    except Exception:
+        return None
+
+
+def _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token="", letter=None):
     """Accept explicit summary/critical/duty closures sent on a context-only turn without saving dialogue."""
     if not isinstance(body, dict):
         return body
-    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip()):
+    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip() or letter not in (None, "", [], {})):
         return body
     try:
         from app.duty_close import keep_context
@@ -1297,6 +1325,7 @@ def _accept_context_closures(key, body, session_id, l1_summary, l2_summary, sour
             "duty_reason": duty_reason or "",
             "agent_token": agent_token or "",
             "topic": "summary",
+            **({"letter": letter} if letter not in (None, "", [], {}) else {}),
         }
         saved = _req(key, "POST", "/remember", payload)
         out = keep_context(body, saved if isinstance(saved, dict) else {})
@@ -1507,7 +1536,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 "next_seal": half_seal(_preview_seal_n(key, user)),
                 "next": _light_ctx_prefix + HALF_SEAL_NEXT}
         body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
-        body = _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token)
+        body = _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token, letter=_step1_letter())
         if not ext_src:
             try:
                 from app.duty_now import context_duties as _ctx_duties

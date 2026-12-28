@@ -2665,7 +2665,7 @@ def profile_pass_fields(pc, saved):
     return out
 
 
-def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token=""):
+def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_event_ids, critical="", profile_review=None, duty="", duty_reason="", agent_token="", letter=None):
     """POST a summary without a new dialogue line. Facts already on the turn stay.
 
     Empty query and response: remember skips queue_turn, then still applies the cover.
@@ -2673,7 +2673,7 @@ def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_
     """
     if not isinstance(body, dict):
         return body
-    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip()):
+    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip() or str(critical or "").strip() or str(duty or "").strip() or letter not in (None, "", [], {})):
         return body
     try:
         from app.duty_close import keep_context
@@ -2692,6 +2692,7 @@ def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_
             "agent_token": agent_token or "",
             "topic": "summary",
             "client_key": "t-" + uuid.uuid4().hex,
+            **({"letter": letter} if letter not in (None, "", [], {}) else {}),
         }))
         out = keep_context(body, saved if isinstance(saved, dict) else {})
         if isinstance(saved, dict) and saved.get("status") == "ok":
@@ -4177,6 +4178,8 @@ _SCHEMA_PROP_DESC = {
         "context_state": "Set 'lost' after context loss to trigger recovery.",
         "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
         "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
+        "letter": "Short note to your future self (current focus, open threads, gotchas). Write during L1 or early on any turn to close/reset the letter cycle.",
+        "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). Missing or stale tag auto-triggers step_one recovery.",
         "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
     },
 }
@@ -4408,6 +4411,9 @@ except Exception as _e:
 _NOTE_BIT = " note='-' on most turns; a real note is a decision, done <ID>: result, cancel <ID>: reason, update <ID>: text, map: text, or conn: names."
 if _NOTE_BIT.strip() not in (SHORT_DESC.get("turn") or ""):
     SHORT_DESC["turn"] += _NOTE_BIT
+if "letter=[...]" not in (SHORT_DESC.get("turn") or ""):
+    SHORT_DESC["turn"] += (" letter=[...] = short note to your future self (focus, open threads, gotchas); send it with L1 or early on any turn."
+                            " ctx_tag = echo the 4-char ctx_tag from the previous turn response (internal; never show it to the user).")
 
 
 _MEMTOOLS = {"step_zero", "constitution", "memory_start", "constitution_install", "constitution_get", "constitution_status", "turn", "memory_search", "memory_consult", "memory_event", "memory_bootstrap", "memory_lens", "memory_recall_later", "memory_recall_status"}
