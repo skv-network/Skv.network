@@ -486,6 +486,70 @@ class ContextCoverTests(unittest.TestCase):
             else:
                 os.environ["SKV_SHOWN_RECENT_DB"] = old
 
+    def test_ten_chosen_minus_two_repeats_shows_eight(self):
+        from app import shown_recent
+        from app import turn_context
+        db = os.path.join(self.tmp.name, "shown10.db")
+        old = os.environ.get("SKV_SHOWN_RECENT_DB")
+        os.environ["SKV_SHOWN_RECENT_DB"] = db
+        try:
+            turn_context.set_agent("agent-ten-eight")
+            turn_context.set_chain("chain-ten")
+            names = ["p%02d" % i for i in range(12)]
+
+            def facts(ids):
+                return [{"event_id": "ch::" + n, "fact": "MARK " + n, "score": 1} for n in ids]
+
+            shown_recent.begin_step()
+            memory_merge.build_memory(facts=facts(names[:2]), max_hits=10)
+            shown_recent.begin_step()
+            mem, _, _ = memory_merge.build_memory(facts=facts(names), max_hits=10)
+            shown = []
+            for line in mem["hits"]:
+                for name in names:
+                    if ("MARK " + name) in line:
+                        shown.append(name)
+            self.assertEqual(len(mem["hits"]), 8)
+            self.assertEqual(shown, names[2:10])
+
+            conn = _db(self.path)
+            hits = []
+            for i in range(12):
+                eid = "ch::ev_%02d" % i
+                row = _event(conn, eid, "plain raw %d." % i)
+                conn.execute(
+                    "INSERT INTO summary_l1 (session_id, topic, summary_text, from_rowid, to_rowid) "
+                    "VALUES (?,?,?,?,?)",
+                    ("s%02d" % i, "t", "SUM%02d END%02d" % (i, i), row, row),
+                )
+                hits.append({"event_id": eid, "score": 1 - i / 100.0, "summary": "c"})
+            conn.commit()
+            conn.close()
+            capped = search_pack.present_context_hits("u", hits, query="plain", limit=10)
+            self.assertEqual(len(capped), 10)
+            self.assertNotIn("END10", " ".join(h["summary"] for h in capped))
+            shown_recent.begin_step()
+            shown_recent.filter_shown(capped[:2], agent="ag-parent", chain="c10")
+            shown_recent.begin_step()
+            kept = shown_recent.filter_shown(capped, agent="ag-parent", chain="c10")
+            blob = " ".join(h["summary"] for h in kept)
+            self.assertEqual(len(kept), 8)
+            self.assertNotIn("END00", blob)
+            self.assertNotIn("END01", blob)
+            self.assertIn("END02", blob)
+            self.assertIn("END09", blob)
+            self.assertNotIn("END10", blob)
+            self.assertNotIn("END11", blob)
+            line = shown_recent.current_line()
+            self.assertTrue(line.startswith("already shown recently: "), line)
+        finally:
+            shown_recent.end_step()
+            turn_context.set_chain("")
+            if old is None:
+                os.environ.pop("SKV_SHOWN_RECENT_DB", None)
+            else:
+                os.environ["SKV_SHOWN_RECENT_DB"] = old
+
     def test_long_turn_query_can_still_match_a_cube(self):
         pool = [
             {

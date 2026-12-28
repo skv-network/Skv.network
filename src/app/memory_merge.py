@@ -220,7 +220,7 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
             pass
     chosen = ranked[:max_hits]
     # Auto turn list only. Drop ids shown in the previous 3 steps.
-    # Do not pull the next row from `ranked`: the list just gets shorter.
+    # 10 chosen minus 2 repeats = 8 shown. Do not pull the next row from `ranked`.
     try:
         from app.shown_recent import filter_shown
         chosen = filter_shown(chosen)
