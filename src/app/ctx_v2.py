@@ -231,9 +231,14 @@ def z_stats(scores, z=2.5, z_low_value=3.0):
 
 def fetch_lists(fn_a, fn_b):
     """Run list A and list B at the same time. The caller ranks; this only overlaps them."""
+    # Pool threads do not inherit context variables, so the per-request user key
+    # (auth_asgi._key_var) would be empty inside the workers and embed would go
+    # out without Authorization. Give each job its own copy of the caller's
+    # context: a Context object cannot be entered by two threads at once.
+    import contextvars
     with ThreadPoolExecutor(max_workers=2) as pool:
-        fa = pool.submit(fn_a)
-        fb = pool.submit(fn_b)
+        fa = pool.submit(contextvars.copy_context().run, fn_a)
+        fb = pool.submit(contextvars.copy_context().run, fn_b)
         return fa.result(), fb.result()
 
 

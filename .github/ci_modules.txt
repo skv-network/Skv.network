@@ -85,3 +85,4 @@ test_tool_annotations
 test_turn_context
 test_recap_seal_increment
 test_embed_public_key
+test_gb96_pool_ctx
