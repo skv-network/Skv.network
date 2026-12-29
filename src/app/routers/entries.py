@@ -22,6 +22,26 @@ def _pg_connect():
     return psycopg2.connect(host=host, port=port, dbname=dbname, user=user, password=password)
 
 
+
+_qdrant_probe_cache = {"ok": False, "ts": 0.0}
+
+
+def _qdrant_available(host: str = "skv_qdrant", port: int = 6333, ttl: float = 60.0) -> bool:
+    """Fast reachability check so missing Qdrant never triggers a 640 MB bge ONNX load."""
+    import socket, time as _t
+    now = _t.monotonic()
+    if now - _qdrant_probe_cache["ts"] < ttl:
+        return _qdrant_probe_cache["ok"]
+    ok = False
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            ok = True
+    except OSError:
+        ok = False
+    _qdrant_probe_cache["ok"] = ok
+    _qdrant_probe_cache["ts"] = now
+    return ok
+
 router = APIRouter()
 entries_db = {}
 cubes_library = {}
@@ -374,6 +394,8 @@ async def create_entry(request: Request):
     
     # Авто-индексация в Qdrant
     try:
+        if not _qdrant_available():
+            raise ConnectionError("skv_qdrant unavailable")
         from qdrant_client import QdrantClient
         from app.routers.v4_middleware import get_embedding_cached
         
@@ -811,7 +833,7 @@ async def _search_cubes_impl(query: str = "", response: Response = None):
         if kw_candidates and kw_candidates[0][0] >= 0.7:
             for s, cube_id, cube in kw_candidates[:50]:
                 results.append({"id": cube["id"], "cube_id": cube_id, "title": cube.get("title", ""), "triggers": cube.get("triggers", [])})
-        if len(results) == 0:
+        if len(results) == 0 and _qdrant_available():
             try:
                 from qdrant_client import QdrantClient
                 from app.routers.v4_middleware import get_embedding

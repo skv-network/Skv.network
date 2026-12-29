@@ -80,8 +80,14 @@ def get_model(tag, threads=None):
             from fastembed import TextEmbedding
             os.makedirs(MODEL_CACHE, exist_ok=True)
             kw = {"model_name": MODELS[tag]["name"], "cache_dir": MODEL_CACHE}
-            if threads:
-                kw["threads"] = threads
+            eff_threads = threads
+            if eff_threads is None:
+                try:
+                    eff_threads = max(1, int(os.environ.get("SKV_EMBED_THREADS") or 2))
+                except (TypeError, ValueError):
+                    eff_threads = 2
+            if eff_threads:
+                kw["threads"] = eff_threads
             _models[tag] = TextEmbedding(**kw)
         return _models[tag]
 
@@ -197,13 +203,44 @@ def embed(texts, tag=None, threads=None, batch_size=16):
 class IndexStore:
     """Per (tag, index name) HNSW with ids; reloads when the file on disk changes."""
 
-    def __init__(self):
-        self.cache = {}
+    def __init__(self, max_entries=60, max_bytes=None):
+        from collections import OrderedDict
+        self.cache = OrderedDict()
         self.lock = threading.RLock()
+        self.max_entries = max(2, int(max_entries))
+        if max_bytes is None:
+            try:
+                mb = float(os.environ.get("SKV_INDEX_CACHE_MAX_MB") or 192)
+            except (TypeError, ValueError):
+                mb = 192.0
+            max_bytes = int(max(16.0, mb) * 1024 * 1024)
+        self.max_bytes = int(max_bytes)
 
     def _paths(self, tag, name):
         d = MODELS[tag]["dir"]
         return os.path.join(d, name + ".hnsw"), os.path.join(d, name + "_ids.npy")
+
+    def _disk_bytes(self, hp, ip):
+        total = 0
+        for p in (hp, ip):
+            try:
+                total += os.path.getsize(p)
+            except OSError:
+                pass
+        return total
+
+    def _evict_if_needed(self):
+        total = sum(e.get("bytes", 0) for e in self.cache.values())
+        while len(self.cache) > 2 and (len(self.cache) > self.max_entries or total > self.max_bytes):
+            victim = None
+            for k, v in self.cache.items():
+                if not v.get("dirty"):
+                    victim = k
+                    break
+            if victim is None:
+                break
+            removed = self.cache.pop(victim)
+            total -= removed.get("bytes", 0)
 
     def _load(self, tag, name, create=False):
         import hnswlib
@@ -212,6 +249,7 @@ class IndexStore:
         mtime = os.path.getmtime(hp) if os.path.exists(hp) and os.path.exists(ip) else None
         cached = self.cache.get(key)
         if cached and (cached["mtime"] == mtime or cached.get("dirty")):
+            self.cache.move_to_end(key)
             return cached
         if mtime is None:
             if not create:
@@ -219,15 +257,17 @@ class IndexStore:
             index = hnswlib.Index(space="cosine", dim=MODELS[tag]["dim"])
             index.init_index(max_elements=256, ef_construction=200, M=16)
             ids = []
+            sz = 0
         else:
             index = hnswlib.Index(space="cosine", dim=MODELS[tag]["dim"])
             index.load_index(hp, max_elements=0)
             ids = [str(x) for x in np.load(ip, allow_pickle=True)]
+            sz = self._disk_bytes(hp, ip)
         index.set_ef(100)
-        entry = {"index": index, "ids": ids, "pos": {e: i for i, e in enumerate(ids)}, "mtime": mtime}
+        entry = {"index": index, "ids": ids, "pos": {e: i for i, e in enumerate(ids)}, "mtime": mtime, "bytes": sz}
         self.cache[key] = entry
-        if len(self.cache) > 60:
-            self.cache.pop(next(iter(self.cache)))
+        self.cache.move_to_end(key)
+        self._evict_if_needed()
         return entry
 
     def search(self, tag, name, vec, k=20):
@@ -286,7 +326,9 @@ class IndexStore:
             os.replace(hp + ".tmp", hp)
             os.replace(ip + ".tmp.npy", ip)
             e["mtime"] = os.path.getmtime(hp)
+            e["bytes"] = self._disk_bytes(hp, ip)
             e["dirty"] = False
+            self._evict_if_needed()
 
 
 STORE = IndexStore()

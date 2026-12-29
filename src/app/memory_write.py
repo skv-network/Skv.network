@@ -51,6 +51,12 @@ def remember_turn(user_id: str, event_id: str, query: str, response: str, source
 
 def _add_vector(name: str, event_id: str, text: str) -> bool:
     try:
+        from app import semantic as _sem
+        if _sem.active_tag() != "bge":
+            return False
+    except Exception:
+        pass
+    try:
         import numpy as np
         import hnswlib
         from app.routers.v4_middleware import get_embedding_cached

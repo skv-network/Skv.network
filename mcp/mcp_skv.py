@@ -4632,7 +4632,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             f"{host}:{port} base={BASE} multi-tenant=Bearer",
             file=sys.stderr,
         )
-        uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+        uvicorn.run(app, host=host, port=port, log_level="info", access_log=False, timeout_keep_alive=75)
         return
 
     if transport in ("sse", "streamable-http"):
@@ -4655,7 +4655,7 @@ def main(argv: Optional[list[str]] = None) -> None:
                 f"base={BASE} multi-tenant=Bearer",
                 file=sys.stderr,
             )
-            uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+            uvicorn.run(app, host=host, port=port, log_level="info", access_log=False, timeout_keep_alive=75)
         except Exception as e:
             print(
                 f"[skv-mcp] custom http path failed ({e}); fallback mcp.run",
