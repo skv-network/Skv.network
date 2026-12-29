@@ -60,7 +60,23 @@ def submit(uid, query, search_as=None, cost_cap=None, since=None, until=None, ex
         c.commit()
     finally:
         c.close()
-    threading.Thread(target=run, args=(uid, jid), daemon=True).start()
+    # New threads do not inherit context variables. Pass only the caller's key,
+    # in memory, so the background search keeps the same user's authorization.
+    import sys
+    auth = sys.modules.get("auth_asgi")
+    key_var = getattr(auth, "_key_var", None) if auth is not None else None
+    caller_key = key_var.get() if key_var is not None else ""
+    if caller_key:
+        def run_with_key():
+            token = key_var.set(caller_key)
+            try:
+                return run(uid, jid)
+            finally:
+                key_var.reset(token)
+        worker = threading.Thread(target=run_with_key, daemon=True)
+    else:
+        worker = threading.Thread(target=run, args=(uid, jid), daemon=True)
+    worker.start()
     return jid
 
 

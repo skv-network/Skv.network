@@ -84,3 +84,4 @@ test_t96_gemini_testset
 test_tool_annotations
 test_turn_context
 test_recap_seal_increment
+test_embed_public_key

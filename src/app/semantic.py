@@ -101,6 +101,14 @@ def _resolve_api_embed_target():
 
     key = (os.environ.get("SKV_API_KEY") or os.environ.get("SKV_KEY") or "").strip()
     mcp_mod = sys.modules.get("mcp_skv")
+    if mcp_mod is None:
+        # The public MCP service runs mcp/mcp_skv.py directly, so Python names it __main__.
+        main_mod = sys.modules.get("__main__")
+        main_file = getattr(main_mod, "__file__", "") or ""
+        if main_file and os.path.realpath(main_file) == os.path.realpath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "mcp", "mcp_skv.py")
+        ):
+            mcp_mod = main_mod
     if mcp_mod is not None:
         fn = getattr(mcp_mod, "_active_key", None)
         if callable(fn):
