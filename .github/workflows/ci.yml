@@ -23,6 +23,8 @@ jobs:
         run: python ops/check_mcp_public_sync.py && python -m unittest tests.test_mcp_public_sync
         env:
           PYTHONPATH: src
+      - name: data dir the app expects (same layout as production /data/skv)
+        run: sudo mkdir -p /data/skv/metadata_store && sudo chown -R "$(id -u):$(id -g)" /data
       - name: fast green unit tests
         run: python -m unittest $(sed 's/^/tests./' .github/ci_modules.txt)
         env:

@@ -167,7 +167,7 @@ class StepZeroRestTests(unittest.TestCase):
         old_lookup, old_open, old_build = bridge.lookup_key, bridge.open_account, step_zero_rest.build_pages
         seen = {}
 
-        def fake_build(user_id, user_db="", shared_db=""):
+        def fake_build(user_id, user_db="", shared_db="", chain_id=""):
             seen["user"] = user_id
             return {"ok": True, "pages": [
                 "=== PACK888 001/001 ===\n" + ("h" * 20000),
