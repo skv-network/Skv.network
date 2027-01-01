@@ -4179,7 +4179,7 @@ _SCHEMA_PROP_DESC = {
         "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
         "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
         "letter": "Short note to your future self (unfinished work, logic check / possibly better solution, security, focus). Write during L1 or early on any turn to close/reset the letter cycle.",
-        "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). Missing or stale tag auto-triggers step_one recovery.",
+        "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). A missing or stale tag sends a short recovery pack the first time and step_one recovery the second time in a row. context_state=lost, context_reset=true, or compressed=true still requests step_one immediately.",
         "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
     },
 }

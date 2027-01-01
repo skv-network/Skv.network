@@ -369,20 +369,85 @@ def _skip_key(agent, session):
     return (str(agent or "").strip(), str(session or "").strip() or "-")
 
 
-def reset_step1_skip_streak(agent, session):
+def _skip_db_key(agent, session):
+    return (str(agent or "").strip() + "|" + (str(session or "").strip() or "-"))[:200]
+
+
+def _skip_store(uid):
+    """Account shelf for the skip streak. Does not create a new account file."""
+    uid = str(uid or "").strip()
+    if not uid:
+        return None
+    try:
+        from app import shelves as _sh
+        path = os.path.join(_sh.BASE_DIR, _sh._name(uid) + ".db")
+        if not os.path.isfile(path):
+            return None
+        c = _sh.connect(uid)
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS step1_skip ("
+            "actor TEXT PRIMARY KEY, n INTEGER NOT NULL, updated_at REAL NOT NULL)"
+        )
+        return c
+    except Exception:
+        return None
+
+
+def _skip_get(agent, session, uid):
+    key = _skip_key(agent, session)
+    c = _skip_store(uid)
+    if c is None:
+        return int(_SKIP_STREAK.get(key, 0))
+    try:
+        row = c.execute("SELECT n FROM step1_skip WHERE actor=?", (_skip_db_key(agent, session),)).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return int(_SKIP_STREAK.get(key, 0))
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def _skip_put(agent, session, n, uid):
+    key = _skip_key(agent, session)
+    _SKIP_STREAK[key] = int(n)
+    c = _skip_store(uid)
+    if c is None:
+        return
+    try:
+        c.execute(
+            "INSERT OR REPLACE INTO step1_skip (actor, n, updated_at) VALUES (?,?,?)",
+            (_skip_db_key(agent, session), int(n), time.time()),
+        )
+        c.commit()
+    except Exception:
+        pass
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def reset_step1_skip_streak(agent, session, uid=""):
     """A context step clears this agent/session's run of draft saves."""
-    _SKIP_STREAK[_skip_key(agent, session)] = 0
+    _skip_put(agent, session, 0, uid)
 
 
-def mark_skipped_step1(payload, had_first, has_draft, agent="", session=""):
-    """The save stands. Remind only after 3 consecutive draft saves with no context step."""
+def mark_skipped_step1(payload, had_first, has_draft, agent="", session="", uid=""):
+    """The save stands. Remind only after 3 consecutive draft saves with no context step.
+
+    With a user id whose shelf already exists, the count is stored there and
+    survives a process restart. Without one, the count stays in this process.
+    """
     if not (isinstance(payload, dict) and has_draft and not had_first):
         return payload
     if not payload.get("saved") and not payload.get("seal"):
         return payload
-    key = _skip_key(agent, session)
-    n = int(_SKIP_STREAK.get(key, 0)) + 1
-    _SKIP_STREAK[key] = n
+    n = _skip_get(agent, session, uid) + 1
+    _skip_put(agent, session, n, uid)
     if n >= STEP1_SKIP_AFTER:
         payload["step1_skipped"] = STEP1_SKIPPED
     return payload

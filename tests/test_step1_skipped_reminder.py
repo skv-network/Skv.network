@@ -102,6 +102,37 @@ class Step1SkippedReminderTests(unittest.TestCase):
             self.assertTrue(paired.get("seal"))
             self.assertNotIn("step1_skipped", paired)
 
+    def test_streak_survives_a_cleared_process_dict(self):
+        import tempfile
+        from app import shelves
+        from app import turn_layer as tl
+        tmp = tempfile.mkdtemp()
+        old = shelves.BASE_DIR
+        shelves.BASE_DIR = tmp
+        shelves._ready.clear()
+        try:
+            c = shelves.connect("u_skip_persist")
+            c.close()
+            uid = "u_skip_persist"
+            reset_step1_skip_streak("unit", "persist", uid=uid)
+            tl._SKIP_STREAK.clear()
+            for _ in range(2):
+                row = {"saved": True, "seal": "🔐 SKV | #1·abcd | ok"}
+                mark_skipped_step1(row, had_first=False, has_draft=True, agent="unit", session="persist", uid=uid)
+                self.assertNotIn("step1_skipped", row)
+            tl._SKIP_STREAK.clear()
+            third = {"saved": True, "seal": "🔐 SKV | #3·abcd | ok"}
+            mark_skipped_step1(third, had_first=False, has_draft=True, agent="unit", session="persist", uid=uid)
+            self.assertEqual(third["step1_skipped"], STEP1_SKIPPED)
+            reset_step1_skip_streak("unit", "persist", uid=uid)
+            tl._SKIP_STREAK.clear()
+            again = {"saved": True, "seal": "🔐 SKV | #4·abcd | ok"}
+            mark_skipped_step1(again, had_first=False, has_draft=True, agent="unit", session="persist", uid=uid)
+            self.assertNotIn("step1_skipped", again)
+        finally:
+            shelves.BASE_DIR = old
+            shelves._ready.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,19 @@ class CanaryUnitTest(unittest.TestCase):
         self.assertTrue(cc.check("u1", "a", "s", "zzzz"))       # stale
         self.assertFalse(cc.check("u1", "b", "s", ""))           # other actor is new
 
+    def test_two_level_miss_resets_on_match(self):
+        from app import ctx_canary as cc
+        self.assertEqual(cc.observe("u1", "a", "s", ""), "new")
+        tag = cc.issue("u1", "a", "s")
+        self.assertEqual(cc.observe("u1", "a", "s", tag), "match")
+        self.assertEqual(cc.observe("u1", "a", "s", ""), "light")
+        tag2 = cc.issue("u1", "a", "s")
+        self.assertEqual(cc.observe("u1", "a", "s", tag2), "match")
+        self.assertEqual(cc.observe("u1", "a", "s", ""), "light")
+        self.assertEqual(cc.observe("u1", "a", "s", "zzzz"), "full")
+        self.assertEqual(cc.observe("u1", "a", "s", ""), "full")
+        self.assertFalse(cc.check("u1", "b", "s", ""))
+
     def test_disabled(self):
         from app import ctx_canary as cc
         cc.issue("u1", "a", "s")
@@ -128,24 +141,55 @@ class RestTurnCanaryTest(unittest.TestCase):
         r1 = self.turn("first user message about the project", ref="m1")
         self.assertEqual(r1.get("mode"), "context")
         self.assertNotIn("compaction_detected", r1)
+        self.assertNotEqual(r1.get("recovery"), "light")
         r2 = self.turn("first user message about the project", draft="answer one", ref="m1")
         tag = r2.get("ctx_tag")
         self.assertTrue(tag and len(tag) == 4, r2)
         r3 = self.turn("second user message about the project", ref="m2", ctx_tag=tag)
         self.assertNotIn("compaction_detected", r3)
+        self.assertNotEqual(r3.get("recovery"), "light")
         r4 = self.turn("second user message about the project", draft="answer two", ref="m2")
         tag2 = r4.get("ctx_tag")
         self.assertTrue(tag2)
-        # missing tag on next step 1 -> compaction detected, step_one recovery
+        # first missing tag: light pack, not the full step_one context
         r5 = self.turn("third user message about the project", ref="m3")
         self.assertTrue(r5.get("compaction_detected"), r5)
-        self.assertTrue(r5.get("step_one") or r5.get("layer_mode") == "step_one" or "step_one_context" in r5, sorted(r5))
+        self.assertEqual(r5.get("recovery"), "light")
+        self.assertNotIn("step_one_context", r5)
+        self.assertNotEqual(r5.get("layer_mode"), "step_one")
+        pack = r5.get("recovery_pack") or {}
+        for key in ("letter", "board", "last_l1", "turns", "duty"):
+            self.assertIn(key, pack)
+        self.assertLess(len(json.dumps(r5, ensure_ascii=False)), 12000, sorted(r5))
         self.assertTrue(r5.get("ctx_tag"))
         r6 = self.turn("third user message about the project", draft="answer three", ref="m3")
         tag3 = r6.get("ctx_tag")
-        # stale tag
+        # second miss in a row: full step_one
         r7 = self.turn("fourth user message about the project", ref="m4", ctx_tag="0000" if tag3 != "0000" else "1111")
         self.assertTrue(r7.get("compaction_detected"), r7)
+        self.assertTrue(r7.get("step_one") or r7.get("layer_mode") == "step_one" or "step_one_context" in r7, sorted(r7))
+        self.assertNotEqual(r7.get("recovery"), "light")
+        r8 = self.turn("fourth user message about the project", draft="answer four", ref="m4")
+        tag4 = r8.get("ctx_tag")
+        self.assertTrue(tag4)
+        r9 = self.turn("fifth user message about the project", ref="m5", ctx_tag=tag4)
+        self.assertNotIn("compaction_detected", r9)
+        r10 = self.turn("sixth user message about the project", ref="m6")
+        self.assertEqual(r10.get("recovery"), "light")
+        self.assertNotIn("step_one_context", r10)
+
+    def test_lost_and_compressed_are_full_immediately(self):
+        self.turn("first user message about the project", ref="m1")
+        r2 = self.turn("first user message about the project", draft="answer one", ref="m1")
+        tag = r2.get("ctx_tag")
+        lost = self.turn("context fell out", ref="m2", ctx_tag=tag, context_state="lost")
+        self.assertTrue(lost.get("step_one") or lost.get("layer_mode") == "step_one" or "step_one_context" in lost, sorted(lost))
+        self.assertNotEqual(lost.get("recovery"), "light")
+        saved = self.turn("context fell out", draft="rebuilt", ref="m2")
+        tag2 = saved.get("ctx_tag")
+        comp = self.turn("after a compaction", ref="m3", ctx_tag=tag2, compressed=True)
+        self.assertTrue(comp.get("step_one") or comp.get("layer_mode") == "step_one" or "step_one_context" in comp, sorted(comp))
+        self.assertNotEqual(comp.get("recovery"), "light")
 
     def test_canary_off(self):
         os.environ["SKV_CTX_CANARY"] = "0"

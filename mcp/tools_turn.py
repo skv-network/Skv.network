@@ -398,20 +398,35 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     if _cc_step1:
         try:
             from app.turn_layer import reset_step1_skip_streak as _rst_s1
-            _rst_s1(agent_token, session_id)
+            _rst_s1(agent_token, session_id, uid=_caller_id() or "")
         except Exception:
             pass
     _cc_detected = False
+    _cc_light = False
     _cc_uid = ""
+    _cc_chain = ""
+    if _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
+        context_reset = True
     try:
         from app import ctx_canary as _cc
         _cc_uid = _caller_id() or ""
-        if (_cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip()
-                and _cc.check(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)):
-            context_reset = True
-            _cc_detected = True
+        try:
+            _cc_user, _cc_chain = _turn_user_and_chain()
+            if not _cc_uid:
+                _cc_uid = _cc_user or ""
+        except Exception:
+            _cc_chain = ""
+        if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
+            _level = _cc.observe(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
+            if _level == "full":
+                context_reset = True
+                _cc_detected = True
+            elif _level == "light":
+                _cc_light = True
+                _cc_detected = True
     except Exception:
         _cc_detected = False
+        _cc_light = False
     try:
         _cc_res = _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=map_update)
     finally:
@@ -423,7 +438,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     try:
         from app import ctx_canary as _cc
         return _cc.finish(_cc_res, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp",
-                          step1=_cc_step1, detected=_cc_detected)
+                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain)
     except Exception:
         return _cc_res
 
@@ -1112,6 +1127,7 @@ def _turn_core_render(state):
             has_draft=bool(str(state.get("draft") or state.get("answer") or "").strip()),
             agent=state.get("agent_token") or "",
             session=state.get("session_id") or "",
+            uid=_caller_id() or "",
         )
     return _dumps_turn(out)
 

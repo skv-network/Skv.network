@@ -1029,23 +1029,38 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         tok = None
     try:
         _cc_step1 = not str(draft or "").strip() and not str(answer or "").strip()
+        _cc_uid = ""
+        _cc_chain = ""
+        try:
+            _info_cc = (_lookup_ro(key) or {}) if key else {}
+            _cc_uid = str(_info_cc.get("user_id") or "")
+            _cc_chain = str(_info_cc.get("chain_id") or "")
+        except Exception:
+            _cc_uid = ""
+            _cc_chain = ""
         if _cc_step1:
             try:
                 from app.turn_layer import reset_step1_skip_streak as _rst_s1
-                _rst_s1(agent_token, session_id)
+                _rst_s1(agent_token, session_id, uid=_cc_uid)
             except Exception:
                 pass
         _cc_detected = False
-        _cc_uid = ""
+        _cc_light = False
+        if _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
+            context_reset = True
         try:
             from app import ctx_canary as _cc
-            _cc_uid = str((_lookup_ro(key) or {}).get("user_id") or "") if key else ""
-            if (_cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip()
-                    and _cc.check(_cc_uid, agent_token or "", session_id or "rest", ctx_tag)):
-                context_reset = True
-                _cc_detected = True
+            if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
+                _level = _cc.observe(_cc_uid, agent_token or "", session_id or "rest", ctx_tag)
+                if _level == "full":
+                    context_reset = True
+                    _cc_detected = True
+                elif _level == "light":
+                    _cc_light = True
+                    _cc_detected = True
         except Exception:
             _cc_detected = False
+            _cc_light = False
         _cc_res = _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note, map_update=map_update)
     finally:
         try:
@@ -1058,7 +1073,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         if not _cc_uid and key:
             _cc_uid = str((_lookup_ro(key) or {}).get("user_id") or "")
         return _cc.finish(_cc_res, _cc_uid, agent_token or "", session_id or "rest",
-                          step1=_cc_step1, detected=_cc_detected)
+                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain)
     except Exception:
         return _cc_res
 
@@ -1154,7 +1169,12 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 res["_was_step2"] = True
             if _skipped_step1 and isinstance(res, dict):
                 from app.turn_layer import mark_skipped_step1 as _mark_s1
-                _mark_s1(res, had_first=False, has_draft=True, agent=agent_token, session=session_id)
+                _skip_uid = ""
+                try:
+                    _skip_uid = str((_lookup_ro(key) or {}).get("user_id") or "") if key else ""
+                except Exception:
+                    _skip_uid = ""
+                _mark_s1(res, had_first=False, has_draft=True, agent=agent_token, session=session_id, uid=_skip_uid or gu or "")
             return res
         finally:
             try:

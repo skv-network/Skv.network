@@ -27,6 +27,10 @@ def _conn(uid):
         "CREATE TABLE IF NOT EXISTS ctx_canary ("
         "actor TEXT PRIMARY KEY, tag TEXT NOT NULL, updated_at REAL NOT NULL)"
     )
+    cols = {str(r[1]) for r in c.execute("PRAGMA table_info(ctx_canary)").fetchall()}
+    if "miss" not in cols:
+        c.execute("ALTER TABLE ctx_canary ADD COLUMN miss INTEGER NOT NULL DEFAULT 0")
+        c.commit()
     return c
 
 
@@ -39,7 +43,10 @@ def _label(actor) -> str:
 
 
 def check(uid, actor, session, incoming_tag) -> bool:
-    """True when a stored tag exists for this actor/session and the echoed tag is missing or different."""
+    """True when a stored tag exists for this actor/session and the echoed tag is missing or different.
+
+    Read-only. The miss counter moves in observe().
+    """
     if not enabled() or not uid:
         return False
     try:
@@ -55,17 +62,67 @@ def check(uid, actor, session, incoming_tag) -> bool:
     return str(incoming_tag or "").strip() != str(row[0])
 
 
-def issue(uid, actor, session):
-    """Store and return a fresh 4-char tag, or None when the canary is off."""
+def observe(uid, actor, session, incoming_tag) -> str:
+    """Classify this step-1 tag and persist the miss streak.
+
+    new   — no stored tag yet (first turn of the session). No recovery.
+    match — echoed tag matches. Miss counter resets to 0.
+    light — first missing or stale tag in a row.
+    full  — second or later miss in a row.
+    off   — canary disabled, no user, or the shelf could not be read.
+    """
     if not enabled() or not uid:
-        return None
-    tag = secrets.token_hex(2)
+        return "off"
+    key = _key(_label(actor), session)
     try:
         c = _conn(uid)
         try:
+            row = c.execute(
+                "SELECT tag, COALESCE(miss, 0) FROM ctx_canary WHERE actor=?",
+                (key,),
+            ).fetchone()
+            if not row or not row[0]:
+                return "new"
+            stored = str(row[0])
+            miss = int(row[1] or 0)
+            if str(incoming_tag or "").strip() == stored:
+                if miss:
+                    c.execute(
+                        "UPDATE ctx_canary SET miss=0, updated_at=? WHERE actor=?",
+                        (time.time(), key),
+                    )
+                    c.commit()
+                return "match"
+            miss = 1 if miss <= 0 else miss + 1
             c.execute(
-                "INSERT OR REPLACE INTO ctx_canary (actor, tag, updated_at) VALUES (?,?,?)",
-                (_key(_label(actor), session), tag, time.time()),
+                "UPDATE ctx_canary SET miss=?, updated_at=? WHERE actor=?",
+                (miss, time.time(), key),
+            )
+            c.commit()
+            return "light" if miss == 1 else "full"
+        finally:
+            c.close()
+    except Exception:
+        return "off"
+
+
+def issue(uid, actor, session):
+    """Store and return a fresh 4-char tag, or None when the canary is off.
+
+    A new tag does not clear the miss counter. Only a matching echo does.
+    """
+    if not enabled() or not uid:
+        return None
+    tag = secrets.token_hex(2)
+    key = _key(_label(actor), session)
+    try:
+        c = _conn(uid)
+        try:
+            row = c.execute("SELECT COALESCE(miss, 0) FROM ctx_canary WHERE actor=?", (key,)).fetchone()
+            miss = int(row[0] or 0) if row else 0
+            c.execute(
+                "INSERT OR REPLACE INTO ctx_canary (actor, tag, updated_at, miss) VALUES (?,?,?,?)",
+                (key, tag, time.time(), miss),
             )
             c.commit()
         finally:
@@ -88,8 +145,183 @@ def _as_dict(resp):
     return None, False
 
 
-def finish(resp, uid, actor, session, *, step1: bool, detected: bool):
-    """Attach ctx_tag to step 2 (saved) and step_one responses; mark a detected compaction."""
+_HEAVY = (
+    "step_one_context", "profile", "profile_digest", "profile_strict", "project_profile",
+    "facts", "facts_seen", "facts_note", "memory", "cubes", "constitution_full",
+    "project_map", "project_map_skeleton", "project_map_text", "board", "duties",
+    "summary_due", "open_tails", "ctx", "recalled", "while_away", "inbox",
+    "search_options", "self_check", "deep_search", "deep_search_call",
+    "constitution_manifest", "constitution",
+)
+
+
+def _clip(text, limit):
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    return s[:limit].rstrip() + "…"
+
+
+def _compact_duty(duty):
+    if not isinstance(duty, dict):
+        return None
+    out = {}
+    for key in ("id", "kind", "reminded"):
+        if duty.get(key) not in (None, ""):
+            out[key] = duty.get(key)
+    do = _clip(duty.get("do") or "", 1500)
+    if do:
+        out["do"] = do
+    for key in ("text", "instruction"):
+        bit = _clip(duty.get(key) or "", 800)
+        if bit:
+            out[key] = bit
+    return out or None
+
+
+def _last_letter(uid, actor, chain):
+    try:
+        from app.l1_letter import prev_for_package
+        row = prev_for_package(uid, actor, chain)
+    except Exception:
+        row = None
+    if not isinstance(row, dict):
+        return None
+    points = []
+    for p in list(row.get("points") or [])[:6]:
+        if isinstance(p, dict):
+            points.append({"text": _clip(p.get("text") or "", 400), "status": str(p.get("status") or "")})
+        else:
+            points.append({"text": _clip(p, 400)})
+    if not points:
+        return None
+    return {"from_l1": str(row.get("from_l1") or ""), "points": points}
+
+
+def _last_l1(uid, chain):
+    from app.step_one_pack import _open_events_conn
+    conn = _open_events_conn(uid)
+    if conn is None:
+        return None
+    try:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(summary_l1)").fetchall()}
+        if "summary_text" not in cols:
+            return None
+        ch_col = "chain_id" if "chain_id" in cols else ""
+        sql = (
+            "SELECT rowid, summary_text, from_rowid, to_rowid FROM summary_l1 "
+            "WHERE summary_text IS NOT NULL AND TRIM(summary_text) != '' "
+        )
+        params = ()
+        ch = str(chain or "").strip()
+        if ch and ch != "session" and ch_col:
+            sql += "AND chain_id=? "
+            params = (ch,)
+        sql += "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1"
+        row = conn.execute(sql, params).fetchone()
+        if not row and params:
+            row = conn.execute(
+                "SELECT rowid, summary_text, from_rowid, to_rowid FROM summary_l1 "
+                "WHERE summary_text IS NOT NULL AND TRIM(summary_text) != '' "
+                "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": "l1:%d" % int(row[0]),
+            "text": _clip(row[1] or "", 1200),
+            "from_rowid": row[2],
+            "to_rowid": row[3],
+        }
+    except Exception:
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _last_turns(uid, chain, limit=5):
+    from app.step_one_pack import _chain_filter_sql, _open_events_conn, _short_eid, _table_cols, parse_qa
+    conn = _open_events_conn(uid)
+    if conn is None:
+        return []
+    try:
+        ev_cols = _table_cols(conn, "event_metadata")
+        if not ev_cols:
+            return []
+        raw_col = "raw_dialogue" if "raw_dialogue" in ev_cols else "''"
+        ess_col = "essence" if "essence" in ev_cols else "''"
+        kind_col = "kind" if "kind" in ev_cols else "''"
+        ch_sql, ch_params = _chain_filter_sql(ev_cols, chain, user=uid)
+        sql = (
+            f"SELECT rowid, event_id, {raw_col}, {kind_col}, {ess_col} "
+            f"FROM event_metadata WHERE ({raw_col} IS NOT NULL AND {raw_col} != '')"
+            f"{ch_sql} ORDER BY rowid DESC LIMIT ?"
+        )
+        rows = conn.execute(sql, (*ch_params, max(int(limit) * 4, 20))).fetchall()
+        picked = []
+        for rid, eid, raw, kind, ess in rows:
+            if str(kind or "dialogue").strip().lower() in ("doc", "docs", "document", "code", "log", "file"):
+                continue
+            if str(raw or "").startswith("[archived]"):
+                continue
+            q, a = parse_qa(raw, ess, whole=True)
+            if not q and not a:
+                continue
+            entry = {"rowid": int(rid), "event_id": _short_eid(eid), "q": _clip(q, 500)}
+            if a:
+                entry["a"] = _clip(a, 500)
+            picked.append(entry)
+            if len(picked) >= int(limit):
+                break
+        picked.reverse()
+        return picked
+    except Exception:
+        return []
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def build_light_pack(uid, actor="", chain="", duty=None):
+    """A few KB: last letter, open board items, last L1, last 5 turns, current duty."""
+    board = []
+    try:
+        from app.summary_package import compact_open_board_items
+        board = compact_open_board_items(uid, chain_id=chain or "", limit=8) or []
+    except Exception:
+        board = []
+    return {
+        "letter": _last_letter(uid, actor, chain),
+        "board": board,
+        "last_l1": _last_l1(uid, chain),
+        "turns": _last_turns(uid, chain, 5),
+        "duty": _compact_duty(duty),
+    }
+
+
+def _apply_light(obj, uid, actor, chain):
+    duty = obj.get("duty_now") if isinstance(obj.get("duty_now"), dict) else None
+    pack = build_light_pack(uid, actor, chain, duty)
+    obj["recovery"] = "light"
+    obj["recovery_pack"] = pack
+    if pack.get("duty"):
+        obj["duty_now"] = pack["duty"]
+    else:
+        obj.pop("duty_now", None)
+    for key in _HEAVY:
+        obj.pop(key, None)
+    obj.pop("step_one", None)
+    if str(obj.get("layer_mode") or "").lower() == "step_one":
+        obj["layer_mode"] = "light"
+
+
+def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: bool = False, chain: str = ""):
+    """Attach ctx_tag to step 2 (saved), step_one, and the light recovery. Mark a detected compaction."""
     if not enabled():
         return resp
     obj, was_str = _as_dict(resp)
@@ -101,7 +333,12 @@ def finish(resp, uid, actor, session, *, step1: bool, detected: bool):
     is_saved = saved is True or (isinstance(saved, dict) and bool(saved))
     if detected:
         obj["compaction_detected"] = True
-    if (not step1 and is_saved) or is_step_one or detected:
+    if light and not is_step_one:
+        try:
+            _apply_light(obj, uid, actor, chain)
+        except Exception:
+            obj["recovery"] = "light"
+    if (not step1 and is_saved) or is_step_one or detected or light:
         tag = issue(uid, actor, session)
         if tag:
             obj["ctx_tag"] = tag
