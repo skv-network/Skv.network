@@ -348,13 +348,25 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
-         map_update: str = "", letter: Union[list, str, dict] = "", ctx_tag: str = "") -> str:
+         map_update: str = "", letter: Union[list, str, dict] = "", ctx_tag: str = "", turn_nonce: str = "") -> str:
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
     compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns.
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
+    Echo turn_nonce from step 1 on step 2. Do not strip or shorten this response in a wrapper:
+    the seal flags are the protocol check, and a withheld seal means return the recovery pack.
     note: remind <when> <text> / remind done <id>. recap=[{ref,user,answer}]. map_update updates active project map."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
     compact = False
+    _echo_tok = None
+    try:
+        from app.turn_layer import bind_echo as _bind_echo
+        _echo_tok = _bind_echo(
+            turn_nonce=turn_nonce, used_ids=used_ids or "", duty=duty or "",
+            l1_summary=l1_summary or "", l2_summary=l2_summary or "", duty_ack=duty_ack or "",
+            ctx_tag=ctx_tag or "", l1_edit=l1_edit or "", l2_edit=l2_edit or "",
+        )
+    except Exception:
+        _echo_tok = None
     _dn_tok = None
     try:
         from app import duty_now as _dn
@@ -445,6 +457,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         try:
             from app.duty_now import reset_request as _reset_duty
             _reset_duty(_dn_tok)
+        except Exception:
+            pass
+        try:
+            from app.turn_layer import reset_echo as _reset_echo
+            _reset_echo(_echo_tok)
         except Exception:
             pass
     try:
@@ -692,6 +709,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     t["ctx_seen"] = _norm_seen[-40:]
     _matched_ctx = None
     _dup_step1 = False
+    _dup_row = None
     if draft:
         _matched_ctx = _match_s1(t["ctx_seen"], _ctx_scope, _um_h, _ref_c, _now_ctx, for_step2=True)
         _had_first = bool(_matched_ctx)
@@ -702,7 +720,8 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     else:
         _had_first = False
         if (not _single) and (not recap):
-            _dup_step1 = bool(_match_s1(t["ctx_seen"], _ctx_scope, _um_h, _ref_c, _now_ctx, for_step2=False))
+            _dup_row = _match_s1(t["ctx_seen"], _ctx_scope, _um_h, _ref_c, _now_ctx, for_step2=False)
+            _dup_step1 = bool(_dup_row)
     _skip_2nd_search = bool(draft) and _had_first
     if _skip_2nd_search:
         q, hits, facts, cubes = "", [], [], []
@@ -789,18 +808,36 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         _ctx_seen = t.setdefault("ctx_seen", [])
         _now_ctx = _time.time()
         _ctx_seen[:] = [x for x in _ctx_seen if isinstance(x, dict) and _now_ctx - float(x.get("t") or 0) < 28800][-40:]
+        from app.turn_layer import issued_csv as _issued_csv, new_turn_nonce as _new_nonce
+        _step_nonce = ""
+        _nonce_entry = None
         if not _dup_step1:
-            _ctx_seen.append({
+            _step_nonce = _new_nonce()
+            _nonce_entry = {
                 "id": uuid.uuid4().hex[:8],
                 "scope": _ctx_scope,
                 "um_h": _um_h,
                 "base_ref": _bref_c,
                 "t": _now_ctx,
                 "consumed": False,
-            })
+                "nonce": _step_nonce,
+                "issued": _issued_csv(facts),
+                "mandatory": 0,
+            }
+            _ctx_seen.append(_nonce_entry)
+        elif isinstance(_dup_row, dict):
+            for _x in _ctx_seen:
+                if isinstance(_x, dict) and _x.get("id") == _dup_row.get("id"):
+                    _nonce_entry = _x
+                    _step_nonce = str(_x.get("nonce") or "")
+                    if not _step_nonce:
+                        _step_nonce = _new_nonce()
+                        _x["nonce"] = _step_nonce
+                        _x["issued"] = _issued_csv(facts)
+                    break
         from app.rest_turn import HALF_SEAL_NEXT as _half_next, half_seal as _half_seal
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
-                       **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "next": _half_next, **_rsx})
+                       **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "turn_nonce": _step_nonce, "next": _half_next, **_rsx})
         if not _single:
             try:
                 # Step 1 is the counted turn: refresh tw.last_turn without advancing last_ref.
@@ -836,6 +873,12 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         except Exception:
             pass
         # Step 1 is not sized here. _t84_pack returns _dumps_turn after letter_from_past.
+        try:
+            from app.turn_layer import has_mandatory as _has_mand
+            if isinstance(_nonce_entry, dict) and _has_mand(_plain):
+                _nonce_entry["mandatory"] = 1
+        except Exception:
+            pass
         return json.dumps(_plain, ensure_ascii=False, separators=(",", ":"))
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
@@ -849,6 +892,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
         "cg_commit": None, "had_first_turn": _had_first,
         "ctx_scope": _ctx_scope, "um_h": _um_h, "base_ref": _bref_c, "matched_ctx": _matched_ctx,
+        "search_as": search_as,
     }
     return state
 
@@ -935,18 +979,42 @@ def _turn_core_write(state):
             "verdict": "revise", "status": "revise", "saved": bool(eid), "seal": None, "facts": [],
             "event_id": eid or None, "reason": reason, "next": reason,
         }))
-    if same and t.get("verdict") == "pass":
-        seal_n = t["seal"]
-    else:
-        seal_n = _seal_next(same)
-    seal = SEAL_CODE_FMT.format(n=seal_n, c=_seal_code(_caller_id(), seal_n, clean)) + ((" " + pc["seal_mark"]) if pc.get("seal_mark") else "") + _rate_seal_suffix(duty, duty_reason)
-    final = clean + "\n" + seal
     drawn = [m.group(0) for m in re.finditer(r"🔐\s*SKV[^\n]*", draft or "")]
     gap = (not same) and t.get("seal") is not None and t.get("saved_t") and _time.time() - t["saved_t"] > 0 and bool(drawn)
     if invalid and not _gloss_revise:
         return _dumps_turn(_with_gap({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
                        "fixes": ["[ev:%s] does not exist in your memory: remove it, cite a real id from facts, or say the fact is unknown" % x for x in invalid],
                        "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}))
+    if same and t.get("verdict") == "pass":
+        seal_n = t["seal"]
+    else:
+        seal_n = _seal_next(same)
+    _open_ctx = None
+    _matched = state.get("matched_ctx") if isinstance(state.get("matched_ctx"), dict) else None
+    if _matched and not _matched.get("consumed"):
+        for _x in (t.get("ctx_seen") or []):
+            if isinstance(_x, dict) and _x.get("id") == _matched.get("id"):
+                _open_ctx = _x
+                break
+        if _open_ctx is None:
+            _open_ctx = _matched
+    try:
+        from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
+        _nonce_s = str((_open_ctx or {}).get("nonce") or "")
+        _half = not (isinstance(_open_ctx, dict) and _nonce_ok(_nonce_s, (_echo_state() or {}).get("nonce")))
+        _judged = _judge_seal(
+            step1=bool(state.get("had_first_turn")), uid=_caller_id() or "", actor=state.get("agent_token") or "",
+            session=state.get("session_id") or "mcp", issued=str((_open_ctx or {}).get("issued") or ""),
+            had_mandatory=bool((_open_ctx or {}).get("mandatory")), no_read=False, unverified=False,
+            search_as=state.get("search_as"), user_message=user_message,
+        )
+        seal = _paint_seal(seal_n, _seal_code(_caller_id(), seal_n, clean), _judged, half=_half)
+    except Exception:
+        seal = SEAL_CODE_FMT.format(n=seal_n, c=_seal_code(_caller_id(), seal_n, clean))
+    if pc.get("seal_mark"):
+        seal += " " + pc["seal_mark"]
+    seal += _rate_seal_suffix(duty, duty_reason)
+    final = clean + "\n" + seal
     _ref_clean = str(msg_ref or "").strip()
     if same and (t.get("last_final") == final) and not _ref_clean:
         saved = {"event_id": t["last_eid"], "note": "identical turn already saved: not saved again", "updated": False}

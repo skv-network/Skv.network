@@ -68,7 +68,27 @@ def _db():
         c.execute("alter table first_turn_ctx add column scope text default ''")
     if "consumed" not in cols:
         c.execute("alter table first_turn_ctx add column consumed int default 0")
+    if "nonce" not in cols:
+        c.execute("alter table first_turn_ctx add column nonce text default ''")
+    if "issued" not in cols:
+        c.execute("alter table first_turn_ctx add column issued text default ''")
+    if "mandatory" not in cols:
+        c.execute("alter table first_turn_ctx add column mandatory int default 0")
     return c
+
+
+def _ft_extra(c, rowid):
+    """Nonce, issued fact ids, and the mandatory-duty bit stored on a step-1 marker."""
+    try:
+        row = c.execute(
+            "select nonce, issued, mandatory from first_turn_ctx where rowid=?",
+            (rowid,),
+        ).fetchone()
+    except Exception:
+        return "", "", 0
+    if not row:
+        return "", "", 0
+    return str(row[0] or ""), str(row[1] or ""), int(row[2] or 0)
 
 
 def _clip_duty(d, cap=300):
@@ -987,12 +1007,22 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None, ctx_tag=""):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None, ctx_tag="", turn_nonce=""):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
     compact = False
     tok = None
+    _echo_tok = None
+    try:
+        from app.turn_layer import bind_echo as _bind_echo
+        _echo_tok = _bind_echo(
+            turn_nonce=turn_nonce, used_ids=used_ids or "", duty=duty or "",
+            l1_summary=l1_summary or "", l2_summary=l2_summary or "", duty_ack=duty_ack or "",
+            ctx_tag=ctx_tag or "", l1_edit=l1_edit or "", l2_edit=l2_edit or "",
+        )
+    except Exception:
+        _echo_tok = None
     try:
         from app import duty_now as _dn
         tok = _dn.set_request(
@@ -1078,6 +1108,11 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         try:
             from app.duty_now import reset_request as _reset_duty
             _reset_duty(tok)
+        except Exception:
+            pass
+        try:
+            from app.turn_layer import reset_echo as _reset_echo
+            _reset_echo(_echo_tok)
         except Exception:
             pass
     try:
@@ -1485,6 +1520,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         _ft_rows = []
     _matched_ft = None
     _dup_step1 = False
+    _dup_row = None
     if draft:
         _matched_ft = _match_s1(_ft_rows, _ctx_scope, _um_h, _ref_pre, now, for_step2=True)
         _had_first_turn = bool(_matched_ft)
@@ -1499,7 +1535,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     else:
         _had_first_turn = False
         if not has_recap:
-            _dup_step1 = bool(_match_s1(_ft_rows, _ctx_scope, _um_h, _ref_pre, now, for_step2=False))
+            _dup_row = _match_s1(_ft_rows, _ctx_scope, _um_h, _ref_pre, now, for_step2=False)
+            _dup_step1 = bool(_dup_row)
     if draft and _had_first_turn:
         q, hits, facts, cubes = "", [], [], []
         _TOPIC_Q.set("")
@@ -1564,19 +1601,39 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         else ""
     )
     if not draft:
+        _step_nonce = ""
+        _nonce_row = None
+        try:
+            from app.turn_layer import issued_csv as _issued_csv, new_turn_nonce as _new_nonce
+            _issued = _issued_csv(facts)
+        except Exception:
+            _issued = ""
+            _new_nonce = None
         try:
             c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 28800))
-            if not _dup_step1:
+            if _dup_row and _dup_row.get("id") is not None:
+                _step_nonce, _, _ = _ft_extra(c, _dup_row["id"])
+                _nonce_row = _dup_row["id"]
+                if not _step_nonce and _new_nonce:
+                    _step_nonce = _new_nonce()
+                    c.execute(
+                        "update first_turn_ctx set nonce=?, issued=? where rowid=?",
+                        (_step_nonce, _issued, _nonce_row),
+                    )
+            elif not _dup_step1 and _new_nonce:
+                _step_nonce = _new_nonce()
                 c.execute(
-                    "insert into first_turn_ctx(user, um_h, msg_ref, t, scope, consumed) values(?,?,?,?,?,0)",
-                    (user, _um_h, _bref_pre, now, _ctx_scope),
+                    "insert into first_turn_ctx(user, um_h, msg_ref, t, scope, consumed, nonce, issued, mandatory) values(?,?,?,?,?,0,?,?,0)",
+                    (user, _um_h, _bref_pre, now, _ctx_scope, _step_nonce, _issued),
                 )
+                _nonce_row = c.execute("select last_insert_rowid()").fetchone()[0]
             c.commit()
         except Exception:
             pass
         c.close()
         body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
                 "next_seal": half_seal(_preview_seal_n(key, user)),
+                "turn_nonce": _step_nonce,
                 "next": _light_ctx_prefix + HALF_SEAL_NEXT}
         body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
         body = _accept_context_closures(key, body, session_id, l1_summary, l2_summary, source_event_ids, critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token, letter=_step1_letter())
@@ -1594,6 +1651,17 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             except Exception:
                 pass
         body["_dup_step1"] = _dup_step1
+        try:
+            from app.turn_layer import has_mandatory as _has_mand
+            if _nonce_row and _has_mand(body):
+                _mc = _db()
+                try:
+                    _mc.execute("update first_turn_ctx set mandatory=1 where rowid=?", (_nonce_row,))
+                    _mc.commit()
+                finally:
+                    _mc.close()
+        except Exception:
+            pass
         return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
@@ -1743,7 +1811,23 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     # Otherwise the seal must not claim READ: [READ ?] + a warning naming how many facts the model did not see.
     ext_web = str(source or "").startswith(("guard2_ext", "ext"))
     no_read = bool(ext_web and "[SKV memory" not in (user_message or "") and not cited and facts)
-    seal = SEAL_CODE_FMT.format(n=seal_n, c=seal_code(user, seal_n, clean)).replace("[VERIFY ✓]", "[VERIFY ?]" if unverified else "[VERIFY ✓]").replace("[READ ✓]", "[READ ?]" if no_read else "[READ ✓]") + ((" " + pc["seal_mark"]) if (pc.get("seal_mark") and not ext_src) else "")   # ext/hook cannot send profile ops: open candidates go to the server fallback, no [PROFILE ✗]
+    _open_ft = bool(_matched_ft and not _matched_ft.get("consumed"))
+    _nonce_s, _issued_s, _mand_n = ("", "", 0)
+    if _open_ft and _matched_ft.get("id") is not None:
+        _nonce_s, _issued_s, _mand_n = _ft_extra(c, _matched_ft["id"])
+    try:
+        from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
+        _half = not (_open_ft and _nonce_ok(_nonce_s, (_echo_state() or {}).get("nonce")))
+        _judged = _judge_seal(
+            step1=bool(_had_first_turn), uid=user, actor=agent_token or "", session=session_id or "rest",
+            issued=_issued_s if _open_ft else "", had_mandatory=bool(_mand_n) and _open_ft,
+            no_read=no_read, unverified=bool(unverified), search_as=search_as, user_message=user_message,
+        )
+        seal = _paint_seal(seal_n, seal_code(user, seal_n, clean), _judged, half=_half)
+    except Exception:
+        seal = SEAL_CODE_FMT.format(n=seal_n, c=seal_code(user, seal_n, clean))
+    if pc.get("seal_mark") and not ext_src:
+        seal += " " + pc["seal_mark"]   # ext/hook cannot send profile ops: open candidates go to the server fallback, no [PROFILE ✗]
     final = clean + "\n" + seal
     _ref_clean = str(msg_ref or "").strip()
     if same and last_final == final and not _ref_clean:

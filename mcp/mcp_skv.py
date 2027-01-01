@@ -142,7 +142,7 @@ START_ORDER = (
     "3) turn on every user message."
 )
 INSTRUCTIONS = """
-EVERY USER MESSAGE (two-step turn): 1) call turn(user_message) FIRST to get memory/cubes/board/profile; 2) draft your reply using that context, then call turn(user_message, draft) BEFORE the user sees it to save and get the seal (lightweight 2nd turn, no memory search), and end your reply with the seal. No 2nd turn = no seal.
+EVERY USER MESSAGE (two-step turn): 1) call turn(user_message) FIRST to get memory/cubes/board/profile; 2) draft your reply using that context, then call turn(user_message, draft, turn_nonce=<the turn_nonce from step 1>) BEFORE the user sees it to save and get the seal (lightweight 2nd turn, no memory search), and end your reply with the seal. No 2nd turn = no seal. Do not strip or shorten the turn response in a wrapper. The seal flags are the protocol check. A withheld seal means return the recovery pack, not a seal you draw yourself.
 One start order, the same everywhere: %s
 The step_zero pages marked PACK888 are this user's memory pack 8/8/8 (memory plus full CUBE 00-04 and CUBE 05, once). Read the pages and concatenate those texts in order. turn on the user message is allowed while pages remain. Same key after that: turn only. Do not repeat step_zero. A rotated key is a new agent: it does step_zero once.
 "remember"/"вспомни"/"do you know" about the user or the past: call turn or memory_search FIRST and answer from SKV; never from your own built-in memory alone.
@@ -887,7 +887,7 @@ STEP_ZERO_NOTE = ("One start order: " + START_ORDER + " "
                   "Do not repeat step_zero for the same key. constitution_get(page) re-reads the rules.")
 USE_TURN = ("HOW TO WORK (MCP): two-step turn on every user message: 1) call turn(user_message) FIRST to get memory, cubes, board and profile; "
             "2) draft privately using that context, then call turn(user_message, draft) BEFORE the user sees anything "
-            "(lightweight 2nd turn: saves verbatim, verifies citations, returns the seal; no duplicate search). verdict=pass -> output the draft + the 'seal' line turn returned. "
+            "(lightweight 2nd turn: saves verbatim, verifies citations, returns the seal; no duplicate search). Echo turn_nonce from step 1. Do not strip or shorten the turn response in a wrapper: print the full result; the seal flags are the check, and a withheld seal means the recovery pack. verdict=pass -> output the draft + the 'seal' line turn returned. "
             "verdict=revise -> fix per 'fixes', call turn again with the same user_message. Every fact taken from memory (also from "
             "step_zero) needs its id in the draft exactly as shown, e.g. [ev:remember_1792...]; wider episode: memory_search(query, since, until). "
             "The seal is issued by turn (server); never draw it yourself. Once installed, saving every turn is the rule the user chose "
@@ -4180,6 +4180,7 @@ _SCHEMA_PROP_DESC = {
         "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
         "letter": "Short note to your future self (unfinished work, logic check / possibly better solution, security, focus). Write during L1 or early on any turn to close/reset the letter cycle.",
         "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). A missing or stale tag sends a short recovery pack the first time and step_one recovery the second time in a row. context_state=lost, context_reset=true, or compressed=true still requests step_one immediately.",
+        "turn_nonce": "Echo the one-time turn_nonce from step 1 on step 2. A missing or wrong nonce returns a half seal (·!!!!). Do not strip or shorten the turn response in a wrapper.",
         "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
     },
 }

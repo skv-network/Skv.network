@@ -1,4 +1,4 @@
-"""A draft save with no context step still seals. The reminder waits for 3 skips in a row."""
+"""A draft save with no context step still seals for the first two skips. The third withholds the seal."""
 import json
 import os
 import sys
@@ -76,7 +76,8 @@ class Step1SkippedReminderTests(unittest.TestCase):
                 self.assertTrue(quiet.get("saved"))
                 self.assertTrue(quiet.get("seal"))
                 self.assertNotIn("step1_skipped", quiet)
-            self.assertTrue(third.get("seal"))
+            self.assertFalse(third.get("seal"))
+            self.assertTrue(third.get("seal_withheld"))
             self.assertEqual(third.get("step1_skipped"), STEP1_SKIPPED)
 
             raw_ctx = tt.turn(

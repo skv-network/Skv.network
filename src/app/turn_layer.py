@@ -1,9 +1,12 @@
 """T93 block 2: turn-layer schedule, cube mix, birthdays, token caps."""
 from __future__ import annotations
 
+import contextvars
+import hmac
 import json
 import os
 import re
+import secrets
 import time
 from datetime import date
 
@@ -437,8 +440,11 @@ def reset_step1_skip_streak(agent, session, uid=""):
 
 
 def mark_skipped_step1(payload, had_first, has_draft, agent="", session="", uid=""):
-    """The save stands. Remind only after 3 consecutive draft saves with no context step.
+    """Count draft saves with no context step.
 
+    One or two skips still return a seal (its READ flag is already ✗).
+    On the third skip in a row, and every skip after that, the seal is withheld
+    and the recovery pack is the response. A context step resets the count.
     With a user id whose shelf already exists, the count is stored there and
     survives a process restart. Without one, the count stays in this process.
     """
@@ -457,7 +463,229 @@ def mark_skipped_step1(payload, had_first, has_draft, agent="", session="", uid=
             payload["step1_recovery"] = "full"
         else:
             payload["step1_recovery"] = "light"
+        payload["seal"] = None
+        payload["seal_withheld"] = True
+        payload["next"] = STEP1_SKIPPED
     return payload
+
+
+# Step 2 echoes this. A wrapper that drops it gets a half seal.
+_ECHO = contextvars.ContextVar("skv_step2_echo", default=None)
+EMPTY_USED_AFTER = 3
+_EMPTY_USED = {}
+
+
+def bind_echo(*, turn_nonce="", used_ids="", duty="", l1_summary="", l2_summary="", duty_ack="", ctx_tag="", l1_edit="", l2_edit=""):
+    """Remember what step 2 claimed, for the seal flags. Reset with reset_echo."""
+    return _ECHO.set({
+        "nonce": str(turn_nonce or "").strip(),
+        "used_ids": used_ids if isinstance(used_ids, str) else ",".join(str(x) for x in (used_ids or []) if str(x).strip()),
+        "duty": str(duty or "").strip(),
+        "l1": str(l1_summary or "").strip(),
+        "l2": str(l2_summary or "").strip(),
+        "duty_ack": str(duty_ack or "").strip(),
+        "ctx_tag": str(ctx_tag or "").strip(),
+        "l1_edit": str(l1_edit or "").strip(),
+        "l2_edit": str(l2_edit or "").strip(),
+    })
+
+
+def reset_echo(tok):
+    if tok is not None:
+        try:
+            _ECHO.reset(tok)
+        except Exception:
+            pass
+
+
+def echo_state():
+    got = _ECHO.get()
+    return got if isinstance(got, dict) else {}
+
+
+def new_turn_nonce():
+    return secrets.token_hex(4)
+
+
+def nonce_matches(stored, echoed):
+    a = str(stored or "").strip()
+    b = str(echoed or "").strip()
+    if not a or not b or len(a) != len(b):
+        return False
+    return hmac.compare_digest(a, b)
+
+
+def _norm_id(value):
+    s = str(value or "").strip()
+    if s.lower().startswith("ev:"):
+        s = s[3:]
+    if "::" in s:
+        s = s.split("::")[-1]
+    return s.strip()
+
+
+def parse_used_ids(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        text = str(raw).strip()
+        if not text or text in ("[]", "-"):
+            return []
+        if text.startswith("["):
+            try:
+                got = json.loads(text)
+                parts = got if isinstance(got, list) else [text]
+            except Exception:
+                parts = re.split(r"[,;\s]+", text)
+        else:
+            parts = re.split(r"[,;\s]+", text)
+    out = []
+    for part in parts:
+        n = _norm_id(part)
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
+def issued_csv(facts):
+    ids = []
+    for hit in facts or []:
+        if not isinstance(hit, dict):
+            continue
+        n = _norm_id(hit.get("event_id") or hit.get("ev") or hit.get("id") or "")
+        if n and n not in ids:
+            ids.append(n)
+        if len(ids) >= 80:
+            break
+    return ",".join(ids)
+
+
+def has_mandatory(body):
+    """True when this step-1 body handed the agent a duty it must close."""
+    if not isinstance(body, dict):
+        return False
+    dn = body.get("duty_now")
+    if isinstance(dn, dict):
+        draft = dn.get("draft") if isinstance(dn.get("draft"), dict) else dn
+        if isinstance(draft, dict) and draft.get("mandatory") is True:
+            return True
+    for item in body.get("duties") or []:
+        if isinstance(item, dict) and (item.get("mandatory") is True or str(item.get("id") or "") in ("l1_overdue", "l2_overdue")):
+            return True
+    return False
+
+
+def _metric_get(table, mem, agent, session, uid):
+    key = _skip_key(agent, session)
+    c = _skip_store(uid)
+    if c is None:
+        return int(mem.get(key, 0))
+    try:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS " + table + " ("
+            "actor TEXT PRIMARY KEY, n INTEGER NOT NULL, updated_at REAL NOT NULL)"
+        )
+        row = c.execute("SELECT n FROM " + table + " WHERE actor=?", (_skip_db_key(agent, session),)).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return int(mem.get(key, 0))
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def _metric_put(table, mem, agent, session, n, uid):
+    key = _skip_key(agent, session)
+    mem[key] = int(n)
+    c = _skip_store(uid)
+    if c is None:
+        return
+    try:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS " + table + " ("
+            "actor TEXT PRIMARY KEY, n INTEGER NOT NULL, updated_at REAL NOT NULL)"
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO " + table + " (actor, n, updated_at) VALUES (?,?,?)",
+            (_skip_db_key(agent, session), int(n), time.time()),
+        )
+        c.commit()
+    except Exception:
+        pass
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def reset_empty_used(agent, session, uid=""):
+    _metric_put("used_empty", _EMPTY_USED, agent, session, 0, uid)
+
+
+def note_empty_used(agent, session, uid, relevant_empty):
+    """Count consecutive step-2 saves that ignored relevant step-1 hits. Reset otherwise."""
+    if relevant_empty:
+        n = _metric_get("used_empty", _EMPTY_USED, agent, session, uid) + 1
+    else:
+        n = 0
+    _metric_put("used_empty", _EMPTY_USED, agent, session, n, uid)
+    return n
+
+
+def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message=""):
+    """Flags that go inside the seal. N=3 empty used_ids when step 1 showed hits."""
+    st = echo_state()
+    read = "✗" if not step1 else ("?" if no_read else "✓")
+    ctx_bad = False
+    if uid:
+        try:
+            from app import ctx_canary as _cc
+            ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
+        except Exception:
+            ctx_bad = False
+    if ctx_bad:
+        verify = "✗"
+    elif unverified:
+        verify = "?"
+    else:
+        verify = "✓"
+    used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
+    issued_ids = parse_used_ids(issued)
+    issued_set = set(issued_ids)
+    subset_ok = True
+    if step1 and used:
+        subset_ok = all(one in issued_set for one in used)
+    sa = search_as
+    if isinstance(sa, (list, tuple)):
+        sa = " ".join(str(x) for x in sa)
+    legit = str(sa or "").strip() == "-" or not issued_ids
+    relevant_empty = bool(step1 and issued_ids and not legit and not used)
+    streak = note_empty_used(actor, session, uid, relevant_empty)
+    empty_bad = bool(relevant_empty and streak >= EMPTY_USED_AFTER)
+    closed = True
+    if had_mandatory:
+        closed = bool(st.get("duty") or st.get("l1") or st.get("l2") or st.get("duty_ack") or st.get("l1_edit") or st.get("l2_edit"))
+    correct = "✓" if (subset_ok and not empty_bad and closed) else "✗"
+    return {"read": read, "verify": verify, "correct": correct, "output": "✓", "empty_streak": streak}
+
+
+def paint_seal(n, code, judged, half=False):
+    """One seal line. half=True is the step-1 preview shape: ·!!!! and no code."""
+    mark = judged or {}
+    c = "!!!!" if half else (code or "!!!!")
+    return "🔐 SKV | #%03d·%s | [READ %s] [VERIFY %s] [CORRECT %s] [OUTPUT %s]" % (
+        int(n),
+        c,
+        mark.get("read") or "✓",
+        mark.get("verify") or "✓",
+        mark.get("correct") or "✓",
+        mark.get("output") or "✓",
+    )
 
 
 def base_msg_ref(msg_ref: str) -> str:

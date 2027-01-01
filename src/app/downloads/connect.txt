@@ -74,6 +74,10 @@ The human page with the same steps is https://skv.network/connect
 
 Gemini, Microsoft Copilot, and DeepSeek cannot add a custom MCP connector. On a computer they use the same Chrome extension as ChatGPT Free.
 
+## Agent wrappers
+
+Do not strip or shorten the turn response in a wrapper. Printing only the seal hides a skipped step 1. Pass the full tool result through. Step 2 must echo turn_nonce from step 1. The seal flags are the protocol check. Three skipped step-1 calls withhold the seal and return a recovery pack instead.
+
 ## Troubleshooting
 
 - No confirmation email: wait out the seconds counter, then check Spam, then Resend verification email on the confirm screen. The code is 8 characters.
