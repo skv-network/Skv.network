@@ -622,11 +622,11 @@ def _l2_material(due):
     return out
 
 
-def publish_summary_material(resp, state, second_turn=False):
+def publish_summary_material(resp, state, second_turn=False, skip_kind=""):
     """Copy the raw L1/L2 window onto the response on a delivery slot.
 
-    duty_now is one duty and is removed on a save. l1_material stays so the
-    agent still has the turns, the previous L1, and the letter.
+    l1_material / l2_material is the single canonical place for the raw turns,
+    previous L1/L2, and letter (both on step 1 and on step 2 saves).
     """
     if not isinstance(resp, dict):
         return
@@ -640,13 +640,13 @@ def publish_summary_material(resp, state, second_turn=False):
     below = pend is not None and int(pend or 0) < int(_L1_MIN)
     quiet = _l1_old_debt(due) and _backlog_l1_quiet(state, second_turn=second_turn)
     pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else None
-    mat = _l1_material(pkg) if pkg and not below and not quiet else None
+    mat = _l1_material(pkg) if (pkg and not below and not quiet and skip_kind != "l1") else None
     if mat:
         resp["l1_material"] = mat
     else:
         resp.pop("l1_material", None)
-    l2 = _l2_material(due)
-    if l2 and (isinstance(due.get("l2_package"), dict) or second_turn):
+    l2 = _l2_material(due) if skip_kind != "l2" else None
+    if l2:
         resp["l2_material"] = l2
     else:
         resp.pop("l2_material", None)
@@ -904,34 +904,24 @@ def _render(item, state, queued, author=""):
         if kind == "l1" and isinstance(item.get("l1_package"), dict):
             pkg = item["l1_package"]
             draft["mandatory"] = True
-            draft["turns"] = list(pkg.get("turns") or [])
-            draft["prev_l1"] = pkg.get("prev_l1")
             draft["instruction"] = pkg.get("instruction") or ""
             if pkg.get("active_open_tails"):
                 draft["active_open_tails"] = list(pkg["active_open_tails"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
-            if pkg.get("prev_letter"):
-                draft["letter"] = pkg.get("prev_letter")
         if kind == "l2" and isinstance(item.get("l2_package"), dict):
             pkg = item["l2_package"]
             draft["mandatory"] = True
-            draft["l1_summaries"] = list(pkg.get("l1_summaries") or [])
             draft["source_l1_ids"] = list(pkg.get("source_l1_ids") or [])
             draft["instruction"] = pkg.get("instruction") or ""
-            if pkg.get("prev_l2"):
-                draft["prev_l2"] = pkg.get("prev_l2")
             if pkg.get("l2_tail_candidates"):
                 draft["l2_tail_candidates"] = list(pkg["l2_tail_candidates"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
         elif kind == "l2" and item.get("l2_rows"):
             draft["mandatory"] = True
-            draft["l1_summaries"] = list(item.get("l2_rows") or [])
             draft["source_l1_ids"] = list(item.get("source_event_ids") or [])
             draft["instruction"] = str(item.get("do") or "")
-            if item.get("prev_l2"):
-                draft["prev_l2"] = item.get("prev_l2")
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
@@ -1352,6 +1342,40 @@ def _strip_carried_badges(resp, shown_kind, accepted_kind):
             resp["next_step"] = "answer"
 
 
+def _enforce_one_heavy(resp, state, ctx, prev_backlog):
+    """Keep at most one heavy payload on resp, rolling back backlog slot if L1 was queued."""
+    try:
+        from app.turn_layer import keep_one_heavy as _one_heavy
+        _queued = _one_heavy(resp)
+        if "l1" in _queued and state.get("l1_backlog_at") != prev_backlog:
+            if prev_backlog is None:
+                state.pop("l1_backlog_at", None)
+            else:
+                state["l1_backlog_at"] = prev_backlog
+        if "profile" in _queued:
+            try:
+                from app import profile as _pf_hold
+                _pf_hold.mark_hold_full(
+                    ctx.get("user") or "",
+                    ctx.get("session") or "",
+                    str(ctx.get("chain") or ctx.get("chain_id") or ""),
+                )
+            except Exception:
+                pass
+        _dbq = str(ctx.get("pack_db") or "").strip()
+        if _queued and _dbq:
+            try:
+                from app.turn_pack.core import note_heavy_queue as _note_q
+                _note_q(
+                    _dbq, ctx.get("user") or "", ctx.get("session") or "",
+                    _queued, l2_held=("l2" in _queued),
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def apply(resp, ctx=None):
     """Fold the reminder blocks into one duty_now. Gate facts and cubes from the 4th miss.
 
@@ -1479,7 +1503,13 @@ def apply(resp, ctx=None):
             resp["next_step"] = "%s accepted." % kind.upper()
         elif not rejected_now:
             resp["next_step"] = "answer"
-        publish_summary_material(resp, state, second_turn=True)
+        _acc = str(result.get("kind") or "") if accepted else ""
+        due_now = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
+        _prev_backlog = state.get("l1_backlog_at")
+        publish_summary_material(resp, state, second_turn=True, skip_kind=_acc)
+        if isinstance(resp.get("l1_material"), dict) and _l1_old_debt(due_now):
+            state["l1_backlog_at"] = int(state.get("turn") or 0)
+        _enforce_one_heavy(resp, state, ctx, _prev_backlog)
         if not ctx.get("verbose"):
             for key in _DROP:
                 resp.pop(key, None)
@@ -1488,7 +1518,6 @@ def apply(resp, ctx=None):
         elif replaced and isinstance(ctx.get("state"), dict):
             ctx["state"].clear()
             ctx["state"].update(state)
-        _acc = str(result.get("kind") or "") if accepted else ""
         _strip_carried_badges(resp, "", _acc)
         try:
             from app.housekeeping import strip_accepted_badge as _strip_clean
@@ -1599,39 +1628,11 @@ def apply(resp, ctx=None):
     if not showing_l1 and _l1_old_debt(due_now) and _backlog_l1_quiet(state):
         _hold_l1_raw(resp)
     _prev_backlog = state.get("l1_backlog_at")
-    publish_summary_material(resp, state, second_turn=False)
-    if showing_l1 and _l1_old_debt(due_now, shown):
+    _acc = str(result.get("kind") or "") if accepted else ""
+    publish_summary_material(resp, state, second_turn=False, skip_kind=_acc)
+    if _l1_old_debt(due_now, shown) and (showing_l1 or isinstance(resp.get("l1_material"), dict)):
         state["l1_backlog_at"] = int(state.get("turn") or 0)
-    try:
-        from app.turn_layer import keep_one_heavy as _one_heavy
-        _queued = _one_heavy(resp)
-        if "l1" in _queued and state.get("l1_backlog_at") != _prev_backlog:
-            if _prev_backlog is None:
-                state.pop("l1_backlog_at", None)
-            else:
-                state["l1_backlog_at"] = _prev_backlog
-        if "profile" in _queued:
-            try:
-                from app import profile as _pf_hold
-                _pf_hold.mark_hold_full(
-                    ctx.get("user") or "",
-                    ctx.get("session") or "",
-                    str(ctx.get("chain") or ctx.get("chain_id") or ""),
-                )
-            except Exception:
-                pass
-        _dbq = str(ctx.get("pack_db") or "").strip()
-        if _queued and _dbq:
-            try:
-                from app.turn_pack.core import note_heavy_queue as _note_q
-                _note_q(
-                    _dbq, ctx.get("user") or "", ctx.get("session") or "",
-                    _queued, l2_held=("l2" in _queued),
-                )
-            except Exception:
-                pass
-    except Exception:
-        pass
+    _enforce_one_heavy(resp, state, ctx, _prev_backlog)
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)
@@ -1640,7 +1641,6 @@ def apply(resp, ctx=None):
     elif replaced and isinstance(ctx.get("state"), dict):
         ctx["state"].clear()
         ctx["state"].update(state)
-    _acc = str(result.get("kind") or "") if accepted else ""
     _strip_carried_badges(resp, _shown_level(resp), _acc)
     try:
         from app.housekeeping import strip_accepted_badge as _strip_clean

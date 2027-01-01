@@ -1458,6 +1458,8 @@ def keep_one_heavy(resp):
     """Leave at most one heavy payload. The rest are named in heavy_queued and removed.
 
     Heavy order: recovery pack, L1 raw, L2 packet, profile cleanup, board cleanup, project folder.
+    When an active heavy duty_now (l1, l2, profile, housekeeping/board) is present without a
+    recovery pack, that duty owns the heavy slot so its payload is never mismatched or collided.
     A first-session step_one bundle is not trimmed. Fields inside step_one_context are part of
     that one pack. Returns the queued names.
     """
@@ -1465,6 +1467,9 @@ def keep_one_heavy(resp):
         return []
     if resp.get("step_one") and not resp.get("compaction_restart"):
         return []
+    dn = resp.get("duty_now") if isinstance(resp.get("duty_now"), dict) else None
+    dn_kind = str((dn or {}).get("kind") or "").strip().lower()
+    dn_slot = {"l1": "l1", "l2": "l2", "profile": "profile", "housekeeping": "board"}.get(dn_kind, "")
     present = []
     if isinstance(resp.get("step_one_context"), dict) or resp.get("recovery") in ("light", "full"):
         present.append("recovery")
@@ -1472,9 +1477,9 @@ def keep_one_heavy(resp):
         present.append("l1")
     if isinstance(resp.get("l2_material"), dict):
         present.append("l2")
-    if resp.get("profile_full") is True:
+    if resp.get("profile_full") is True or dn_slot == "profile":
         present.append("profile")
-    if resp.get("board_unchanged") is False and resp.get("board"):
+    if (resp.get("board_unchanged") is False and resp.get("board")) or dn_slot == "board":
         present.append("board")
     if resp.get("project_view"):
         present.append("project")
@@ -1485,7 +1490,12 @@ def keep_one_heavy(resp):
         else:
             resp.pop("heavy_queued", None)
         return prev
-    winner = present[0]
+    if "recovery" in present:
+        winner = "recovery"
+    elif dn_slot and dn_slot in present:
+        winner = dn_slot
+    else:
+        winner = present[0]
     if "l1" in present and winner != "l1":
         resp.pop("l1_material", None)
     if "l2" in present and winner != "l2":
@@ -1499,7 +1509,7 @@ def keep_one_heavy(resp):
     if "project" in present and winner != "project":
         resp.pop("project_view", None)
     queued = []
-    for name in list(present[1:]) + list(resp.get("heavy_queued") or []):
+    for name in [x for x in present if x != winner] + list(resp.get("heavy_queued") or []):
         if name != winner and name not in queued:
             queued.append(name)
     if queued:

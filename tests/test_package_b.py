@@ -492,7 +492,9 @@ class TestPart2MultiAgentCoordination(unittest.TestCase):
         self.assertEqual(len(rendered), 1)
         out = dn._render(rendered[0], {}, 0)
         self.assertTrue(any("STAGE" in s for s in out["draft"]["how"]))
-        self.assertTrue(out["draft"]["turns"][1]["text"].startswith("[grok-build] "))
+        self.assertNotIn("turns", out["draft"])
+        mat = dn._l1_material(pkg)
+        self.assertTrue(mat["turns"][1]["text"].startswith("[grok-build] "))
 
 
 class TestPart3UsedEvUtilityFeedback(unittest.TestCase):

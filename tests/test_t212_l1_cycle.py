@@ -58,7 +58,8 @@ class DebtAndFresh(unittest.TestCase):
                 duty = out.get("duty_now") or {}
                 ids.append(duty.get("id"))
                 if duty.get("id") == "l1_overdue":
-                    turns = (duty.get("draft") or {}).get("turns") or []
+                    self.assertNotIn("turns", duty.get("draft") or {})
+                    turns = (out.get("l1_material") or {}).get("turns") or []
                     self.assertTrue(turns)
                     self.assertIn("Q01 whole", turns[0]["text"])
                     self.assertIn("A01 whole", turns[0].get("answer") or turns[0]["text"])
@@ -101,7 +102,8 @@ class DebtAndFresh(unittest.TestCase):
                 duty = out.get("duty_now") or {}
                 self.assertEqual(duty.get("kind"), "l1")
                 self.assertNotEqual(duty.get("id"), "l1_overdue")
-                self.assertIn("port stays 8000", str((duty.get("draft") or {}).get("prev_l1")))
+                self.assertNotIn("prev_l1", duty.get("draft") or {})
+                self.assertIn("port stays 8000", str((out.get("l1_material") or {}).get("prev_l1")))
         finally:
             conn.close()
             os.remove(path)

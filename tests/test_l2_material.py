@@ -75,8 +75,11 @@ class L2Material(unittest.TestCase):
                 {"state": {"miss": {"l2": 4}, "turn": 3, "urgent_turn": 0}, "message": "next", "user": "u1", "session": "s1"},
             )
             draft = (out.get("duty_now") or {}).get("draft") or {}
-            self.assertEqual(draft["l1_summaries"][0]["text"], "alpha whole")
-            self.assertEqual(draft["prev_l2"]["text"], "earlier period")
+            self.assertNotIn("l1_summaries", draft)
+            self.assertNotIn("prev_l2", draft)
+            mat = out.get("l2_material") or {}
+            self.assertEqual(mat["l1_summaries"][0]["text"], "alpha whole")
+            self.assertEqual(mat["prev_l2"]["text"], "earlier period")
         finally:
             os.remove(path)
 

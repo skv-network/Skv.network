@@ -1823,6 +1823,9 @@ def _finish(resp, ctx):
             slot = cadence_slot(turn_no, base_turn=layer_base, step_one=False, restart=cadence_restart)
             profile_due = False
             project_due = False
+            defer_summary_on_heavy_slot(resp, slot, step_one=False)
+            if _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
+                suppress_same_turn_summary_due(resp)
         else:
             _idle_due, _idle_since = idle_delta_due(
                 st, first=first, existed=existed, now=_now_ts,
@@ -2281,8 +2284,9 @@ def _finish(resp, ctx):
     except Exception:
         pass
     if _is_step2:
-        if not resp.get("l1_error") and not resp.get("l2_error"):
-            resp.pop("summary_due", None)
+        # Leave summary_due intact for duty_now.apply() so publish_summary_material()
+        # can deliver l1_material/l2_material on real step-2 saves; duty_now._DROP
+        # strips summary_due afterwards.
         if not resp.get("l1_error") and not resp.get("l2_error") and not resp.get("profile_errors"):
             resp["duties"] = []
     resp["next_step"] = next_step_for(

@@ -99,8 +99,11 @@ class TestT139SummaryPipeline(unittest.TestCase):
         dn = resp.get("duty_now") or {}
         self.assertEqual(dn.get("kind"), "l1")
         self.assertTrue(dn["draft"]["mandatory"])
-        self.assertEqual(len(dn["draft"]["turns"]), 15)
-        self.assertIn("architecture X", dn["draft"]["prev_l1"]["text"])
+        self.assertNotIn("turns", dn["draft"])
+        self.assertNotIn("prev_l1", dn["draft"])
+        mat = resp.get("l1_material") or {}
+        self.assertEqual(len(mat["turns"]), 15)
+        self.assertIn("architecture X", mat["prev_l1"]["text"])
         self.assertIn("MANDATORY L1 SUMMARY", dn["do"])
 
     def test_l2_package_requires_10_to_15_l1s_and_includes_ids_and_instruction(self):
@@ -140,7 +143,9 @@ class TestT139SummaryPipeline(unittest.TestCase):
         dn = resp.get("duty_now") or {}
         self.assertEqual(dn.get("kind"), "l2")
         self.assertTrue(dn["draft"]["mandatory"])
-        self.assertEqual(len(dn["draft"]["l1_summaries"]), 12)
+        self.assertNotIn("l1_summaries", dn["draft"])
+        mat = resp.get("l2_material") or {}
+        self.assertEqual(len(mat["l1_summaries"]), 12)
         self.assertEqual(dn["draft"]["source_l1_ids"][0], "l1:1")
         self.assertIn("MANDATORY L2 SUMMARY", dn["do"])
 

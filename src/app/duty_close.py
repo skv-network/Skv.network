@@ -1393,10 +1393,12 @@ def _settle(resp, ctx, db, user, session, turn_no):
             resp["l1_closed"] = True
             return _present(resp, ctx)
     if bool(ctx.get("second_turn")):
+        # Do not nag or bump ignored on step 2, and keep summary_due intact so
+        # duty_now.apply() can publish l1_material/l2_material before dropping it.
         if not resp.get("l1_error"):
-            _clear_l1(resp, auto=False)
+            resp["duties"] = [d for d in (resp.get("duties") or []) if not _is_l1(d)]
         if not resp.get("l2_error"):
-            _clear_l2(resp, auto=False)
+            resp["duties"] = [d for d in (resp.get("duties") or []) if not _l2_only(d)]
         return _present(resp, ctx)
     if not _l1_due(resp):
         if _l2_due(resp) and not resp.get("l2_closed"):
