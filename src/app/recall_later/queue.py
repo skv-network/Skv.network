@@ -15,6 +15,32 @@ def _sa_clean(search_as, query=""):
     return [mask_text(f)[:160] for f in fs if f][:3]
 
 
+def drive_chain_from_request():
+    """The line this request is already searching. A new thread does not inherit it."""
+    try:
+        from app import drive_files as df
+        got = df.CALL_CHAIN.get()
+    except Exception:
+        return None
+    if not got or not got[1]:
+        return None
+    return (got[0], got[1])
+
+
+def call_with_drive_chain(pair, fn, *args):
+    """Run fn with the caller's Drive line so deep search can see that line's files."""
+    token = None
+    try:
+        if pair and pair[1]:
+            from app import drive_files as df
+            token = df.CALL_CHAIN.set((pair[0], pair[1]))
+        return fn(*args)
+    finally:
+        if token is not None:
+            from app import drive_files as df
+            df.CALL_CHAIN.reset(token)
+
+
 
 
 
@@ -62,20 +88,22 @@ def submit(uid, query, search_as=None, cost_cap=None, since=None, until=None, ex
         c.close()
     # New threads do not inherit context variables. Pass only the caller's key,
     # in memory, so the background search keeps the same user's authorization.
+    # The Drive line is the same kind of context: copy it or deep search cannot see files.
     import sys
     auth = sys.modules.get("auth_asgi")
     key_var = getattr(auth, "_key_var", None) if auth is not None else None
     caller_key = key_var.get() if key_var is not None else ""
+    chain_pair = drive_chain_from_request()
     if caller_key:
         def run_with_key():
             token = key_var.set(caller_key)
             try:
-                return run(uid, jid)
+                return call_with_drive_chain(chain_pair, run, uid, jid)
             finally:
                 key_var.reset(token)
         worker = threading.Thread(target=run_with_key, daemon=True)
     else:
-        worker = threading.Thread(target=run, args=(uid, jid), daemon=True)
+        worker = threading.Thread(target=lambda: call_with_drive_chain(chain_pair, run, uid, jid), daemon=True)
     worker.start()
     return jid
 

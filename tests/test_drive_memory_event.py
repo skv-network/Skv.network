@@ -88,3 +88,63 @@ class TestDriveMemoryEvent(unittest.TestCase):
             conn.close()
         self.assertIn("scaling plan label", raw)
         self.assertIn(saved["web_link"], raw)
+
+    def test_deep_thread_keeps_the_drive_line(self):
+        from app.recall_later.queue import call_with_drive_chain, drive_chain_from_request
+
+        df.CALL_CHAIN.set(("u@test.com", "line_a"))
+        pair = drive_chain_from_request()
+        df.CALL_CHAIN.set(None)
+        seen = {}
+
+        def _look():
+            seen["pair"] = df.CALL_CHAIN.get()
+
+        call_with_drive_chain(pair, _look)
+        self.assertEqual(seen["pair"], ("u@test.com", "line_a"))
+        self.assertIsNone(df.CALL_CHAIN.get())
+
+    def test_assembler_puts_drive_chunk_behind_a_normal_hit(self):
+        import app.context_assembler as ca
+        import app.memory_v2 as mv
+        import app.recall_polish as rp
+
+        body = b"alpha uniquechunktoken beta\n"
+        saved = df.place(
+            "u@test.com", "line_a", "Line A", body, "notes.txt", "quarterly lantern label",
+            mime="text/plain", client=self.mem, force_drive=True,
+        )
+        self.assertTrue(saved["stored_in_db"])
+        conn = df._open("u@test.com")[0]
+        try:
+            conn.execute(
+                """INSERT INTO event_metadata
+                   (event_id, time_str, essence, raw_dialogue, messages_count, links_json, topics_json, status, kind, source, gist)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                ("u@test.com::plain", "2027-01-02 00:00", "ordinary", "ordinary memory about tires",
+                 1, "[]", "[]", "active", "note", "personal", "ordinary"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        old_rank = ca.rank
+        old_base = (mv.BASE_DIR, rp.BASE)
+        mv.BASE_DIR = self.tmp
+        rp.BASE = self.tmp
+
+        def _rank(uid, user_message, search_as="", recent_turns=None):
+            return [("u@test.com::plain", 4.0)], {"short": False}
+
+        ca.rank = _rank
+        df.CALL_CHAIN.set(("u@test.com", "line_a"))
+        try:
+            rows, _info = ca.retrieve("u@test.com", "uniquechunktoken", keep=5)
+        finally:
+            ca.rank = old_rank
+            mv.BASE_DIR = old_base[0]
+            rp.BASE = old_base[1]
+            df.CALL_CHAIN.set(None)
+        self.assertGreaterEqual(len(rows), 2)
+        self.assertEqual(rows[0]["event_id"], "u@test.com::plain")
+        self.assertIn("uniquechunktoken", rows[1]["summary"])
+        self.assertNotIn("uniquechunktoken", rows[0]["summary"])

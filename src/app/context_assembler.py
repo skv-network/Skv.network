@@ -398,6 +398,7 @@ def retrieve(uid, user_message, search_as="", recent_turns=None, keep=8):
         if _on("SKV_CA_ARBITER"):
             status = bool(_STATUS.search(user_message or "")) or info["short"]
             div = arbiter(uid, conn, div, user_message, status)
+        div = SP._attach_drive(uid, q, div)
     finally:
         conn.close()
     pack = SP.package(uid, div[:keep], q)
