@@ -1584,6 +1584,20 @@ def _finish(resp, ctx):
         topic_query = str(resp.pop("_topic_query", "") or "") or topic_query
     if not isinstance(resp, dict):
         return resp
+    try:
+        from app.worker_turn import is_worker_active as _is_worker
+        if _is_worker():
+            for _strip_k in (
+                "step_one_context", "idle_delta", "housekeeping", "letter_from_past",
+                "prev_letter", "birthdays", "summary_due", "l1_material", "l2_material",
+                "l1_overdue", "l2_overdue", "duties", "profile", "profile_duties",
+                "portfolio", "cube_harvest", "task_cube", "rate_nudged_now",
+                "constitution_manifest", "cubes", "self_check",
+            ):
+                resp.pop(_strip_k, None)
+            return resp
+    except Exception:
+        pass
     _orig_facts = list(resp.get("facts") or []) if isinstance(resp.get("facts"), list) else []
     if resp.get("status") in (401, 403):
         return resp

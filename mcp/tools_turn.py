@@ -54,6 +54,18 @@ def _context_hits(q, hits):
             uid = ""
         rows = present_context_hits(uid or "", hits, query=q or "")
         try:
+            from app import worker_turn as _wt
+            if _wt.is_worker_active():
+                _w = _wt.current_worker() or {}
+                rows = _wt.filter_hits_for_worker(
+                    rows,
+                    uid=uid or str(_w.get("uid") or ""),
+                    active_project=str(_w.get("project") or ""),
+                    chain_id=str(_w.get("chain_id") or ""),
+                )
+        except Exception:
+            pass
+        try:
             from app.shown_recent import filter_shown
             rows = filter_shown(rows)
         except Exception:
@@ -358,6 +370,84 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     # Backwards-compatible: accept and ignore legacy compact parameter.
     compact = False
     _echo_tok = None
+    _worker_tok = None
+    _is_worker = False
+    try:
+        from app import worker_turn as _wt
+        _wctx = None
+        if str(agent_token or "").strip():
+            if _room_local():
+                _w_uid, _w_ch = "", ""
+                try:
+                    _w_uid, _w_ch = _turn_user_and_chain()
+                except Exception:
+                    _w_uid, _w_ch = _caller_id() or "", ""
+                _w_info = None
+                try:
+                    _k_fn = globals().get("_api_key")
+                    _raw_k = _k_fn() if callable(_k_fn) else ""
+                    if _raw_k:
+                        from app.room.bridge import lookup_key as _lk
+                        _w_info = _lk(_raw_k)
+                except Exception:
+                    _w_info = None
+                if not isinstance(_w_info, dict):
+                    _w_info = {"user_id": _w_uid, "chain_id": _w_ch, "key_id": ""}
+                _w_conn = None
+                try:
+                    _w_conn = _udb()
+                except Exception:
+                    _w_conn = None
+                try:
+                    _wctx = _wt.resolve_worker(
+                        agent_token=agent_token or "",
+                        info=_w_info,
+                        conn=_w_conn,
+                    )
+                finally:
+                    if _w_conn is not None:
+                        try:
+                            _w_conn.close()
+                        except Exception:
+                            pass
+            else:
+                _rm = _req("GET", "/room/agent/mode", params={"agent_token": agent_token or ""})
+                if isinstance(_rm, dict) and _rm.get("is_worker"):
+                    _w_uid, _w_ch = "", ""
+                    try:
+                        _w_uid, _w_ch = _turn_user_and_chain()
+                    except Exception:
+                        _w_uid, _w_ch = _caller_id() or "", ""
+                    _wctx = {
+                        "is_worker": True,
+                        "actor_id": str(_rm.get("actor_id") or ""),
+                        "uid": _w_uid,
+                        "chain_id": _w_ch,
+                        "turn_mode": "worker",
+                        "project": "",
+                    }
+        if isinstance(_wctx, dict) and _wctx.get("is_worker"):
+            _is_worker = True
+            try:
+                from app import board as _bd
+                _wu = str(_wctx.get("uid") or "")
+                _wc = str(_wctx.get("chain_id") or "")
+                if _wu:
+                    _wp = _bd.detect_project(
+                        _wu, user_message or "", search_as or "", note or "-",
+                        _bd.session_project(_wu, session_id or "mcp", chain_id=_wc or None),
+                        chain_id=_wc or None,
+                    )
+                    if _wp:
+                        _wctx["project"] = _wp
+            except Exception:
+                pass
+            _worker_tok = _wt.set_worker(_wctx)
+            context_reset = False
+            compressed = False
+    except Exception:
+        _worker_tok = None
+        _is_worker = False
     try:
         from app.turn_layer import bind_echo as _bind_echo
         _echo_tok = _bind_echo(
@@ -417,32 +507,33 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     _cc_light = False
     _cc_uid = ""
     _cc_chain = ""
-    if _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
+    if not _is_worker and _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
         context_reset = True
-    _cc_explicit_restart = bool(_cc_step1 and (compressed or context_reset))
-    try:
-        from app import ctx_canary as _cc
-        _cc_uid = _caller_id() or ""
+    _cc_explicit_restart = bool((not _is_worker) and _cc_step1 and (compressed or context_reset))
+    if not _is_worker:
         try:
-            _cc_user, _cc_chain = _turn_user_and_chain()
-            if not _cc_uid:
-                _cc_uid = _cc_user or ""
+            from app import ctx_canary as _cc
+            _cc_uid = _caller_id() or ""
+            try:
+                _cc_user, _cc_chain = _turn_user_and_chain()
+                if not _cc_uid:
+                    _cc_uid = _cc_user or ""
+            except Exception:
+                _cc_chain = ""
+            if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
+                _kind = _cc.observe_pack(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
+                if _kind == "full":
+                    context_reset = True
+                    _cc_detected = True
+                elif _kind == "light":
+                    _cc_light = True
+                    _cc_detected = True
         except Exception:
-            _cc_chain = ""
-        if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
-            _kind = _cc.observe_pack(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
-            if _kind == "full":
-                context_reset = True
-                _cc_detected = True
-            elif _kind == "light":
-                _cc_light = True
-                _cc_detected = True
-    except Exception:
-        _cc_detected = False
-        _cc_light = False
+            _cc_detected = False
+            _cc_light = False
     try:
         _cc_res = _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=map_update)
-        if not _cc_step1:
+        if not _is_worker and not _cc_step1:
             try:
                 from app import ctx_canary as _cc
                 _cc_res, _s2_det, _s2_light = _cc.note_straight_save(
@@ -456,6 +547,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
                 pass
     finally:
         try:
+            from app.worker_turn import reset_worker as _reset_worker
+            _reset_worker(_worker_tok)
+        except Exception:
+            pass
+        try:
             from app.duty_now import reset_request as _reset_duty
             _reset_duty(_dn_tok)
         except Exception:
@@ -465,6 +561,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             _reset_echo(_echo_tok)
         except Exception:
             pass
+    if _is_worker:
+        return _cc_res
     try:
         from app import ctx_canary as _cc
         return _cc.finish(_cc_res, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp",
@@ -563,10 +661,17 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             _store_sum(l1_summary, l2_summary)
     except Exception:
         pass
+    _worker_mcp = False
+    try:
+        from app.worker_turn import is_worker_active as _is_worker
+        _worker_mcp = bool(_is_worker())
+    except Exception:
+        _worker_mcp = False
     _hft_tok = _HAD_FIRST_TURN.set(False)
     _dup_tok = _DUP_STEP1.set(False)
     try:
-        res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset))))
+        _core_out = _turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset))
+        res = _core_out if _worker_mcp else _bl_add(_sz_auto_attach(_core_out))
         _had_first_turn = bool(_HAD_FIRST_TURN.get())
         _dup_step1 = bool(_DUP_STEP1.get())
     finally:
@@ -588,8 +693,13 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note, msg_ref=msg_ref, answer=_ans_txt, context_reset=bool(context_reset), critical=critical, profile_sent=bool(profile), sensitive_sent=bool(sensitive), source="mcp", second_turn=_is_step2, duplicate_step_one=_dup_step1)
     _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, bool(compressed) or bool(context_reset), context_state, draft, answer, compact=compact, map_update=map_update, ack=ack, count_turn=(not _is_step2 and not _dup_step1))
     _const_ack = bool(const_ack) or ("const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()])
-    _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, _const_ack, bool(context_reset), bool(draft or answer))
+    _res_t93 = _fin if _worker_mcp else _cb_turn(_fin, user_message, msg_ref, session_id, _const_ack, bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
+    try:
+        from app.worker_turn import shape_worker_response as _shape_worker
+        _res_t93 = _shape_worker(_res_t93)
+    except Exception:
+        pass
     if _ans_txt and not context_reset:
         try:
             from app.turn_layer import shape_second_turn as _shape_2nd
@@ -848,9 +958,22 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         _x["issued"] = _issued_csv(facts)
                     break
         from app.rest_turn import HALF_SEAL_NEXT as _half_next, half_seal as _half_seal
-        _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False, compressed=bool(compressed or context_reset)),
+        _worker_s1 = False
+        try:
+            from app import worker_turn as _wt
+            _worker_s1 = bool(_wt.is_worker_active())
+        except Exception:
+            _worker_s1 = False
+        if _worker_s1:
+            from app.worker_turn import worker_board_relevant as _wbr
+            _s1_board = _wbr(_u_sc or _caller_id() or "", user_message, "", chain_id=_ch_sc or None)
+            _s1_prof = {}
+        else:
+            _s1_board = _board_relevant(user_message, "", session_id)
+            _s1_prof = _profile_rel(user_message, "", session_id, False, compressed=bool(compressed or context_reset))
+        _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_s1_board, **_s1_prof,
                        **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "turn_nonce": _step_nonce, "next": _half_next, **_rsx})
-        if not _single:
+        if not _single and not _worker_s1:
             try:
                 # Step 1 is the counted turn: refresh tw.last_turn without advancing last_ref.
                 _mt_ctx = _tw_turn(False, 0, _msg_ref_span(msg_ref, user_message), count=True)
@@ -858,32 +981,33 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                     _plain["duties"] = [_mt_ctx] + list(_plain.get("duties") or [])
             except Exception:
                 pass
-        _plain = _fold_context_profile(_plain, profile, profile_review)
-        _plain = _accept_summary_on_context(
-            _plain, session_id, l1_summary, l2_summary, source_event_ids,
-            critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token,
-            letter=_let_pending())
-        try:
-            _cd = None
-            if _room_local():
-                from app.duty_now import context_duties as _ctx_duties
-                _cd = _ctx_duties(_u_sc or _caller_id() or "", chain_id=_ch_sc or "", actor_id=agent_token or "", session_id=session_id or "mcp")
-            else:
-                _cd = _req("GET", "/turn/context_duties", params={"session_id": session_id or "mcp", "agent_token": agent_token or ""})
-            if isinstance(_cd, dict) and _cd.get("ok") is not False:
-                if _cd.get("summary_due") and not _plain.get("summary_due"):
-                    _plain["summary_due"] = _cd["summary_due"]
-                if _cd.get("duties"):
-                    _plain["duties"] = list(_plain.get("duties") or []) + list(_cd["duties"])
-                if _cd.get("rate_nudged_now") and not _plain.get("rate_nudged_now"):
-                    _plain["rate_nudged_now"] = _cd["rate_nudged_now"]
-                    try:
-                        from app.duty_now import store_rate_nudged as _store_rate
-                        _store_rate(_cd["rate_nudged_now"])
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+        if not _worker_s1:
+            _plain = _fold_context_profile(_plain, profile, profile_review)
+            _plain = _accept_summary_on_context(
+                _plain, session_id, l1_summary, l2_summary, source_event_ids,
+                critical=critical, profile_review=profile_review, duty=duty, duty_reason=duty_reason, agent_token=agent_token,
+                letter=_let_pending())
+            try:
+                _cd = None
+                if _room_local():
+                    from app.duty_now import context_duties as _ctx_duties
+                    _cd = _ctx_duties(_u_sc or _caller_id() or "", chain_id=_ch_sc or "", actor_id=agent_token or "", session_id=session_id or "mcp")
+                else:
+                    _cd = _req("GET", "/turn/context_duties", params={"session_id": session_id or "mcp", "agent_token": agent_token or ""})
+                if isinstance(_cd, dict) and _cd.get("ok") is not False:
+                    if _cd.get("summary_due") and not _plain.get("summary_due"):
+                        _plain["summary_due"] = _cd["summary_due"]
+                    if _cd.get("duties"):
+                        _plain["duties"] = list(_plain.get("duties") or []) + list(_cd["duties"])
+                    if _cd.get("rate_nudged_now") and not _plain.get("rate_nudged_now"):
+                        _plain["rate_nudged_now"] = _cd["rate_nudged_now"]
+                        try:
+                            from app.duty_now import store_rate_nudged as _store_rate
+                            _store_rate(_cd["rate_nudged_now"])
+                        except Exception:
+                            pass
+            except Exception:
+                pass
         # Step 1 is not sized here. _t84_pack returns _dumps_turn after letter_from_past.
         try:
             from app.turn_layer import has_mandatory as _has_mand, l1_pending_of as _l1_of, l2_pending_of as _l2_of
@@ -1013,6 +1137,12 @@ def _turn_core_write(state):
                 break
         if _open_ctx is None:
             _open_ctx = _matched
+    _worker_seal = False
+    try:
+        from app.worker_turn import is_worker_active as _is_worker
+        _worker_seal = bool(_is_worker())
+    except Exception:
+        _worker_seal = False
     try:
         from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
         _nonce_s = str((_open_ctx or {}).get("nonce") or "")
@@ -1025,13 +1155,15 @@ def _turn_core_write(state):
             l1_pending=int((_open_ctx or {}).get("l1_pending") or 0),
             l2_pending=int((_open_ctx or {}).get("l2_pending") or 0),
             has_draft=bool(str(draft or "").strip()),
+            worker=_worker_seal, nonce_ok=not _half,
         )
         seal = _paint_seal(seal_n, _seal_code(_caller_id(), seal_n, clean), _judged, half=_half)
     except Exception:
         seal = SEAL_CODE_FMT.format(n=seal_n, c=_seal_code(_caller_id(), seal_n, clean))
-    if pc.get("seal_mark"):
+    if pc.get("seal_mark") and not _worker_seal:
         seal += " " + pc["seal_mark"]
-    seal += _rate_seal_suffix(duty, duty_reason)
+    if not _worker_seal:
+        seal += _rate_seal_suffix(duty, duty_reason)
     final = clean + "\n" + seal
     _ref_clean = str(msg_ref or "").strip()
     if same and (t.get("last_final") == final) and not _ref_clean:

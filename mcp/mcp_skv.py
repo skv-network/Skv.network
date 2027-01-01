@@ -2410,6 +2410,12 @@ def _duty_shape(obj, user_message, session_id, duty_reason, second_turn=False, d
     if not isinstance(obj, dict):
         return obj
     try:
+        from app.worker_turn import is_worker_active as _is_worker
+        if _is_worker():
+            return obj
+    except Exception:
+        pass
+    try:
         from app.duty_now import apply as _duty_apply
         verbose = False
         try:

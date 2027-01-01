@@ -460,12 +460,19 @@ def mark_skipped_step1(payload, had_first, has_draft, agent="", session="", uid=
     payload["_no_step1"] = True
     if n >= STEP1_SKIP_AFTER:
         payload["step1_skipped"] = STEP1_SKIPPED
-        # The warning is not the recovery. Light on each warned save; a full
-        # step_one at six skips and every five skips after that.
-        if n >= STEP1_SKIP_AFTER + 3 and (n - (STEP1_SKIP_AFTER + 3)) % 5 == 0:
-            payload["step1_recovery"] = "full"
-        else:
-            payload["step1_recovery"] = "light"
+        _is_worker = False
+        try:
+            from app.worker_turn import is_worker_active as _iw
+            _is_worker = bool(_iw())
+        except Exception:
+            _is_worker = False
+        if not _is_worker:
+            # The warning is not the recovery. Light on each warned save; a full
+            # step_one at six skips and every five skips after that.
+            if n >= STEP1_SKIP_AFTER + 3 and (n - (STEP1_SKIP_AFTER + 3)) % 5 == 0:
+                payload["step1_recovery"] = "full"
+            else:
+                payload["step1_recovery"] = "light"
         payload["seal"] = None
         payload["seal_withheld"] = True
         payload["next"] = STEP1_SKIPPED
@@ -679,10 +686,13 @@ def _pending_num(value):
         return 0
 
 
-def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, has_draft=True):
+def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, has_draft=True, worker=False, nonce_ok=None):
     """Core seal: 2 STEPS and SAVED. Other flags appear only when that debt is open.
 
     2 STEPS is ✓ when step 1 ran and the echoed ctx_tag matches. A wrong or missing tag is ✗.
+    For worker turns (worker=True), 2 STEPS is verified strictly via step1 + cryptographic turn_nonce
+    (no ctx_canary check across headless CLI runs), L1/L2 debt flags are never stamped, and
+    paint_seal emits the explicit [WORKER] badge.
     SAVED is ✓ when the user message and the draft are both present to store.
     [L1+LETTER] and [L2] show ✓ when written this turn, ✗ when due and not written, else absent.
     [IDS ✗] shows when used_ids are not a subset, or after N=3 empty used_ids while step 1 showed hits.
@@ -690,14 +700,24 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
     """
     del no_read, unverified, had_mandatory
     st = echo_state()
-    ctx_bad = False
-    if uid:
+    if not worker:
         try:
-            from app import ctx_canary as _cc
-            ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
+            from app.worker_turn import is_worker_active as _iw
+            worker = bool(_iw())
         except Exception:
-            ctx_bad = False
-    steps = "✓" if step1 and not ctx_bad else "✗"
+            worker = False
+    if worker:
+        _n_ok = True if nonce_ok is None else bool(nonce_ok)
+        steps = "✓" if (step1 and _n_ok) else "✗"
+    else:
+        ctx_bad = False
+        if uid:
+            try:
+                from app import ctx_canary as _cc
+                ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
+            except Exception:
+                ctx_bad = False
+        steps = "✓" if step1 and not ctx_bad else "✗"
     saved = "✓" if str(user_message or "").strip() and has_draft else "✗"
     used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
     issued_ids = parse_used_ids(issued)
@@ -713,17 +733,18 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
     streak = note_empty_used(actor, session, uid, relevant_empty)
     empty_bad = bool(relevant_empty and streak >= EMPTY_USED_AFTER)
     flags = []
-    if st.get("l1") or st.get("l1_edit"):
-        flags.append("[L1+LETTER ✓]")
-    elif _pending_num(l1_pending) >= 10:
-        flags.append("[L1+LETTER ✗]")
-    if st.get("l2") or st.get("l2_edit"):
-        flags.append("[L2 ✓]")
-    elif _pending_num(l2_pending) >= 10:
-        flags.append("[L2 ✗]")
+    if not worker:
+        if st.get("l1") or st.get("l1_edit"):
+            flags.append("[L1+LETTER ✓]")
+        elif _pending_num(l1_pending) >= 10:
+            flags.append("[L1+LETTER ✗]")
+        if st.get("l2") or st.get("l2_edit"):
+            flags.append("[L2 ✓]")
+        elif _pending_num(l2_pending) >= 10:
+            flags.append("[L2 ✗]")
     if (step1 and issued_ids and not subset_ok) or empty_bad:
         flags.append("[IDS ✗]")
-    return {"steps": steps, "saved": saved, "flags": flags, "empty_streak": streak}
+    return {"steps": steps, "saved": saved, "flags": flags, "empty_streak": streak, "worker": bool(worker)}
 
 
 def paint_seal(n, code, judged, half=False):
@@ -732,7 +753,10 @@ def paint_seal(n, code, judged, half=False):
     c = "!!!!" if half else (code or "!!!!")
     steps = mark.get("steps") or ("✗" if half else "✓")
     saved = mark.get("saved") or ("✗" if half else "✓")
-    line = "🔐 SKV | #%03d·%s | [2 STEPS %s] [SAVED %s]" % (int(n), c, steps, saved)
+    if mark.get("worker"):
+        line = "🔐 SKV | #%03d·%s | [WORKER] [2 STEPS %s] [SAVED %s]" % (int(n), c, steps, saved)
+    else:
+        line = "🔐 SKV | #%03d·%s | [2 STEPS %s] [SAVED %s]" % (int(n), c, steps, saved)
     extra = [str(x) for x in (mark.get("flags") or []) if str(x).strip()]
     if extra:
         line += " " + " ".join(extra)

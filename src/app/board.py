@@ -2430,6 +2430,30 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
         if _mcard:
             out["project_map_text"] = _mcard
 
+        _worker_on = False
+        try:
+            from app import worker_turn as _wt
+            _worker_on = bool(_wt.is_worker_active())
+        except Exception:
+            _worker_on = False
+        if _worker_on:
+            # Workers get project folder, map card, project-scoped rules, and short coder protocol only.
+            # Never dump full folder_view (connections, promo notes, archive_count).
+            out["board_unchanged"] = True
+            try:
+                from app import profile as _pf
+                pl = _pf.project_lines(uid, project or "", chain_id=eff_chain or "")
+                if pl:
+                    out["project_profile"] = pl
+            except Exception:
+                pass
+            try:
+                from app.worker_turn import WORKER_CODE_RULES
+                out["code_rules"] = list(WORKER_CODE_RULES)
+            except Exception:
+                pass
+            return out
+
         if push_board:
             out["board_unchanged"] = False
             out["board"] = folder_view(uid, project, compact=compact, chain_id=chain_id, now=now)
@@ -2601,6 +2625,12 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         note_n = coerce_note(note, source)
         st = _sess_load(uid, session_id, chain_id=ch_opt)
         project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)
+        try:
+            from app import worker_turn as _wt
+            if _wt.is_worker_active() and project:
+                _wt.set_worker_project(project)
+        except Exception:
+            pass
         if str(map_update or "").strip():
             _mu = update_project_map(uid, project, str(map_update).strip(), actor_id=actor_id, chain_id=ch_opt or "")
             if _mu:
