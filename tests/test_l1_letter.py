@@ -22,6 +22,7 @@ class LetterStore(unittest.TestCase):
         self.uid = "u_letter"
 
     def tearDown(self):
+        L.drop_pending_ping()
         shelves.BASE_DIR = self._orig
         shelves._ready.clear()
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -90,6 +91,54 @@ class LetterStore(unittest.TestCase):
         ok = {}
         L.attach(ok, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
         self.assertIn("letter_from_past", ok)
+
+    def _flags(self):
+        c = L._conn(self.uid)
+        try:
+            L.ensure(c)
+            row = c.execute(
+                "SELECT shown_first, shown_fifth, shown_reset, shown_tenth FROM l1_letter"
+            ).fetchone()
+        finally:
+            c.close()
+        return tuple(row)
+
+    def test_save_does_not_consume_ping_context_does(self):
+        L.save(self.uid, actor="grok-bot", chain="ch1", l1_sid="s1", letter=["still open"], turn_no=2118)
+        save = {"verdict": "pass", "saved": True, "seal": "#3459"}
+        L.attach(save, self.uid, actor="grok-bot", chain="ch1", turn_no=2119, is_step1=True)
+        self.assertNotIn("letter_from_past", save)
+        self.assertEqual(self._flags(), (0, 0, 0, 0))
+        ctx = {"mode": "context"}
+        L.attach(ctx, self.uid, actor="grok-bot", chain="ch1", turn_no=2119, is_step1=True)
+        self.assertEqual(next(iter(ctx)), "letter_from_past")
+        self.assertEqual(ctx["letter_from_past"]["points"][0]["text"], "still open")
+        self.assertEqual(self._flags()[0], 2119)
+
+    def test_context_with_verdict_still_delivers(self):
+        L.save(self.uid, actor="grok-bot", chain="ch1", l1_sid="s1", letter=["still open"], turn_no=10)
+        both = {"mode": "context+seal", "verdict": "pass", "seal": "late"}
+        L.attach(both, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
+        self.assertEqual(next(iter(both)), "letter_from_past")
+        self.assertEqual(self._flags()[0], 11)
+
+    def test_mark_rolls_back_when_letter_is_stripped(self):
+        L.save(self.uid, actor="grok-bot", chain="ch1", l1_sid="s1", letter=["still open"], turn_no=10)
+        ctx = {"mode": "context", "facts": []}
+        L.attach(ctx, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
+        self.assertEqual(self._flags()[0], 11)
+        ctx.pop("letter_from_past", None)
+        self.assertFalse(L.release_if_undelivered(ctx))
+        self.assertEqual(self._flags(), (0, 0, 0, 0))
+        again = {"mode": "context"}
+        L.attach(again, self.uid, actor="grok-bot", chain="ch1", turn_no=11, is_step1=True)
+        self.assertEqual(next(iter(again)), "letter_from_past")
+        self.assertEqual(self._flags()[0], 11)
+        late = {"seal": "S"}
+        late["letter_from_past"] = again.pop("letter_from_past")
+        self.assertTrue(L.release_if_undelivered(late))
+        self.assertEqual(next(iter(late)), "letter_from_past")
+        self.assertEqual(self._flags()[0], 11)
 
     def test_prev_letter_in_package_and_carry_hint(self):
         c = L._conn(self.uid)

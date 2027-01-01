@@ -320,11 +320,26 @@ def _apply_light(obj, uid, actor, chain):
         obj["layer_mode"] = "light"
 
 
+def _release_letter(resp):
+    """Undo shown_* when this response no longer carries letter_from_past."""
+    obj, was_str = _as_dict(resp)
+    changed = False
+    try:
+        from app import l1_letter as _ll
+        changed = bool(_ll.release_if_undelivered(obj if isinstance(obj, dict) else None))
+    except Exception:
+        changed = False
+    return obj, was_str, changed
+
+
 def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: bool = False, chain: str = ""):
     """Attach ctx_tag to step 2 (saved), step_one, and the light recovery. Mark a detected compaction."""
+    obj, was_str, letter_changed = _release_letter(resp)
     if not enabled():
+        if was_str and letter_changed and isinstance(obj, dict):
+            import json
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         return resp
-    obj, was_str = _as_dict(resp)
     if obj is None or obj.get("error"):
         return resp
     is_step_one = bool(obj.get("step_one")) or str(obj.get("layer_mode") or "").lower() == "step_one" \

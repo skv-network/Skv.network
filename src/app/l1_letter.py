@@ -2,7 +2,9 @@
 
 Shown on the 1st, 5th and 10th counted step after it is written, and once more
 after a new session or a compression. The field is letter_from_past, pinned first
-so a truncated step-1 still shows it.
+so a truncated step-1 still shows it. A save (a payload with verdict) does not
+consume a ping. The shown_* mark sticks only when letter_from_past is still on
+the response that leaves.
 """
 from __future__ import annotations
 
@@ -13,6 +15,8 @@ import time
 from datetime import datetime, timezone
 
 _PENDING = contextvars.ContextVar("skv_l1_letter", default=None)
+_PING = contextvars.ContextVar("skv_l1_letter_ping", default=None)
+_SHOWN_COLS = ("shown_first", "shown_fifth", "shown_reset", "shown_tenth")
 
 MAX_POINTS = 5
 CLOSE_STATUSES = ("done", "carried", "dropped")
@@ -279,11 +283,79 @@ def prev_for_package(uid, actor="", chain=""):
     return out
 
 
+def drop_pending_ping():
+    """Forget a mark that this call will not undo. Tests use this in tearDown."""
+    _PING.set(None)
+
+
+def _is_save_payload(resp):
+    """A save carries verdict. Context (mode starts with context) is not a save."""
+    if not isinstance(resp, dict) or "verdict" not in resp:
+        return False
+    mode = str(resp.get("mode") or "")
+    return not mode.startswith("context")
+
+
+def _arm_ping(uid, row_id, col, prev, new):
+    if col not in _SHOWN_COLS:
+        return
+    _PING.set({
+        "uid": uid,
+        "id": int(row_id),
+        "col": col,
+        "prev": int(prev),
+        "new": int(new),
+    })
+
+
+def release_if_undelivered(resp):
+    """Keep shown_* only when letter_from_past is still on the outgoing object.
+
+    Returns True when resp itself changed (key order). A missing letter rolls
+    the column back to the value from before this attach. Never adds a ping key.
+    """
+    ping = _PING.get()
+    _PING.set(None)
+    if isinstance(resp, dict):
+        resp.pop("_letter_ping", None)
+    if not ping:
+        return False
+    if isinstance(resp, dict) and "letter_from_past" in resp:
+        first = next(iter(resp), None) == "letter_from_past"
+        _pin_front(resp, "letter_from_past")
+        return not first
+    col = ping.get("col")
+    if col not in _SHOWN_COLS or not ping.get("uid"):
+        return False
+    try:
+        c = _conn(ping["uid"])
+        try:
+            ensure(c)
+            row = c.execute(
+                "SELECT %s FROM l1_letter WHERE id=?" % col, (int(ping["id"]),)
+            ).fetchone()
+            if row and int(row[0] or 0) == int(ping["new"]):
+                c.execute(
+                    "UPDATE l1_letter SET %s=? WHERE id=?" % col,
+                    (int(ping["prev"]), int(ping["id"])),
+                )
+                c.commit()
+        finally:
+            c.close()
+    except Exception as exc:
+        print("[l1_letter] release skipped: %s" % type(exc).__name__, flush=True)
+    return False
+
+
 def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=False):
+    _PING.set(None)
     if not is_step1 or not uid or not isinstance(resp, dict):
         return resp
-    # A failed save must not deliver or consume the letter. The next saved turn still shows it.
+    # A failed save must not deliver or consume the letter. The next step still shows it.
     if str(resp.get("verdict") or "") == "revise" or resp.get("saved") is False:
+        return resp
+    # A save response is not a delivery. Do not advance shown_* on it.
+    if _is_save_payload(resp):
         return resp
     try:
         c = _conn(uid)
@@ -293,29 +365,40 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=Fal
             if not row or not row["points"]:
                 return resp
             n = int(turn_no or 0)
-            show = False
+            col = None
+            prev = 0
+            new = n or 1
             if row["shown_first"] == 0:
-                show = True
-                c.execute("UPDATE l1_letter SET shown_first=? WHERE id=?", (n or 1, row["id"]))
+                col = "shown_first"
+                prev = 0
+                new = n or 1
             elif on_reset and int(row.get("shown_reset") or 0) == 0:
                 # Already shown in the session that wrote it. The next
                 # session or compression still has to bring the letter back once.
-                show = True
-                c.execute("UPDATE l1_letter SET shown_reset=? WHERE id=?", (n or 1, row["id"]))
+                col = "shown_reset"
+                prev = 0
+                new = n or 1
             elif row["shown_fifth"] == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 5:
-                show = True
-                c.execute("UPDATE l1_letter SET shown_fifth=? WHERE id=?", (n, row["id"]))
+                col = "shown_fifth"
+                prev = int(row.get("shown_fifth") or 0)
+                new = n
             elif int(row.get("shown_tenth") or 0) == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 10:
-                show = True
-                c.execute("UPDATE l1_letter SET shown_tenth=? WHERE id=?", (n, row["id"]))
-            if show:
-                c.commit()
+                col = "shown_tenth"
+                prev = int(row.get("shown_tenth") or 0)
+                new = n
+            if col:
                 resp["letter_from_past"] = {
                     "from_l1": row["l1_sid"],
                     "points": row["points"],
                     "created_turn": row["created_turn"],
                 }
                 _pin_front(resp, "letter_from_past")
+                c.execute(
+                    "UPDATE l1_letter SET %s=? WHERE id=?" % col,
+                    (new, row["id"]),
+                )
+                c.commit()
+                _arm_ping(uid, row["id"], col, prev, new)
         finally:
             c.close()
     except Exception as exc:

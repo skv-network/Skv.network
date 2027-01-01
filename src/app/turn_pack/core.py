@@ -2372,7 +2372,7 @@ def _finish(resp, ctx):
                     actor=str(ctx.get("actor") or ""),
                     chain=str(ctx.get("chain") or ctx.get("chain_id") or ""),
                     turn_no=int(turn_no or 0),
-                    is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)),
+                    is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)) and (not bool(_is_second_turn)),
                     on_reset=bool(step_one),
                 )
             except Exception:
