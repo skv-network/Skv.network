@@ -97,11 +97,21 @@ def test_fix1_usdt_removed_from_all_pages_except_support():
 def test_fix2_profile_quick_connect_tabs_and_password_hint():
     html = (APP_DIR / "profile.html").read_text(encoding="utf-8")
 
-    # Quick Connect card with 5 copy-ready tabs
+    # Quick Connect card. Phone order puts Grok and ChatGPT first; Cursor stays.
     assert 'id="quick-connect-section"' in html
-    for tab_label in ("Cursor", "Claude Code", "ChatGPT", "OpenWebUI", "CLI"):
+    for tab_label in ("Cursor", "Claude Code", "Grok", "ChatGPT", "OpenWebUI", "CLI"):
         assert f">{tab_label}</button>" in html
     assert 'id="btn-qc-copy"' in html
+    assert "qcIsPhone" in html
+    assert "data-qc-tab=\"grok\"" in html
+    assert "The free ChatGPT phone app cannot add MCP" in html
+    assert "Create URL token (one click)" in html
+    assert "grok.com/connectors" in html
+    assert "Memory entries becomes 1" in html
+    assert 'id="stat-events-hint"' in html
+    assert "Письмо может попасть в Спам" in html
+    assert 'id="reg-wait"' in html
+    assert "Sending the confirmation email" in html
 
     # Password hint matches backend validation (min 6, no contradictory "At least 8")
     assert "At least 8 characters (min 6)" not in html
@@ -276,6 +286,41 @@ def test_fix3_magic_link_rate_limits():
         assert ok is True
     ok6, msg6, retry6 = af.check_magic_rate_limit("u6@example.com", "10.0.0.1", now=5020.0)
     assert ok6 is False and retry6 > 0 and "Too many" in msg6
+
+
+def test_digest_key_route_retries_000_and_alarms_only_on_a_real_status():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ops_evolver_funnel", ROOT / "ops" / "evolver.py")
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    calls = {"n": 0}
+
+    def retry_then_401():
+        calls["n"] += 1
+        return "000" if calls["n"] == 1 else "401"
+
+    assert ev._mcp_key_route_code(retry_then_401) == "401"
+    assert calls["n"] == 2
+    assert ev._mcp_key_route_alarm("401") is False
+    assert ev._mcp_key_route_alarm("000") is False
+    assert ev._mcp_key_route_alarm("") is False
+    assert ev._mcp_key_route_alarm("200") is True
+    calls["n"] = 0
+
+    def still_down():
+        calls["n"] += 1
+        return "000"
+
+    assert ev._mcp_key_route_code(still_down) == "000"
+    assert calls["n"] == 2
+    one = {"n": 0}
+
+    def completed():
+        one["n"] += 1
+        return "500"
+
+    assert ev._mcp_key_route_code(completed) == "500"
+    assert one["n"] == 1
 
 
 def test_b2_magic_link_overwrites_unconfirmed_attacker_password_and_deactivates_keys(tmp_path):

@@ -590,6 +590,14 @@
             color: #e5e7eb;
             font-weight: 600;
         }
+        #stat-events.stat-zero { color: #f59e0b; }
+        #stat-events.stat-one { color: #10b981; }
+        .stat-hint {
+            display: block;
+            margin-top: 4px;
+            color: #d1d5db;
+            font-size: 13px;
+        }
         .connect-callout {
             display: flex;
             align-items: center;
@@ -724,6 +732,21 @@
             color: #fff;
             border-color: #7c3aed;
         }
+        /* Phone: Grok and ChatGPT first. Cursor stays in the list. */
+        @media (max-width: 760px) {
+            .qc-tab[data-qc-tab="grok"] { order: 1; }
+            .qc-tab[data-qc-tab="chatgpt"] { order: 2; }
+            .qc-tab[data-qc-tab="cursor"] { order: 3; }
+            .qc-tab[data-qc-tab="claude"] { order: 4; }
+            .qc-tab[data-qc-tab="openwebui"] { order: 5; }
+            .qc-tab[data-qc-tab="cli"] { order: 6; }
+        }
+        html.qc-phone .qc-tab[data-qc-tab="grok"] { order: 1; }
+        html.qc-phone .qc-tab[data-qc-tab="chatgpt"] { order: 2; }
+        html.qc-phone .qc-tab[data-qc-tab="cursor"] { order: 3; }
+        html.qc-phone .qc-tab[data-qc-tab="claude"] { order: 4; }
+        html.qc-phone .qc-tab[data-qc-tab="openwebui"] { order: 5; }
+        html.qc-phone .qc-tab[data-qc-tab="cli"] { order: 6; }
         .qc-pre {
             background: #0d1117;
             border: 1px solid #30363d;
@@ -880,6 +903,7 @@
                         <p class="field-hint">At least 6 characters.</p>
                     </div>
                     <button type="submit" class="btn btn-primary" id="btn-register">Create Account</button>
+                    <p class="field-hint" id="reg-wait" hidden>Sending the confirmation email. / Отправляем письмо…</p>
                     <p class="consent-note">By creating an account, you agree to our <a href="/privacy">Privacy Policy</a> and <a href="/security">Security &amp; data</a> practices.</p>
                 </form>
 
@@ -922,8 +946,7 @@
                     <button type="button" class="auth-switch-btn" onclick="resetPendingEmail()">Use a different email</button>
                 </div>
                 
-                <p class="help-text">
-                </p>
+                <p class="help-text" id="confirm-spam-hint">Письмо может попасть в Спам. / The message may land in Spam.</p>
             </div>
 
             <!-- STATE 3: Login -->
@@ -975,6 +998,7 @@
                             <div class="account-stats">
                                 Memory entries: <strong id="stat-events">—</strong>
                                 <span id="stat-vectors" hidden>—</span>
+                                <span class="stat-hint" id="stat-events-hint"></span>
                             </div>
                         </div>
                         <button type="button" class="btn btn-secondary btn-small" onclick="logout()">Sign Out</button>
@@ -994,17 +1018,18 @@
                         <button type="button" class="key-btn" onclick="openCreateModal()">+ New Key</button>
                     </div>
                     <div class="qc-tabs" role="tablist" aria-label="Quick Connect clients">
-                        <button type="button" class="qc-tab active" role="tab" data-qc-tab="cursor" onclick="selectQcTab('cursor')">Cursor</button>
-                        <button type="button" class="qc-tab" role="tab" data-qc-tab="claude" onclick="selectQcTab('claude')">Claude Code</button>
-                        <button type="button" class="qc-tab" role="tab" data-qc-tab="chatgpt" onclick="selectQcTab('chatgpt')">ChatGPT</button>
-                        <button type="button" class="qc-tab" role="tab" data-qc-tab="openwebui" onclick="selectQcTab('openwebui')">OpenWebUI</button>
-                        <button type="button" class="qc-tab" role="tab" data-qc-tab="cli" onclick="selectQcTab('cli')">CLI</button>
+                        <button type="button" class="qc-tab active" role="tab" data-qc-tab="cursor" onclick="selectQcTab('cursor', true)">Cursor</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="claude" onclick="selectQcTab('claude', true)">Claude Code</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="grok" onclick="selectQcTab('grok', true)">Grok</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="chatgpt" onclick="selectQcTab('chatgpt', true)">ChatGPT</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="openwebui" onclick="selectQcTab('openwebui', true)">OpenWebUI</button>
+                        <button type="button" class="qc-tab" role="tab" data-qc-tab="cli" onclick="selectQcTab('cli', true)">CLI</button>
                     </div>
                     <p class="qc-note" id="qc-tab-note"></p>
                     <pre class="qc-pre" id="qc-snippet"></pre>
                     <div class="btn-row">
                         <button type="button" class="btn btn-primary btn-small" id="btn-qc-copy" onclick="copyQcSnippet(this)">Copy config</button>
-                        <button type="button" class="btn btn-secondary btn-small" id="btn-qc-urltok" style="display:none;" onclick="quickCreateUrlToken()">Generate skurl_ token</button>
+                        <button type="button" class="btn btn-secondary btn-small" id="btn-qc-urltok" style="display:none;" onclick="quickCreateUrlToken()">Create URL token (one click)</button>
                         <button type="button" class="btn btn-secondary btn-small" onclick="copyQcPhrase(this)">Copy start phrase</button>
                     </div>
                 </div>
@@ -1202,8 +1227,26 @@
         let qcAgentKey = sessionStorage.getItem('skv_qc_agent_key') || '';
         let qcUrlToken = sessionStorage.getItem('skv_qc_url_token') || '';
         let qcActiveTab = 'cursor';
+        let qcUserPicked = false;
         let qcLatestKeys = [];
         let resendCooldownTimer = null;
+
+        function qcIsPhone() {
+            const narrow = window.matchMedia && window.matchMedia('(max-width: 760px)').matches;
+            const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+            return !!(narrow || ua);
+        }
+
+        function applyQcLayout() {
+            const phone = qcIsPhone();
+            document.documentElement.classList.toggle('qc-phone', phone);
+            if (phone && !qcUserPicked) qcActiveTab = 'grok';
+        }
+        applyQcLayout();
+        window.addEventListener('resize', () => {
+            applyQcLayout();
+            if (document.getElementById('quick-connect-section')) renderQuickConnectContent();
+        });
 
         function _hasLikelyToken(tok) {
             return typeof tok === 'string' && /^sk(?:int)?_[A-Za-z0-9_\-]{12,}$/.test(tok.trim());
@@ -1386,7 +1429,18 @@
             const email = document.getElementById('reg-email').value.trim();
             const password = document.getElementById('reg-password').value;
             const btn = document.getElementById('btn-register');
-            btn.disabled = true; btn.textContent = 'Creating...';
+            const wait = document.getElementById('reg-wait');
+            btn.disabled = true;
+            btn.textContent = 'Sending the confirmation email…';
+            let waited = 0;
+            if (wait) {
+                wait.hidden = false;
+                wait.textContent = 'Sending the confirmation email. / Отправляем письмо… 0s';
+            }
+            const waitTimer = setInterval(() => {
+                waited += 1;
+                if (wait) wait.textContent = 'Sending the confirmation email. / Отправляем письмо… ' + waited + 's';
+            }, 1000);
             try {
                 const reg = await apiCall('/api/v7/auth/register', 'POST', { email, password });
                 tempEmail = email;
@@ -1408,6 +1462,8 @@
                     if (we && email) we.value = email;
                 }
             } finally {
+                clearInterval(waitTimer);
+                if (wait) wait.hidden = true;
                 btn.disabled = false; btn.textContent = 'Create Account';
             }
         }
@@ -1548,7 +1604,21 @@
             document.getElementById('profile-email').textContent = profile.email || profile.user_id || '—';
             const events = profile.stats?.events ?? profile.events_count ?? profile.total_events ?? '—';
             const vectors = profile.stats?.vectors ?? profile.vectors_count ?? profile.total_vectors ?? '—';
-            document.getElementById('stat-events').textContent = events;
+            const statEl = document.getElementById('stat-events');
+            const hintEl = document.getElementById('stat-events-hint');
+            statEl.textContent = events;
+            const n = Number(events);
+            statEl.classList.toggle('stat-zero', n === 0);
+            statEl.classList.toggle('stat-one', n === 1);
+            if (hintEl) {
+                if (n === 0) {
+                    hintEl.textContent = 'Send your agent one message. Memory entries becomes 1. / Отправьте агенту одно сообщение. Записей памяти станет 1.';
+                } else if (n === 1) {
+                    hintEl.textContent = 'Memory entries is 1. / Записей памяти: 1.';
+                } else {
+                    hintEl.textContent = '';
+                }
+            }
             document.getElementById('stat-vectors').textContent = vectors;
             qcLatestKeys = profile.api_keys || [];
             renderQuickConnect(qcLatestKeys);
@@ -1570,7 +1640,8 @@
             }
         }
 
-        function selectQcTab(tab) {
+        function selectQcTab(tab, fromUser) {
+            if (fromUser) qcUserPicked = true;
             qcActiveTab = tab;
             document.querySelectorAll('.qc-tab').forEach(b => {
                 b.classList.toggle('active', b.dataset.qcTab === tab);
@@ -1579,6 +1650,10 @@
         }
 
         function renderQuickConnect(keys) {
+            applyQcLayout();
+            document.querySelectorAll('.qc-tab').forEach(b => {
+                b.classList.toggle('active', b.dataset.qcTab === qcActiveTab);
+            });
             const sec = document.getElementById('quick-connect-section');
             if (!sec) return;
             const active = (keys || []).filter(k => typeof k === 'object' ? k.active !== false : true);
@@ -1622,9 +1697,15 @@
             } else if (qcActiveTab === 'claude') {
                 note = 'Run once in your terminal to connect Claude Code:';
                 snippet = 'claude mcp add --transport http skv https://skv.network/mcp --header "Authorization: Bearer ' + k + '"';
+            } else if (qcActiveTab === 'grok') {
+                note = 'Grok: grok.com/connectors → New Connector → Custom. Paste the MCP URL. Leave OAuth empty. Enable it and paste the consent phrase.';
+                snippet = qcUrlToken
+                    ? ('https://skv.network/mcp/k/' + u + '/\nAuth: none')
+                    : ('https://skv.network/mcp\nAuthorization: Bearer ' + k + '\nNo header field: create a URL token (one click) and use that URL. Auth: none.');
+                showUrlBtn = !qcUrlToken;
             } else if (qcActiveTab === 'chatgpt') {
-                note = 'ChatGPT Plus: Settings → Apps → Advanced → Developer mode → Create app with this MCP URL (Auth: None):';
-                snippet = 'https://skv.network/mcp/k/' + u + '/';
+                note = 'The free ChatGPT phone app cannot add MCP. / Бесплатное приложение ChatGPT на телефоне не умеет добавлять MCP.';
+                snippet = 'ChatGPT Plus: Settings → Apps → Advanced → Developer mode → Create app. Auth: None.\nMCP URL:\nhttps://skv.network/mcp/k/' + u + '/';
                 showUrlBtn = !qcUrlToken;
             } else if (qcActiveTab === 'openwebui') {
                 note = 'OpenWebUI: Admin/Workspace → External Tools → Add MCP (Streamable HTTP) with URL + Bearer Token:';
@@ -1679,7 +1760,7 @@
             } catch (err) {
                 showAlert('profile', 'error', err.message || 'Could not generate URL token.');
             } finally {
-                if (btn) { btn.disabled = false; btn.textContent = 'Generate skurl_ token'; }
+                if (btn) { btn.disabled = false; btn.textContent = 'Create URL token (one click)'; }
             }
         }
 

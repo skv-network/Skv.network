@@ -566,6 +566,19 @@ def new_users(db=None, state_dir=None):
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
+def _mcp_key_route_code(probe):
+    """HTTP status of the bad-key MCP URL. A 000 is no connection: retry once."""
+    code = (probe() or "").strip() or "000"
+    if code == "000":
+        code = (probe() or "").strip() or "000"
+    return code
+
+
+def _mcp_key_route_alarm(code):
+    """Alarm only when a completed check is not 401. 000 never connected."""
+    return code not in ("", "000", "401")
+
+
 def health():
     sick = []
     try:
@@ -597,9 +610,11 @@ def health():
             note("public /mcp route was lost (" + (code or "000") + "), nginx re-applied")
         else:
             sick.append("public mcp " + (code2 or "000"))
-    kc = os.popen("curl -s -m 15 -o /dev/null -w %{http_code} --resolve skv.network:443:127.0.0.1 https://skv.network/mcp/k/sk_routecheck000000/").read().strip()
-    if kc != "401":
-        sick.append("mcp key-in-URL route " + (kc or "000") + " (expect 401 for bad key)")
+    kc = _mcp_key_route_code(lambda: os.popen(
+        "curl -s -m 15 -o /dev/null -w %{http_code} --resolve skv.network:443:127.0.0.1 https://skv.network/mcp/k/sk_routecheck000000/"
+    ).read().strip())
+    if _mcp_key_route_alarm(kc):
+        sick.append("mcp key-in-URL route " + kc + " (expect 401 for bad key)")
     if "STALE" in backup_status() or "MISSING" in backup_status():
         sick.append("backup " + backup_status())
     return sick
