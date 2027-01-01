@@ -141,9 +141,45 @@ def pack_for_miss(level, miss) -> str:
     return ""
 
 
+def observe_pack(uid, actor, session, incoming_tag) -> str:
+    """Observe a tag echo and map the miss streak to '' | 'light' | 'full'."""
+    level = observe(uid, actor, session, incoming_tag)
+    if level in ("light", "full"):
+        return pack_for_miss(level, miss_count(uid, actor, session))
+    return ""
+
+
 def _stronger(a, b) -> str:
     rank = {"": 0, "light": 1, "full": 2}
     return a if rank.get(a, 0) >= rank.get(b, 0) else b
+
+
+def _queue_non_recovery_heavy(obj, uid, session, chain):
+    """When recovery owns the turn, queue any displaced heavy payloads instead of dropping them."""
+    try:
+        from app.turn_layer import keep_one_heavy as _one_heavy
+        queued = _one_heavy(obj)
+    except Exception:
+        queued = []
+    if not queued:
+        return []
+    if "profile" in queued and uid:
+        try:
+            from app import profile as _pf_hold
+            _pf_hold.mark_hold_full(uid, session or "", chain or "")
+        except Exception:
+            pass
+    try:
+        pack_db = (os.environ.get("SKV_TURN_PACK_DB") or "").strip()
+        if not pack_db:
+            from app.turn_pack.core import pack_db_for_server as _tp_db
+            pack_db = _tp_db()
+        if pack_db and uid:
+            from app.turn_pack.core import note_heavy_queue as _note_q
+            _note_q(pack_db, uid, session or "", queued, l2_held=("l2" in queued))
+    except Exception:
+        pass
+    return queued
 
 
 def note_straight_save(resp, uid, actor, session, incoming_tag, *, compressed=False, context_reset=False, compressed_at="", chain=""):
@@ -161,15 +197,23 @@ def note_straight_save(resp, uid, actor, session, incoming_tag, *, compressed=Fa
     blocked = bool(compressed or context_reset or str(compressed_at or "").strip())
     if no_step1 and not blocked:
         level = observe(uid, actor, session, incoming_tag) if uid else "off"
-        kind = pack_for_miss(level, miss_count(uid, actor, session) if level in ("light", "full") else 0)
-        if streak in ("light", "full"):
-            kind = _stronger(kind, streak)
+        kind = pack_for_miss(level, miss_count(uid, actor, session)) if level in ("light", "full") else ""
+        # When the tag canary is already escalating on its own 5-turn full cadence,
+        # do not layer the out-of-phase skip-streak full on top (avoids back-to-back fulls).
+        if not kind and streak in ("light", "full"):
+            kind = streak
         if kind == "full":
             try:
                 from app.step_one_pack import attach_step_one
-                attach_step_one(obj, {"user": uid or "", "chain": chain or "", "chain_id": chain or ""})
+                attach_step_one(obj, {"user": uid or "", "chain": chain or "", "chain_id": chain or ""}, copy_top=False)
                 obj["step_one"] = True
+                obj["compaction_restart"] = True
                 obj["layer_mode"] = "step_one"
+                _queue_non_recovery_heavy(obj, uid, session, chain)
+                obj.pop("duty_now", None)
+                for key in _HEAVY:
+                    if key != "step_one_context":
+                        obj.pop(key, None)
                 detected = True
             except Exception:
                 light = True
@@ -244,7 +288,8 @@ def _as_dict(resp):
 
 
 _HEAVY = (
-    "step_one_context", "profile", "profile_digest", "profile_strict", "project_profile",
+    "step_one_context", "l1_material", "l2_material", "profile_full", "project_view",
+    "profile", "profile_digest", "profile_strict", "project_profile",
     "facts", "facts_seen", "facts_note", "memory", "cubes", "constitution_full",
     "project_map", "project_map_skeleton", "project_map_text", "board", "duties",
     "summary_due", "open_tails", "ctx", "recalled", "while_away", "inbox",
@@ -402,11 +447,12 @@ def build_light_pack(uid, actor="", chain="", duty=None):
     }
 
 
-def _apply_light(obj, uid, actor, chain):
+def _apply_light(obj, uid, actor, chain, session=""):
     duty = obj.get("duty_now") if isinstance(obj.get("duty_now"), dict) else None
     pack = build_light_pack(uid, actor, chain, duty)
     obj["recovery"] = "light"
     obj["recovery_pack"] = pack
+    _queue_non_recovery_heavy(obj, uid, session, chain)
     if pack.get("duty"):
         obj["duty_now"] = pack["duty"]
     else:
@@ -433,14 +479,10 @@ def _release_letter(resp):
 def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: bool = False, chain: str = "", restart: bool = False):
     """Attach ctx_tag to step 2 (saved), step_one, and the light recovery. Mark a detected compaction."""
     obj, was_str, letter_changed = _release_letter(resp)
-    if not enabled():
-        if was_str and letter_changed and isinstance(obj, dict):
-            import json
-            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-        return resp
     if obj is None or obj.get("error"):
         return resp
-    if restart:
+    canary_on = enabled()
+    if canary_on and restart:
         try:
             restart_ball(uid, actor, session)
         except Exception:
@@ -450,17 +492,23 @@ def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: boo
         or isinstance(obj.get("step_one_context"), dict)
     saved = obj.get("saved")
     is_saved = saved is True or (isinstance(saved, dict) and bool(saved))
-    if detected:
+    changed = bool(letter_changed)
+    if detected and (canary_on or light or is_step_one):
         obj["compaction_detected"] = True
+        changed = True
     if light and not is_step_one:
         try:
-            _apply_light(obj, uid, actor, chain)
+            _apply_light(obj, uid, actor, chain, session=session)
         except Exception:
             obj["recovery"] = "light"
-    if (not step1 and is_saved) or is_step_one or detected or light:
+        changed = True
+    if canary_on and ((not step1 and is_saved) or is_step_one or detected or light):
         tag = issue(uid, actor, session)
         if tag:
             obj["ctx_tag"] = tag
+            changed = True
+    if not canary_on and not changed:
+        return resp
     if was_str:
         import json
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))

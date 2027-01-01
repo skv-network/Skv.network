@@ -419,6 +419,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     _cc_chain = ""
     if _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
         context_reset = True
+    _cc_explicit_restart = bool(_cc_step1 and (compressed or context_reset))
     try:
         from app import ctx_canary as _cc
         _cc_uid = _caller_id() or ""
@@ -429,11 +430,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         except Exception:
             _cc_chain = ""
         if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
-            _level = _cc.observe(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
-            if _level == "full":
+            _kind = _cc.observe_pack(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
+            if _kind == "full":
                 context_reset = True
                 _cc_detected = True
-            elif _level == "light":
+            elif _kind == "light":
                 _cc_light = True
                 _cc_detected = True
     except Exception:
@@ -468,7 +469,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         from app import ctx_canary as _cc
         return _cc.finish(_cc_res, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp",
                           step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain,
-                          restart=bool(_cc_step1 and (compressed or context_reset)))
+                          restart=_cc_explicit_restart)
     except Exception:
         return _cc_res
 
