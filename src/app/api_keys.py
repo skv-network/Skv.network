@@ -694,10 +694,18 @@ def list_keys(user_id, conn=None, include_session=False):
                 "kind": kind,
             }
             if kind == "legacy":
-                item["note"] = "старый ключ от входа — можно отозвать; для агентов используй именованный ключ"
+                item["note"] = "Older sign-in key. You can revoke it. Use a named key for agents."
+            holders = grace_holders(user_id, "k%d" % rid)
+            seen = ""
+            for holder in holders:
+                stamp = holder.get("last_seen_at") or ""
+                if stamp > seen:
+                    seen = stamp
+            if seen:
+                item["last_seen_at"] = seen
             if alive and e:
                 item["grace"] = True
-                item["holders"] = grace_holders(user_id, "k%d" % rid)
+                item["holders"] = holders
             out.append(item)
         return out
     finally:

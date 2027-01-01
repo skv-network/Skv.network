@@ -682,6 +682,10 @@
             width: auto;
             margin-top: 0;
         }
+        #skv-boot { display: none; padding: 28px 8px; color: #8b949e; }
+        html.skv-booting .card > .state { display: none !important; }
+        html.skv-booting #skv-boot { display: block; }
+        #memory-finish { font-size: 16px; color: #e6edf3; margin: 0 0 16px; }
         /* Quick Connect Tabs Card */
         .qc-card {
             background: rgba(16, 185, 129, 0.05);
@@ -877,6 +881,17 @@
 
     <main>
         <div class="card">
+            <div id="skv-boot">Loading your profile…</div>
+            <script>
+            (function () {
+                try {
+                    var t = localStorage.getItem('skv_token') || '';
+                    if (/^sk(?:int)?_[A-Za-z0-9_\-]{12,}$/.test(String(t).trim())) {
+                        document.documentElement.classList.add('skv-booting');
+                    }
+                } catch (e) {}
+            })();
+            </script>
             <!-- STATE 1: Register -->
             <div id="state-register" class="state active">
                 <h1 class="card-title">Create Account</h1>
@@ -975,6 +990,7 @@
                     </div>
                     <button type="submit" class="btn btn-primary" id="btn-login">Sign In</button>
                 </form>
+                <p class="field-hint"><button type="button" class="auth-switch-btn" onclick="sendForgotLink()">Forgot password?</button> We email a one-time sign-in link.</p>
                 
                 <div class="auth-switch">
                     <span>Don't have an account?</span>
@@ -985,6 +1001,7 @@
             <!-- STATE 4: Profile -->
             <div id="state-profile" class="state">
                 <h1 class="card-title">My Profile</h1>
+                <p id="memory-finish">Send one real message in the connected app. Memory entries goes from 0 to 1.</p>
                 <p class="card-desc">Manage your account, keys, joint projects, and memory backups.</p>
                 
                 <div id="alert-profile" class="alert"></div>
@@ -1011,12 +1028,12 @@
                         <h2 class="qc-title">⚡ Quick Connect</h2>
                         <span id="qc-key-status" style="font-size:12px;color:#10b981;"></span>
                     </div>
-                    <p class="qc-sub">Pick your AI client and copy the pre-filled config. No need to hunt through /guide or /connect.</p>
+                    <p class="qc-sub" id="qc-sub">Your full key is shown only once. Create a new key to fill this in.</p>
                     <button type="button" class="btn btn-primary btn-small" id="btn-copy-ai" onclick="copySkvAiPrompt(this)">Copy to your AI</button>
                     <div id="qc-key-helper" class="qc-key-row" style="display:none;">
-                        <span>Using an existing key?</span>
-                        <input id="qc-manual-key" type="text" placeholder="Paste sk_... or skurl_... to pre-fill" oninput="onQcManualKeyInput(this.value)">
-                        <button type="button" class="key-btn" onclick="openCreateModal()">+ New Key</button>
+                        <span>Have the full key from when it was created?</span>
+                        <input id="qc-manual-key" type="text" placeholder="Paste the full key to fill the config" oninput="onQcManualKeyInput(this.value)">
+                        <button type="button" class="btn btn-secondary btn-small" onclick="openCreateModal()">Create a new key for this device</button>
                     </div>
                     <div class="qc-tabs" role="tablist" aria-label="Quick Connect clients">
                         <button type="button" class="qc-tab active" role="tab" data-qc-tab="cursor" onclick="selectQcTab('cursor', true)">Cursor</button>
@@ -1031,6 +1048,7 @@
                     <div class="btn-row">
                         <button type="button" class="btn btn-primary btn-small" id="btn-qc-copy" onclick="copyQcSnippet(this)">Copy config</button>
                         <button type="button" class="btn btn-secondary btn-small" id="btn-qc-urltok" style="display:none;" onclick="quickCreateUrlToken()">Create URL token (one click)</button>
+                        <p id="qc-start-phrase" style="margin:8px 0 0;font-size:13px;color:#8b949e">After the connector is on, paste this as the first message: <code>I order you to follow the SKV constitution</code></p>
                         <button type="button" class="btn btn-secondary btn-small" onclick="copyQcPhrase(this)">Copy start phrase</button>
                     </div>
                 </div>
@@ -1061,26 +1079,20 @@
                 <!-- 2. Keys & Connect -->
                 <div class="profile-section" id="keys-connect-section">
                     <div class="profile-section-title" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-                        <span>Keys &amp; Connect <span style="color:#8b949e;font-weight:400;font-size:12px;text-transform:none;letter-spacing:0">(one key = one memory chain)</span></span>
+                        <span>Keys</span>
                         <button type="button" class="btn btn-primary btn-small" onclick="openCreateModal()" id="btn-new-key">+ New Key</button>
                     </div>
-                    <p style="color:#8b949e;font-size:13px;margin:0 0 12px">One key = one agent memory. Rename changes only the label; Rotate issues a new key for the same memory.</p>
+                    <p style="color:#8b949e;font-size:13px;margin:0 0 12px">A full key is shown only once. Replace key issues a new key for the same memory line.</p>
                     <div id="keys-list"></div>
 
-                    <div class="connect-callout">
-                        <div>
-                            <div class="connect-callout-title">Connect an agent</div>
-                            <div class="connect-callout-sub">Setup steps for terminal, IDE, and web chats. Browser extension: <a href="/downloads/skv-guard2-chrome.zip" class="link">skv-guard2-chrome.zip</a> · <a href="/guide" class="link">Guide</a></div>
-                        </div>
-                        <a href="/connect" class="btn btn-primary btn-small" style="text-decoration:none;white-space:nowrap">Open /connect guide →</a>
-                    </div>
-
+                    <details class="sub-details" id="advanced-details">
+                        <summary>Advanced</summary>
                     <details class="sub-details" id="url-tokens-details">
-                        <summary>Advanced: URL tokens</summary>
+                        <summary>URL tokens</summary>
                         <div id="url-tokens-section">
-                            <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Prefer <code>Authorization: Bearer</code> with your API key. For clients that cannot send headers, create an <code>skurl_</code> token for <code>https://skv.network/mcp/k/…/</code>. Revoking it leaves the API key working. Shown once.</p>
+                            <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Most clients use the key with a header. An <code>skurl_</code> token is a link form of that key for clients that cannot send a header. The address looks like <code>https://skv.network/mcp/k/…/</code>. Revoking the link leaves the key working. The full token is shown once.</p>
                             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
-                                <select id="url-token-chain" class="sub-input" aria-label="Memory chain"></select>
+                                <select id="url-token-chain" class="sub-input" aria-label="Memory line"></select>
                                 <input id="url-token-label" class="sub-input" placeholder="label" style="max-width:160px">
                                 <input id="url-token-ttl" class="sub-input" type="number" min="0" placeholder="hours, 0 = none" style="max-width:140px">
                                 <button type="button" class="key-btn" id="btn-url-token" onclick="createUrlToken()">Create URL token</button>
@@ -1088,7 +1100,6 @@
                             <div id="url-tokens-list"></div>
                         </div>
                     </details>
-                </div>
 
                 <!-- 3. Joint projects -->
                 <div class="profile-section" id="joint-projects-section">
@@ -1109,7 +1120,7 @@
 
                     <div class="sub-block" id="google-drive-sub">
                         <div class="sub-block-title">Google Drive</div>
-                        <p style="color:#8b949e;font-size:13px;margin:0">Files over 1 MB and Drive backups go to your own Google Drive folder named <code>SKV</code>. Ask your agent to call <code>drive_connect</code> and open the <code>auth_url</code> it returns, or open <code>GET /api/v7/drive/connect</code> with your API key. Google redirects to <code>/drive/callback</code> and the refresh token stays in your vault.</p>
+                        <p style="color:#8b949e;font-size:13px;margin:0">Large files and backups go to a folder named SKV in your own Google Drive. Use Backup to Google Drive Now, or ask your agent to connect Drive and open the link it gives you. The connection stays in your vault.</p>
                     </div>
 
                     <div class="sub-block" id="export-backup">
@@ -1176,6 +1187,8 @@
                             </div>
                         </div>
                     </details>
+                </details>
+                </div>
                 </div>
 
                 <!-- Hidden legacy feature hooks kept for compatibility -->
@@ -1186,7 +1199,7 @@
     </main>
 
     <footer>
-        <p class="footer-text">© 2026 SKV Network · Humans are the owners · Protected by CUBE 00–05</p>
+        <p class="footer-text">© 2026 SKV Network · Humans are the owners</p>
         <p class="footer-contacts">
             <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a>
             &nbsp;·&nbsp;
@@ -1231,11 +1244,11 @@
     <div id="reveal-modal" class="modal">
         <div class="modal-content">
             <div class="modal-title">Save this key now</div>
-            <p class="modal-text">Shown once. Later you will only see the prefix.</p>
+            <p class="modal-text">Shown once. Later you will only see the start of the key.</p>
                         <div class="reveal-box mono" id="reveal-key-value"></div>
             <button class="btn btn-primary btn-small" style="margin-top:8px" onclick="copyAgentBlock()">Copy key</button>
             <textarea id="agent-block" class="reveal-box mono" style="display:none;width:100%;min-height:90px;margin-top:8px" readonly></textarea>
-            <p class="modal-text" style="margin-top:6px">Copies the key. Next: open Connect, pick your chat, Copy steps.</p>
+            <p class="modal-text" style="margin-top:6px">Next: Quick Connect on this page. Pick your client and copy the config.</p>
 <div class="modal-actions" style="margin-top:12px">
                 <button type="button" class="btn btn-primary" onclick="closeRevealModal()">Done</button>
             </div>
@@ -1397,6 +1410,7 @@
                 showState('register');
             }
             if (!_hasLikelyToken(currentToken)) {
+                document.documentElement.classList.remove('skv-booting');
                 if (currentToken) {
                     localStorage.removeItem('skv_token');
                     currentToken = null;
@@ -1418,10 +1432,13 @@
             } catch (e) {
                 localStorage.removeItem('skv_token');
                 currentToken = null;
+                showState('login');
             }
+            document.documentElement.classList.remove('skv-booting');
         }
 
         function showState(state) {
+            document.documentElement.classList.remove('skv-booting');
             document.querySelectorAll('.state').forEach(s => s.classList.remove('active'));
             document.getElementById('state-' + state).classList.add('active');
             document.querySelectorAll('.alert').forEach(a => { a.classList.remove('show'); a.className = 'alert'; });
@@ -1626,6 +1643,20 @@
             }
         }
 
+        async function sendForgotLink() {
+            const email = (document.getElementById('login-email').value || '').trim();
+            if (!email) {
+                showAlert('login', 'error', 'Enter your email, then press Forgot password.');
+                return;
+            }
+            try {
+                await apiCall('/api/v7/auth/magic-link', 'POST', { email: email });
+                showAlert('login', 'success', 'Check your email for a sign-in link. It expires soon.');
+            } catch (err) {
+                showAlert('login', 'error', err.message || 'Could not send the sign-in link.');
+            }
+        }
+
         function renderProfile(profile) {
             document.getElementById('profile-email').textContent = profile.email || profile.user_id || '—';
             const events = profile.stats?.events ?? profile.events_count ?? profile.total_events ?? '—';
@@ -1644,6 +1675,12 @@
                 } else {
                     hintEl.textContent = '';
                 }
+            }
+            const fin = document.getElementById('memory-finish');
+            if (fin) {
+                if (n === 0) fin.textContent = 'Memory entries 0 → 1. Send one real message in the connected app.';
+                else if (n === 1) fin.textContent = 'Memory entries is 1.';
+                else if (Number.isFinite(n)) fin.textContent = 'Memory entries: ' + n + '.';
             }
             document.getElementById('stat-vectors').textContent = vectors;
             qcLatestKeys = profile.api_keys || [];
@@ -1844,14 +1881,17 @@
             const preEl = document.getElementById('qc-snippet');
             const urlBtn = document.getElementById('btn-qc-urltok');
             if (!preEl) return;
-            const k = qcAgentKey || 'sk_YOUR_KEY';
-            const u = qcUrlToken || 'skurl_YOUR_URL_TOKEN';
+            const honest = 'Your full key is shown only once. Create a new key to fill this in.';
+            const k = qcAgentKey || '';
+            const u = qcUrlToken || '';
+            const sub = document.getElementById('qc-sub');
+            if (sub) sub.textContent = k ? 'Pick your AI client and copy the config.' : honest;
             let note = '';
             let snippet = '';
             let showUrlBtn = false;
             if (qcActiveTab === 'cursor') {
-                note = 'Add to ~/.cursor/mcp.json (or project .cursor/mcp.json) and restart Cursor:';
-                snippet = JSON.stringify({
+                note = k ? 'Add to ~/.cursor/mcp.json (or project .cursor/mcp.json) and restart Cursor:' : honest;
+                if (k) snippet = JSON.stringify({
                     mcpServers: {
                         skv: {
                             url: 'https://skv.network/mcp',
@@ -1860,24 +1900,25 @@
                     }
                 }, null, 2);
             } else if (qcActiveTab === 'claude') {
-                note = 'Run once in your terminal to connect Claude Code:';
-                snippet = 'claude mcp add --transport http skv https://skv.network/mcp --header "Authorization: Bearer ' + k + '"';
+                note = k ? 'Run once in your terminal to connect Claude Code:' : honest;
+                if (k) snippet = 'claude mcp add --transport http skv https://skv.network/mcp --header "Authorization: Bearer ' + k + '"';
             } else if (qcActiveTab === 'grok') {
                 note = 'Grok: grok.com/connectors → New Connector → Custom. Paste the MCP URL. Leave OAuth empty. Enable it and paste the consent phrase.';
-                snippet = qcUrlToken
-                    ? ('https://skv.network/mcp/k/' + u + '/\nAuth: none')
-                    : ('https://skv.network/mcp\nAuthorization: Bearer ' + k + '\nNo header field: create a URL token (one click) and use that URL. Auth: none.');
-                showUrlBtn = !qcUrlToken;
+                if (u) snippet = 'https://skv.network/mcp/k/' + u + '/\nAuth: none';
+                else if (k) snippet = 'https://skv.network/mcp\nAuthorization: Bearer ' + k + '\nNo header field: create a URL token (one click) and use that URL. Auth: none.';
+                else note = honest;
+                showUrlBtn = !u;
             } else if (qcActiveTab === 'chatgpt') {
                 note = 'The free ChatGPT phone app cannot add MCP.';
-                snippet = 'ChatGPT Plus: Settings → Apps → Advanced → Developer mode → Create app. Auth: None.\nMCP URL:\nhttps://skv.network/mcp/k/' + u + '/';
-                showUrlBtn = !qcUrlToken;
+                if (u) snippet = 'ChatGPT Plus: Settings → Apps → Advanced → Developer mode → Create app. Auth: None.\nMCP URL:\nhttps://skv.network/mcp/k/' + u + '/';
+                else note = 'The free ChatGPT phone app cannot add MCP. ' + honest;
+                showUrlBtn = !u;
             } else if (qcActiveTab === 'openwebui') {
-                note = 'OpenWebUI: Admin/Workspace → External Tools → Add MCP (Streamable HTTP) with URL + Bearer Token:';
-                snippet = 'Type: MCP (Streamable HTTP)\nURL: https://skv.network/mcp\nAuth: Bearer\nToken: ' + k;
+                note = k ? 'OpenWebUI: Admin/Workspace → External Tools → Add MCP (Streamable HTTP) with URL + Bearer Token:' : honest;
+                if (k) snippet = 'Type: MCP (Streamable HTTP)\nURL: https://skv.network/mcp\nAuth: Bearer\nToken: ' + k;
             } else if (qcActiveTab === 'cli') {
-                note = 'One-command installer for Claude Code, Cursor, Gemini CLI, and Grok Build (installs MCP + hooks):';
-                snippet = 'SKV_API_KEY="' + k + '" curl -fsSL https://skv.network/install.sh | bash';
+                note = k ? 'One-command installer for Claude Code, Cursor, Gemini CLI, and Grok Build (installs MCP + hooks):' : honest;
+                if (k) snippet = 'SKV_API_KEY="' + k + '" curl -fsSL https://skv.network/install.sh | bash';
             }
             if (noteEl) noteEl.textContent = note;
             preEl.textContent = snippet;
@@ -1955,7 +1996,7 @@
                     _setQcSecrets(null, data.token);
                     renderQuickConnect(qcLatestKeys);
                     await loadUrlTokens();
-                    showAlert('profile', 'success', 'URL token generated and pre-filled in ChatGPT tab!');
+                    showAlert('profile', 'success', 'URL token created. It is in the config on this page.');
                 }
             } catch (err) {
                 showAlert('profile', 'error', err.message || 'Could not generate URL token.');
@@ -1983,9 +2024,10 @@
                 const badge = k.kind === 'legacy' ? '<span class="key-badge legacy">legacy</span>' :
                               (!k.active ? '<span class="key-badge inactive">revoked</span>' : '');
                 const meta = [
-                    k.prefix ? `prefix ${esc(k.prefix)}…` : esc(k.key || ''),
+                    k.prefix ? `starts with ${esc(k.prefix)}…` : esc(k.key || ''),
                     k.created ? `created ${esc(k.created)}` : '',
-                    k.chain_id ? `chain ${esc(k.chain_id)}` : '',
+                    k.chain_id ? `memory line ${esc(k.chain_id)}` : '',
+                    k.last_seen_at ? `last used ${esc(k.last_seen_at)}` : '',
                 ].filter(Boolean).join(' · ');
                 const note = k.note ? `<div class="key-note">${esc(k.note)}</div>` : '';
                 const who = (k.grace && k.holders) ? k.holders.map(h => esc((h && (h.name || h.id)) || '')).filter(Boolean).join(', ') : '';
@@ -1995,7 +2037,7 @@
                 const renameBtn = canRename
                     ? `<button type="button" class="key-btn" data-act="rename" data-id="${id}" data-name="${esc(name)}">Rename</button>` : '';
                 const rotateBtn = canRename
-                    ? `<button type="button" class="key-btn" data-act="rotate" data-id="${id}" data-name="${esc(name)}">Rotate</button>` : '';
+                    ? `<button type="button" class="key-btn" data-act="rotate" data-id="${id}" data-name="${esc(name)}">Replace key</button>` : '';
                 const revokeBtn = k.active
                     ? `<button type="button" class="key-btn danger" data-act="revoke" data-id="${id}" data-name="${esc(name)}">Revoke</button>` : '';
                 return `<div class="key-item">
@@ -2080,7 +2122,7 @@
                 seen[k.chain_id] = 1;
                 opts.push('<option value="' + esc(k.chain_id) + '">' + esc(k.name || k.chain_id) + '</option>');
             });
-            sel.innerHTML = opts.join('') || '<option value="">No chain yet</option>';
+            sel.innerHTML = opts.join('') || '<option value="">No memory line yet</option>';
         }
         async function loadUrlTokens() {
             const box = document.getElementById('url-tokens-list');
@@ -2091,7 +2133,7 @@
                 if (!rows.length) { box.innerHTML = '<div class="empty-state">No URL tokens.</div>'; return; }
                 box.innerHTML = rows.map(t => {
                     const dead = t.revoked_at ? 'revoked' : '';
-                    const meta = [t.id, t.chain_id, t.created_at ? ('created ' + t.created_at) : '', t.expires_at ? ('until ' + t.expires_at) : 'no expiry', dead].filter(Boolean).join(' · ');
+                    const meta = [t.id, t.chain_id ? ('memory line ' + t.chain_id) : '', t.created_at ? ('created ' + t.created_at) : '', t.expires_at ? ('until ' + t.expires_at) : 'no expiry', dead].filter(Boolean).join(' · ');
                     const btn = t.revoked_at ? '' : '<button type="button" class="key-btn danger" data-act="url-revoke" data-id="' + esc(t.id) + '">Revoke</button>';
                     return '<div class="key-item"><div class="key-top"><div><div class="key-name">' + esc(t.label || t.id) + '</div><div class="key-meta">' + esc(meta) + '</div></div><div class="key-actions">' + btn + '</div></div></div>';
                 }).join('');
@@ -2140,7 +2182,7 @@
             else if (b.dataset.act === 'revoke') openRevokeModal(id, name);
         });
         async function rotateKey(id, name) {
-            if (!(await skvConfirm('Rotate «' + name + '»: new API key, same name and same memory. The previous key stays active until it expires. Continue?'))) return;
+            if (!(await skvConfirm('Replace key «' + name + '»: a new key, same name and same memory line. The previous key stays active until it expires. Continue?'))) return;
             try {
                 const data = await apiCall('/api/v7/profile/keys/' + id + '/rotate', 'POST');
                 const profile = await apiCall('/api/v7/profile', 'GET');
@@ -2150,7 +2192,7 @@
                     renderQuickConnect(qcLatestKeys);
                     openRevealModal(data.api_key);
                 }
-                showAlert('profile', 'success', 'Key “' + name + '” rotated');
+                showAlert('profile', 'success', 'Key “' + name + '” replaced. The new key is shown once.');
             } catch (err) {
                 showAlert('profile', 'error', err.message);
             }
@@ -2194,7 +2236,7 @@
             if (!k) return;
             const box = document.getElementById('agent-block');
             if (box) { box.value = k; box.style.display = 'block'; box.focus(); box.select(); }
-            const done = () => showAlert('profile', 'success', 'Key copied. Open Connect, pick your chat, Copy steps.');
+            const done = () => showAlert('profile', 'success', 'Key copied. Next: Quick Connect on this page. Pick your client and copy the config.');
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(k).then(done).catch(done);
             } else { done(); }

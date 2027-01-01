@@ -117,6 +117,20 @@ def test_fix2_profile_quick_connect_tabs_and_password_hint():
     assert ">Copy to your AI</button>" in html
     assert "Скопируй своему ИИ" not in html
     assert "Select and copy manually" in html
+    assert "sk_YOUR_KEY" not in html
+    assert "skurl_YOUR_URL_TOKEN" not in html
+    assert "pre-filled" not in html
+    assert "Your full key is shown only once. Create a new key to fill this in." in html
+    assert "Create a new key for this device" in html
+    assert 'id="advanced-details"' in html
+    assert ">Advanced</summary>" in html
+    assert "Forgot password?" in html
+    assert "function sendForgotLink" in html
+    assert ">Replace key</button>" in html
+    assert "memory line" in html
+    assert "last used" in html
+    assert "Memory entries 0 → 1" in html
+    assert "CUBE" not in html
     assert "Help me connect SKV memory. Read https://skv.network/connect.txt and walk me through the steps." in html
     assert "https://skv.network/connect.txt" in html
     home = (APP_DIR / "home.html").read_text(encoding="utf-8")
