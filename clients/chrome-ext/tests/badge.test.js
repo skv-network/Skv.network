@@ -18,7 +18,7 @@ test("successful save is a green badge with the real server seal", () => {
 test("error", () => { assert.match(badgeFor({ error: "http_401", message: "Invalid API key" }).text, /not saved \(Invalid API key\)/); });
 test("saved without seal", () => { assert.equal(badgeFor({ saved: true }).text, "SKV: saved, no seal returned"); });
 test("badge: seal_warning about missing memory is shown but not green", () => {
-  const b = badgeFor({ saved: true, verdict: "pass", seal: "🔐 SKV | #12·abcd | [STEP1 ✓] [TAG ✓] [IDS —] [DUTY ✓] [L1 —]", seal_warning: "SKV memory was not given to the model before this answer (2 matching facts exist)." });
+  const b = badgeFor({ saved: true, verdict: "pass", seal: "🔐 SKV | #12·abcd | [2 STEPS ✓] [SAVED ✓]", seal_warning: "SKV memory was not given to the model before this answer (2 matching facts exist)." });
   assert.strictEqual(b.ok, false);
   assert.ok(b.text.includes("not given"));
 });

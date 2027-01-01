@@ -874,11 +874,12 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
             pass
         # Step 1 is not sized here. _t84_pack returns _dumps_turn after letter_from_past.
         try:
-            from app.turn_layer import has_mandatory as _has_mand, l1_pending_of as _l1_of
+            from app.turn_layer import has_mandatory as _has_mand, l1_pending_of as _l1_of, l2_pending_of as _l2_of
             if isinstance(_nonce_entry, dict):
                 if _has_mand(_plain):
                     _nonce_entry["mandatory"] = 1
                 _nonce_entry["l1_pending"] = _l1_of(_plain)
+                _nonce_entry["l2_pending"] = _l2_of(_plain)
         except Exception:
             pass
         return json.dumps(_plain, ensure_ascii=False, separators=(",", ":"))
@@ -1010,6 +1011,8 @@ def _turn_core_write(state):
             had_mandatory=bool((_open_ctx or {}).get("mandatory")), no_read=False, unverified=False,
             search_as=state.get("search_as"), user_message=user_message,
             l1_pending=int((_open_ctx or {}).get("l1_pending") or 0),
+            l2_pending=int((_open_ctx or {}).get("l2_pending") or 0),
+            has_draft=bool(str(draft or "").strip()),
         )
         seal = _paint_seal(seal_n, _seal_code(_caller_id(), seal_n, clean), _judged, half=_half)
     except Exception:

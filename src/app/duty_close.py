@@ -219,11 +219,20 @@ def _seal_mark(resp, show, mark="[L1 ✗]"):
     seal = resp.get("seal")
     if not isinstance(seal, str) or "SKV" not in seal:
         return
+    use = mark
+    if "[2 STEPS" in seal and mark == "[L1 ✗]":
+        use = "[L1+LETTER ✗]"
     if show:
-        if mark not in seal:
-            resp["seal"] = seal.rstrip() + " " + mark
+        if use.startswith("[L1") and "[L1+LETTER" in seal:
+            return
+        if use.startswith("[L2") and "[L2 " in seal:
+            return
+        if use not in seal:
+            resp["seal"] = seal.rstrip() + " " + use
         return
-    resp["seal"] = seal.replace(" " + mark, "").replace(mark, "")
+    for token in (use, mark):
+        seal = seal.replace(" " + token, "").replace(token, "")
+    resp["seal"] = seal
 
 
 def l2_friction_line(ignored, pending=0):

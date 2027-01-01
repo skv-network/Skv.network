@@ -12,7 +12,7 @@ Hit a usage limit in Claude or Gemini mid-task? Switch models in 1 second — yo
 
 - **Cross-agent memory:** Share one live memory line across Claude Code, Cursor, Codex, Gemini CLI, ChatGPT, and OpenWebUI.
 - **4-tier memory + hybrid search:** Raw turns (L0) → session summaries (L1) → project memory map (L2) → reusable experience cubes (L3), indexed with 384-d MiniLM-L12 HNSW + SQLite FTS5.
-- **Two-step `turn` with Second Look:** `1) turn(user_message)` recalls context; `2) turn(user_message, draft)` saves the turn, runs a Second Look check against stored memory, and returns a seal (`🔐 SKV | #... | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]`).
+- **Two-step `turn` with Second Look:** `1) turn(user_message)` recalls context; `2) turn(user_message, draft)` saves the turn, runs a Second Look check against stored memory, and returns a seal (`🔐 SKV | #... | [2 STEPS ✓] [SAVED ✓]`).
 - **Multi-agent rooms & coordination:** Shared task board (`board`), collaborative file locks (`file_lock`), and 2–5 person joint project spaces (`joint`).
 - **Private by default, zero lock-in:** Keys are hashed (SHA-256), Vault secrets are encrypted separately from memory, and you can export everything as a ZIP at any time.
 

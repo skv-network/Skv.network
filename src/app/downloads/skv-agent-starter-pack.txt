@@ -42,7 +42,7 @@ PER-TURN (MAIN PATH = ONE CALL PER MESSAGE)
    It searches memory, saves the turn, checks every [ev:id] and returns verdict + the seal line.
    verdict=revise: fix the draft and call turn again (nothing is saved twice).
 3. ANSWER with the seal line from turn as the last line, e.g.
-   🔐 SKV | #068·a3f9 | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
+   🔐 SKV | #068·a3f9 | [2 STEPS ✓] [SAVED ✓]
    Never draw or renumber a seal yourself: no turn call = no seal.
 OPTIONAL extra calls (not needed every turn): POST /api/v7/memory (deeper search; empty hits -> GET /api/v7/event/{id},
    POST /api/v7/memory/dig), POST /api/v7/agent/second-look, POST /api/v7/remember (only if you cannot use turn).

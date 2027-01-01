@@ -638,7 +638,7 @@ def note_empty_used(agent, session, uid, relevant_empty):
 
 
 def l1_pending_of(body):
-    """Uncovered L1 turns on a step-1 body. 20 or more is overdue. 0 means not due."""
+    """Uncovered L1 turns on a step-1 body. 10 or more is due. 0 means not due."""
     if not isinstance(body, dict):
         return 0
     due = body.get("summary_due")
@@ -653,14 +653,40 @@ def l1_pending_of(body):
     return 0
 
 
-def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0):
-    """Seal flags: STEP1, TAG, IDS, DUTY, L1. N=3 empty used_ids when step 1 showed hits.
+def l2_pending_of(body):
+    """L1 blocks waiting on L2. 10 or more is due. 0 means not due."""
+    if not isinstance(body, dict):
+        return 0
+    due = body.get("summary_due")
+    if isinstance(due, dict) and due.get("l2_pending") is not None:
+        try:
+            return int(due.get("l2_pending") or 0)
+        except (TypeError, ValueError):
+            return 0
+    for item in body.get("duties") or []:
+        if isinstance(item, dict) and str(item.get("id") or "") == "l2_overdue":
+            return 10
+    return 0
 
-    no_read and unverified are ignored. Those marks belonged to the old READ/VERIFY ritual.
+
+def _pending_num(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, has_draft=True):
+    """Core seal: 2 STEPS and SAVED. Other flags appear only when that debt is open.
+
+    2 STEPS is ✓ when step 1 ran and the echoed ctx_tag matches. A wrong or missing tag is ✗.
+    SAVED is ✓ when the user message and the draft are both present to store.
+    [L1+LETTER] and [L2] show ✓ when written this turn, ✗ when due and not written, else absent.
+    [IDS ✗] shows when used_ids are not a subset, or after N=3 empty used_ids while step 1 showed hits.
+    no_read, unverified, and had_mandatory are ignored. PROFILE and BOARD stay on their own debt marks.
     """
-    del no_read, unverified, user_message
+    del no_read, unverified, had_mandatory
     st = echo_state()
-    step1_mark = "✓" if step1 else "✗"
     ctx_bad = False
     if uid:
         try:
@@ -668,7 +694,8 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
             ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
         except Exception:
             ctx_bad = False
-    tag_mark = "✗" if ctx_bad else "✓"
+    steps = "✓" if step1 and not ctx_bad else "✗"
+    saved = "✓" if str(user_message or "").strip() and has_draft else "✗"
     used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
     issued_ids = parse_used_ids(issued)
     issued_set = set(issued_ids)
@@ -682,47 +709,31 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
     relevant_empty = bool(step1 and issued_ids and not legit and not used)
     streak = note_empty_used(actor, session, uid, relevant_empty)
     empty_bad = bool(relevant_empty and streak >= EMPTY_USED_AFTER)
-    if not issued_ids:
-        ids_mark = "—"
-    elif (not subset_ok) or empty_bad:
-        ids_mark = "✗"
-    else:
-        ids_mark = "✓"
-    written = bool(st.get("l1") or st.get("l1_edit"))
-    if had_mandatory and not written:
-        closed = bool(st.get("duty") or st.get("l2") or st.get("duty_ack") or st.get("l2_edit"))
-    else:
-        closed = True
-    duty_mark = "✓" if closed else "✗"
-    try:
-        pending = int(l1_pending or 0)
-    except (TypeError, ValueError):
-        pending = 0
-    if written:
-        l1_mark = "✓"
-    elif pending >= 20:
-        l1_mark = "✗"
-    else:
-        l1_mark = "—"
-    return {
-        "step1": step1_mark, "tag": tag_mark, "ids": ids_mark, "duty": duty_mark, "l1": l1_mark,
-        "empty_streak": streak,
-    }
+    flags = []
+    if st.get("l1") or st.get("l1_edit"):
+        flags.append("[L1+LETTER ✓]")
+    elif _pending_num(l1_pending) >= 10:
+        flags.append("[L1+LETTER ✗]")
+    if st.get("l2") or st.get("l2_edit"):
+        flags.append("[L2 ✓]")
+    elif _pending_num(l2_pending) >= 10:
+        flags.append("[L2 ✗]")
+    if (step1 and issued_ids and not subset_ok) or empty_bad:
+        flags.append("[IDS ✗]")
+    return {"steps": steps, "saved": saved, "flags": flags, "empty_streak": streak}
 
 
 def paint_seal(n, code, judged, half=False):
-    """One seal line. half=True keeps ·!!!! where the code goes. The #N·code part stays."""
+    """Core line plus any conditional flags. half=True keeps ·!!!! where the code goes."""
     mark = judged or {}
     c = "!!!!" if half else (code or "!!!!")
-    return "🔐 SKV | #%03d·%s | [STEP1 %s] [TAG %s] [IDS %s] [DUTY %s] [L1 %s]" % (
-        int(n),
-        c,
-        mark.get("step1") or "—",
-        mark.get("tag") or "—",
-        mark.get("ids") or "—",
-        mark.get("duty") or "—",
-        mark.get("l1") or "—",
-    )
+    steps = mark.get("steps") or ("✗" if half else "✓")
+    saved = mark.get("saved") or ("✗" if half else "✓")
+    line = "🔐 SKV | #%03d·%s | [2 STEPS %s] [SAVED %s]" % (int(n), c, steps, saved)
+    extra = [str(x) for x in (mark.get("flags") or []) if str(x).strip()]
+    if extra:
+        line += " " + " ".join(extra)
+    return line
 
 
 def base_msg_ref(msg_ref: str) -> str:

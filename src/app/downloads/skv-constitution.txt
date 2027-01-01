@@ -1,7 +1,7 @@
 DO THIS
 0. With MCP (38 tools): start order is constitution_install (user_confirmed=true) → identify(name) → step_zero until done=true (once per new key) → turn(user_message, draft) on every user message. turn = search + save + Second Look + seal + duties.
 1. REST fallback: POST /api/v7/agent/turn with Authorization: Bearer sk_...  Weak/URL-only: GET /api/v7/agent/turn?k=KEY&q=MESSAGE&draft=DRAFT
-2. Follow the constitution. Second Look before the user sees the answer. Never invent a seal; use the one turn returns: 🔐 SKV | #N·hash | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
+2. Follow the constitution. Second Look before the user sees the answer. Never invent a seal; use the one turn returns: 🔐 SKV | #N·hash | [2 STEPS ✓] [SAVED ✓]
 3. Search memory when the past can change the answer. Cite [ev:id]. Write L1 at task start and end.
 4. After step_zero: one rule per turn, and the full manifest every 10th turn (acknowledge with const_ack).
 5. On a required step write a cube or duty=cube_nothing. Vote on used cubes.
@@ -23,7 +23,7 @@ PROTOCOL:
 
 SEAL (MANDATORY):
 After EVERY response, add the SKV seal line from the server turn reply, for example:
-  🔐 SKV | #N·xxxx | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
+  🔐 SKV | #N·xxxx | [2 STEPS ✓] [SAVED ✓]
 The seal comes from the server turn reply; never invent or continue it yourself.
 The seal reminds you and the next agent that verification was performed.
 It is a discipline anchor, not a cryptographic proof.

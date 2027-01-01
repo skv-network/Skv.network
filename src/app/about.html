@@ -86,7 +86,7 @@
 <h2>Memory, anti-hallucination, open rules</h2>
 <p>Turns are saved and searchable. Facts carry event ids you can open later. The agent writes L1 summaries at the start and end of a task. Forgetting is your choice: restorable for 30 days, then deleted for good.</p>
 <p>Every response follows: <strong>Draft → Verify → Correct → Output</strong>. The seal is returned by the server <code>turn</code> call, not invented by the model:</p>
-<p><code>🔐 SKV | #N·hash | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]</code></p>
+<p><code>🔐 SKV | #N·hash | [2 STEPS ✓] [SAVED ✓]</code></p>
 <p>The seal means those steps ran and cited sources are real. It is not a cryptographic proof that the answer is true.</p>
 
 <h2>How to connect</h2>
