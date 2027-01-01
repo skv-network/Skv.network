@@ -2,6 +2,7 @@
 
 Every write (POST/PUT/PATCH/DELETE) outside /api/v7 needs an owner API key (SKV_SHELL_OWNERS), except:
 - one-time secret pages /s/<token> (vault),
+- /v/setup/<token>/tg/* when that setup token is unused and unexpired (the page is the auth; other /v/setup writes stay owner-only),
 - a short list of compute-only endpoints (LLM consult/bureau, formula check, sandboxed code with its own token check).
 For those compute endpoints a JSON "user_id" is never trusted: it becomes the key's user, or "anonymous" without a key,
 so they cannot write into someone else's sessions.
@@ -48,6 +49,35 @@ def _user_for(key):
         return None
 
 
+def _setup_tg_token(path):
+    """Return the token only for /v/setup/<token>/tg and /v/setup/<token>/tg/..."""
+    parts = [p for p in (path or "").split("/") if p != ""]
+    if len(parts) >= 4 and parts[0] == "v" and parts[1] == "setup" and parts[3] == "tg" and parts[2]:
+        return parts[2]
+    return ""
+
+
+def _setup_tg_allowed(path):
+    token = _setup_tg_token(path)
+    if not token:
+        return False
+    try:
+        from app import connections
+        return connections.peek_setup_token(token) is not None
+    except Exception as e:
+        print(f"[LEGACY-GUARD] setup token check failed: {type(e).__name__}", flush=True)
+        return False
+
+
+def _log_path(path):
+    parts = (path or "").split("/")
+    # ['', 'v', 'setup', token, ...]
+    if len(parts) >= 4 and parts[1] == "v" and parts[2] == "setup" and parts[3]:
+        parts[3] = "<token>"
+        return "/".join(parts)
+    return path
+
+
 async def _deny(send, status, detail):
     body = json.dumps({"detail": detail}).encode()
     await send({"type": "http.response.start", "status": status, "headers": [
@@ -66,6 +96,8 @@ class LegacyWriteGuard:
         path = scope.get("path", "") or "/"
         if method not in WRITE_METHODS or path in OPEN_EXACT or path.startswith(OPEN_PREFIXES):
             return await self.app(scope, receive, send)
+        if _setup_tg_allowed(path):
+            return await self.app(scope, receive, send)
         key = ""
         auth = _header(scope, "authorization")
         if auth.lower().startswith("bearer "):
@@ -76,7 +108,7 @@ class LegacyWriteGuard:
         if norm not in COMPUTE_EXACT:
             if user and user.lower() in owner_ids():
                 return await self.app(scope, receive, send)
-            print(f"[LEGACY-GUARD] blocked {method} {path} user={user or '-'}", flush=True)
+            print(f"[LEGACY-GUARD] blocked {method} {_log_path(path)} user={user or '-'}", flush=True)
             return await _deny(send, 403, "Legacy write endpoints are owner-only. Use /api/v7 with your API key.")
         # compute endpoint: never trust user_id from the body
         body = b""
