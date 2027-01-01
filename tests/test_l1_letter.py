@@ -64,6 +64,14 @@ class LetterStore(unittest.TestCase):
         r4 = {}
         L.attach(r4, self.uid, actor="grok-build", chain="ch1", turn_no=20, is_step1=True)
         self.assertNotIn("letter_from_past", r4)
+        r10 = {}
+        L.attach(r10, self.uid, actor="grok-build", chain="ch1", turn_no=21, is_step1=True)
+        self.assertIn("letter_from_past", r10)
+        self.assertEqual(next(iter(r10)), "letter_from_past")
+        self.assertEqual(r10["letter_from_past"]["points"][0]["text"], "unfinished X")
+        r11 = {}
+        L.attach(r11, self.uid, actor="grok-build", chain="ch1", turn_no=22, is_step1=True)
+        self.assertNotIn("letter_from_past", r11)
         r_s2 = {}
         L.attach(r_s2, self.uid, actor="grok-build", chain="ch1", turn_no=11, is_step1=False)
         self.assertNotIn("letter_from_past", r_s2)

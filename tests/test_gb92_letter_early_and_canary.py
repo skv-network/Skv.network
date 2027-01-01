@@ -231,7 +231,8 @@ class EarlyLetterTest(unittest.TestCase):
     def remember(self, **kw):
         from app.routers.v7.memory_remember import remember
         from app.routers.v7.models import RememberRequest
-        req = RememberRequest(user_id=self.UID, session_id="mcp", agent_token="", **kw)
+        kw.setdefault("agent_token", "")
+        req = RememberRequest(user_id=self.UID, session_id="mcp", **kw)
         return asyncio.run(remember(req))
 
     def letters(self):
@@ -242,6 +243,34 @@ class EarlyLetterTest(unittest.TestCase):
             return c.execute("SELECT points_json FROM l1_letter ORDER BY id").fetchall()
         finally:
             c.close()
+
+    def test_letter_with_l2_and_no_l1_is_saved_and_pings(self):
+        token = "rdSvCbd5DRLQtFu0mjO_0XFEdj1Uw-o2FHUytHbBRuU"
+        out = self.remember(
+            query="where the port stays",
+            response="the port stays 8000",
+            l2_map="L2: the port decision is 8000 and the proxy stays required.",
+            letter=["check the letter ping after an L2"],
+            agent_token=token,
+        )
+        self.assertIn("letter", out.get("saved") or [], out)
+        from app import l1_letter as L
+        c = L._conn(self.UID)
+        try:
+            L.ensure(c)
+            row = c.execute(
+                "SELECT actor_id, chain_id FROM l1_letter ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            c.close()
+        self.assertTrue(str(row[0]).startswith("tok:"), row)
+        shown = {}
+        L.attach(shown, self.UID, actor=token, chain=row[1] or "", turn_no=4, is_step1=True)
+        self.assertEqual(shown["letter_from_past"]["points"][0]["text"], "check the letter ping after an L2")
+        self.assertEqual(next(iter(shown)), "letter_from_past")
+        quiet = {}
+        L.attach(quiet, self.UID, actor=token, chain=row[1] or "", turn_no=5, is_step1=True)
+        self.assertNotIn("letter_from_past", quiet)
 
     def test_standalone_letter_saved_without_l1(self):
         for i in range(3):

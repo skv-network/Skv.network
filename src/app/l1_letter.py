@@ -1,4 +1,9 @@
-"""Letter to future self, stored with each L1, shown twice, included in the next L1 package."""
+"""Letter to future self. Saved with an L1, an L2, or on its own.
+
+Shown on the 1st, 5th and 10th counted step after it is written, and once more
+after a new session or a compression. The field is letter_from_past, pinned first
+so a truncated step-1 still shows it.
+"""
 from __future__ import annotations
 
 import contextvars
@@ -101,6 +106,8 @@ def ensure(conn):
     cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(l1_letter)").fetchall()}
     if "shown_reset" not in cols:
         conn.execute("ALTER TABLE l1_letter ADD COLUMN shown_reset INTEGER NOT NULL DEFAULT 0")
+    if "shown_tenth" not in cols:
+        conn.execute("ALTER TABLE l1_letter ADD COLUMN shown_tenth INTEGER NOT NULL DEFAULT 0")
 
 
 def _norm_actor(actor):
@@ -205,7 +212,7 @@ def _latest_row(c, actor, chain):
     actor = storage_actor(actor)
     if not actor:
         return None
-    cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth, shown_reset"
+    cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth, shown_reset, shown_tenth"
     row = c.execute(
         "SELECT %s FROM l1_letter WHERE actor_id=? AND chain_id=? ORDER BY id DESC LIMIT 1" % cols,
         (actor, _norm_chain(chain)),
@@ -228,7 +235,20 @@ def _latest_row(c, actor, chain):
         "shown_first": int(row[6] or 0),
         "shown_fifth": int(row[7] or 0),
         "shown_reset": int(row[8] or 0),
+        "shown_tenth": int(row[9] or 0),
     }
+
+
+def _pin_front(resp, key):
+    """Keep this key first so a truncated tool result still contains it."""
+    if not isinstance(resp, dict) or key not in resp:
+        return resp
+    val = resp.pop(key)
+    ordered = {key: val}
+    ordered.update(resp)
+    resp.clear()
+    resp.update(ordered)
+    return resp
 
 
 def prev_for_package(uid, actor="", chain=""):
@@ -285,6 +305,9 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=Fal
             elif row["shown_fifth"] == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 5:
                 show = True
                 c.execute("UPDATE l1_letter SET shown_fifth=? WHERE id=?", (n, row["id"]))
+            elif int(row.get("shown_tenth") or 0) == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 10:
+                show = True
+                c.execute("UPDATE l1_letter SET shown_tenth=? WHERE id=?", (n, row["id"]))
             if show:
                 c.commit()
                 resp["letter_from_past"] = {
@@ -292,6 +315,7 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=Fal
                     "points": row["points"],
                     "created_turn": row["created_turn"],
                 }
+                _pin_front(resp, "letter_from_past")
         finally:
             c.close()
     except Exception as exc:
