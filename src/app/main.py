@@ -177,6 +177,11 @@ async def lifespan(app):
             print(f"[SLEEP] {e}", flush=True)
     else:
         print("[V4] background loops off (SKV_V4_LOOPS_ENABLED=1 to start them)", flush=True)
+    try:
+        from app.telegram_saved_memory import start_loop as _tg_saved_memory_loop
+        _tg_saved_memory_loop()
+    except Exception as _tg_mem_exc:
+        print("[tg-saved-memory] %s" % type(_tg_mem_exc).__name__, flush=True)
     await startup()
 
 

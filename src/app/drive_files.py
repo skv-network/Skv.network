@@ -699,25 +699,62 @@ def _memory_text(link: str, name: str, size: int, mime: str, description: str) -
     return "[drive:%s] %s | %s bytes | %s\n%s" % (link, name, int(size or 0), mime or "", (description or "")[:500])
 
 
-def _write_event(conn, user_id: str, chain_id: str, event_id: str, text: str, tag: bool) -> None:
+def _ensure_event_table(conn) -> None:
+    """The account file already has event_metadata. A fresh test file does not."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS event_metadata (
+            event_id TEXT PRIMARY KEY,
+            time_str TEXT,
+            essence TEXT,
+            messages_count INTEGER,
+            links_json TEXT,
+            topics_json TEXT,
+            raw_dialogue TEXT,
+            status TEXT,
+            kind TEXT DEFAULT 'drive',
+            source TEXT DEFAULT 'drive',
+            gist TEXT DEFAULT ''
+        )"""
+    )
+
+
+def _index_memory_event(conn, event_id: str) -> None:
+    """Put the new row into events_fts_stem. A later edit refreshes that row in place."""
     try:
-        # Do not create a short event_metadata. The account schema owns that table.
-        if not _table(conn, "event_metadata"):
-            return
+        from app.search_v2 import sync as fts_sync
+        fts_sync(conn)
+    except Exception as exc:
+        log.info("drive fts sync skipped: %s", type(exc).__name__)
+    try:
+        from app.gloss_note import refresh_fts
+        refresh_fts(conn, event_id)
+    except Exception as exc:
+        log.info("drive fts refresh skipped: %s", type(exc).__name__)
+
+
+def _write_event(conn, user_id: str, chain_id: str, event_id: str, text: str, tag: bool) -> bool:
+    """One memory-line event: description and Drive link. File bytes stay on Drive."""
+    try:
+        _ensure_event_table(conn)
         stamp = time.strftime("%Y-%m-%d %H:%M", time.gmtime())
+        body = text or ""
         conn.execute(
-            "INSERT OR REPLACE INTO event_metadata (event_id, time_str, essence, raw_dialogue, status) VALUES (?,?,?,?,?)",
-            (event_id, stamp, (text or "")[:200], text, "active"),
+            """INSERT OR REPLACE INTO event_metadata
+               (event_id, time_str, essence, raw_dialogue, messages_count, links_json, topics_json, status, kind, source, gist)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (event_id, stamp, body[:200], body, 1, "[]", json.dumps(["drive"]), "active", "drive", "drive", body[:200]),
         )
     except sqlite3.Error as exc:
         log.info("drive memory row skipped: %s", type(exc).__name__)
-        return
+        return False
+    _index_memory_event(conn, event_id)
     if tag and user_id and chain_id and "::" in event_id:
         try:
             from app import memory_lines as lines
             lines.tag(user_id, chain_id, [event_id])
         except Exception as exc:
             log.info("drive line tag skipped: %s", type(exc).__name__)
+    return True
 
 
 def _upsert_file(conn, chain_id: str, meta: dict, description: str, source: str, embedder, user_id: str, tag: bool) -> dict:
@@ -726,7 +763,7 @@ def _upsert_file(conn, chain_id: str, meta: dict, description: str, source: str,
     vec = vector_of(description or meta.get("name") or "", embedder)
     event_id = "%s::drive_%s" % (re.sub(r"[^a-z0-9_]", "", (user_id or "u").lower()) or "u", meta["id"])
     scanned = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-    _write_event(conn, user_id, chain_id, event_id, memory, tag)
+    stored = _write_event(conn, user_id, chain_id, event_id, memory, tag)
     conn.execute(
         """INSERT INTO drive_files (chain_id, drive_file_id, name, size, mime, description, description_source,
             md5, modified_time, web_link, status, vector_json, event_id, memory_text, scanned_at)
@@ -740,7 +777,39 @@ def _upsert_file(conn, chain_id: str, meta: dict, description: str, source: str,
          description, source, meta.get("md5") or "", meta.get("modified") or "", link, "live",
          json.dumps(vec), event_id, memory, scanned),
     )
-    return {"drive_file_id": meta["id"], "web_link": link, "event_id": event_id, "memory_text": memory, "vector": vec}
+    return {"drive_file_id": meta["id"], "web_link": link, "event_id": event_id, "memory_text": memory, "vector": vec, "stored": stored}
+
+
+def backfill_memory_events(user_id: str, conn: Optional[sqlite3.Connection] = None) -> dict:
+    """One pass: every live Drive file gets a description+link event. Already stored rows are left as they are."""
+    own = conn is None
+    if own:
+        path = db_path(user_id)
+        if not os.path.isfile(path):
+            return {"ok": True, "wrote": 0}
+        conn = sqlite3.connect(path, timeout=30)
+    wrote = 0
+    try:
+        if not _table(conn, "drive_files"):
+            return {"ok": True, "wrote": 0}
+        _ensure_event_table(conn)
+        rows = conn.execute(
+            """SELECT chain_id, name, size, mime, description, web_link, event_id, memory_text
+               FROM drive_files WHERE status='live' AND coalesce(event_id,'')!=''"""
+        ).fetchall()
+        for chain_id, name, size, mime, description, web_link, event_id, memory_text in rows:
+            have = conn.execute("SELECT 1 FROM event_metadata WHERE event_id=?", (event_id,)).fetchone()
+            if have:
+                continue
+            text = memory_text or _memory_text(web_link or "", name or "", int(size or 0), mime or "", description or "")
+            if _write_event(conn, user_id, chain_id or "", event_id, text, True):
+                wrote += 1
+        if wrote:
+            conn.commit()
+        return {"ok": True, "wrote": wrote}
+    finally:
+        if own and conn is not None:
+            conn.close()
 
 
 def _preview(client, meta: dict) -> str:
@@ -861,6 +930,10 @@ def sync(user_id: str, chain_id: str, chain_name: str, client, conn: Optional[sq
         if not connected(user_id, conn):
             return {"ok": False, "error": "connect_drive", "hint": CONNECT_HINT,
                     "message": "Connect Drive to store files over 1 MB. " + CONNECT_HINT + ". " + FLOW_HINT}
+        try:
+            backfill_memory_events(user_id, conn=conn)
+        except Exception as exc:
+            log.info("drive memory backfill skipped: %s", type(exc).__name__)
         line = conn.execute("SELECT last_sync FROM drive_lines WHERE chain_id=?", (chain_id,)).fetchone()
         if line and not force and (now - int(line[0] or 0)) < DAY_S:
             return {"ok": True, "skipped": True, "reason": "fresh", "chain_id": chain_id}
@@ -957,7 +1030,7 @@ def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: st
                        "web_link": saved["web_link"], "drive_file_id": saved["drive_file_id"],
                        "event_id": saved["event_id"], "vault": "[vault:%s]" % VAULT_NAME,
                        "media_kind": idx_res["media_kind"], "index_status": idx_res["index_status"],
-                       "chunks_count": idx_res["chunks_count"], "stored_in_db": False})
+                       "chunks_count": idx_res["chunks_count"], "stored_in_db": bool(saved.get("stored"))})
     finally:
         if own:
             conn.close()

@@ -485,6 +485,18 @@ class SavedMessagesReq(BaseModel):
     enabled: bool = True
 
 
+class SavedMemoryReq(BaseModel):
+    conn_id: str = "telegram_personal"
+    enabled: bool = True
+
+
+class ChatCardReq(BaseModel):
+    conn_id: str = "telegram_personal"
+    peer_id: str = ""
+    chat: str = ""
+    card: str = ""
+
+
 @router.post("/api/v7/telegram/saved-messages")
 async def tg_api_saved_messages(req: SavedMessagesReq, request: Request):
     """Owner session only. On by default. Off stops agent reads and drafts to Saved Messages."""
@@ -496,6 +508,37 @@ async def tg_api_saved_messages(req: SavedMessagesReq, request: Request):
         raise HTTPException(404, "Telegram connection is not configured")
     try:
         return store.set_allow_saved_messages(proof.owner_id, chain, req.conn_id, bool(req.enabled))
+    except Exception as exc:
+        raise _map_tg_error(exc)
+
+
+@router.post("/api/v7/telegram/saved-to-memory")
+async def tg_api_saved_to_memory(req: SavedMemoryReq, request: Request):
+    """Owner session only. On by default. Copies new Saved Messages into this owner's memory line."""
+    _need()
+    proof = verify_human_actor(request)
+    store.require_allowlisted(proof.owner_id)
+    chain, tg = _resolved_tg(proof.owner_id, request, req.conn_id)
+    if not tg:
+        raise HTTPException(404, "Telegram connection is not configured")
+    try:
+        return store.set_save_saved_to_memory(proof.owner_id, chain, req.conn_id, bool(req.enabled))
+    except Exception as exc:
+        raise _map_tg_error(exc)
+
+
+@router.post("/api/v7/telegram/chat-card")
+async def tg_api_chat_card(req: ChatCardReq, request: Request):
+    """Owner session only. One line about who this chat is. Agents can set the same card."""
+    _need()
+    proof = verify_human_actor(request)
+    store.require_allowlisted(proof.owner_id)
+    chain, tg = _resolved_tg(proof.owner_id, request, req.conn_id)
+    if not tg:
+        raise HTTPException(404, "Telegram connection is not configured")
+    try:
+        key = worker._context_peer_key(proof.owner_id, chain, req.conn_id, {"peer_id": req.peer_id, "chat": req.chat})
+        return store.set_chat_card(proof.owner_id, chain, req.conn_id, key, req.card)
     except Exception as exc:
         raise _map_tg_error(exc)
 

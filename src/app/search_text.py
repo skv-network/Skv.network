@@ -439,6 +439,10 @@ def _drive_hits(uid, query, limit=3):
         from app import drive_files as _df
         pair = _df.CALL_CHAIN.get()
         if not pair or str(pair[0]).lower() != str(uid or "").lower():
+            ctx = _line_ctx()
+            chain = ctx.get("chain_id") if isinstance(ctx, dict) else ""
+            pair = (uid, chain) if chain else None
+        if not pair or not pair[1]:
             return []
         hits = _df.search(uid, pair[1], query, limit=cap)
     except Exception as exc:

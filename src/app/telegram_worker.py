@@ -441,6 +441,36 @@ def saved_input_peer():
         return "self"
 
 
+def _json_body(body) -> dict:
+    if not body:
+        return {}
+    try:
+        data = json.loads(body) if isinstance(body, str) else dict(body)
+    except Exception as exc:
+        raise ValueError("body must be valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("body must be a JSON object")
+    return data
+
+
+def _context_peer_key(user_id: str, chain_id: str, conn_id: str, payload: dict) -> str:
+    raw = payload.get("peer_id")
+    named = payload.get("chat")
+    if is_saved_alias(raw) or is_saved_alias(named) or str(raw).strip() in ("self", "0"):
+        return "self"
+    if raw is not None and str(raw).strip().lstrip("-").isdigit():
+        return str(int(str(raw).strip()))
+    query = str(named or raw or "").strip()
+    if not query:
+        raise ValueError("peer is required")
+    chats = store.list_allowed_chats(user_id, chain_id, conn_id)
+    found = store.match_allowed_chat(chats, query)
+    chat = found[0] if isinstance(found, tuple) else found
+    if not chat:
+        raise ValueError("peer is required")
+    return store.peer_key_of(chat.get("peer_id"))
+
+
 def saved_messages_enabled(tg_conn: dict | None) -> bool:
     if not tg_conn:
         return False
@@ -1533,6 +1563,7 @@ async def _read_messages_async(
         "truncated": truncated,
         "messages": envelopes,
         "note": "Ephemeral on-demand read only. Content is redacted pre-LLM and never stored in SKV long-term memory.",
+        **store.chat_context(owner_id, chain_id, conn_id, "self" if saved else peer_id, saved),
     }
 
 
@@ -1680,6 +1711,11 @@ async def _search_messages_async(
         return hits
 
     found = await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _run)
+    for hit in found:
+        saved_hit = bool(hit.get("saved")) or str(hit.get("peer_id")) == "self"
+        ctx = store.chat_context(owner_id, chain_id, conn_id, hit.get("peer_id"), saved_hit)
+        hit["card"] = ctx["card"]
+        hit["notes"] = ctx["notes"]
     store.audit(
         owner_id, chain_id, "search_messages",
         tg_user_id_hash=tg_conn["tg_user_id_hash"],
@@ -1728,6 +1764,7 @@ def dispatch_connection_call(
             "include_new_chats": bool(tg_conn.get("include_new_chats")),
             "include_new_since": tg_conn.get("include_new_since") or "",
             "allow_saved_messages": saved_messages_enabled(tg_conn),
+            "save_saved_to_memory": bool(int(tg_conn.get("save_saved_to_memory", 1) or 0)),
             "trust_tier": quota["trust_tier"],
             "daily_limit": quota["daily_limit"],
             "sent_24h": quota["sent_24h"],
@@ -1743,14 +1780,23 @@ def dispatch_connection_call(
         chats = [store.public_chat(c) for c in store.list_allowed_chats(user_id, chain_id, conn_id)]
         if saved_messages_enabled(tg_conn):
             chats.insert(0, saved_public_chat())
+        for chat in chats:
+            ctx = store.chat_context(user_id, chain_id, conn_id, chat.get("peer_id"), bool(chat.get("saved")))
+            chat["card"] = ctx["card"]
         return {"ok": True, "connection": conn_id, "chats": chats}
 
-    payload = {}
-    if body:
-        try:
-            payload = json.loads(body) if isinstance(body, str) else dict(body)
-        except Exception:
-            raise ValueError("body must be valid JSON")
+    payload = _json_body(body)
+
+    if p == "/chat-card" and m == "POST":
+        key = _context_peer_key(user_id, chain_id, conn_id, payload)
+        return store.set_chat_card(user_id, chain_id, conn_id, key, str(payload.get("card") or ""))
+
+    if p == "/chat-note" and m == "POST":
+        key = _context_peer_key(user_id, chain_id, conn_id, payload)
+        return store.add_chat_note(
+            user_id, chain_id, conn_id, key,
+            str(payload.get("note") or ""), str(payload.get("link") or ""),
+        )
 
     if p == "/messages":
         if tg_conn["status"] != "active":

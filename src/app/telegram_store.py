@@ -92,6 +92,32 @@ def ensure_schema(c) -> None:
         c.execute(
             "ALTER TABLE tg_connections ADD COLUMN allow_saved_messages INTEGER NOT NULL DEFAULT 1"
         )
+    if "save_saved_to_memory" not in cols:
+        c.execute(
+            "ALTER TABLE tg_connections ADD COLUMN save_saved_to_memory INTEGER NOT NULL DEFAULT 1"
+        )
+    if "saved_memory_hwm" not in cols:
+        c.execute("ALTER TABLE tg_connections ADD COLUMN saved_memory_hwm INTEGER")
+    c.execute("""CREATE TABLE IF NOT EXISTS tg_chat_cards (
+        owner_id   TEXT NOT NULL,
+        chain_id   TEXT NOT NULL,
+        conn_id    TEXT NOT NULL,
+        peer_key   TEXT NOT NULL,
+        card       TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (owner_id, chain_id, conn_id, peer_key)
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS tg_chat_notes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id   TEXT NOT NULL,
+        chain_id   TEXT NOT NULL,
+        conn_id    TEXT NOT NULL,
+        peer_key   TEXT NOT NULL,
+        note       TEXT NOT NULL,
+        link       TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_tg_chat_notes_peer ON tg_chat_notes(owner_id, chain_id, conn_id, peer_key, id)")
     c.execute("""CREATE TABLE IF NOT EXISTS tg_allowed_chats (
         owner_id            TEXT NOT NULL,
         chain_id            TEXT NOT NULL,
@@ -366,7 +392,8 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
             "SELECT owner_id, chain_id, conn_id, tg_user_id_hash, tg_username_hint, vault_secret_name, "
             "device_model, proxy_profile, consent_version, consent_at, consent_ip_hash, status, "
             "frozen_reason, frozen_at, revoked_at, created_at, updated_at, "
-            "include_new_chats, include_new_since, allow_saved_messages "
+            "include_new_chats, include_new_since, allow_saved_messages, "
+            "save_saved_to_memory, saved_memory_hwm "
             "FROM tg_connections WHERE owner_id=? AND chain_id=? AND conn_id=?",
             (owner_id, chain_id or "", conn_id),
         ).fetchone()
@@ -395,6 +422,8 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
         "include_new_chats": int(row[17] or 0),
         "include_new_since": row[18] or "",
         "allow_saved_messages": int(row[19] if row[19] is not None else 1),
+        "save_saved_to_memory": int(row[20] if row[20] is not None else 1),
+        "saved_memory_hwm": row[21],
     }
 
 
@@ -464,6 +493,148 @@ def set_allow_saved_messages(owner_id: str, chain_id: str, conn_id: str, enabled
     finally:
         c.close()
     return {"ok": True, "allow_saved_messages": bool(enabled)}
+
+
+def set_save_saved_to_memory(owner_id: str, chain_id: str, conn_id: str, enabled: bool) -> dict:
+    """Copy new Saved Messages into this owner's memory line. On until the owner turns it off."""
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        row = c.execute(
+            "SELECT save_saved_to_memory FROM tg_connections "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (owner_id, chain_id or "", conn_id),
+        ).fetchone()
+        if not row:
+            raise KeyError("Telegram connection is not configured")
+        c.execute(
+            "UPDATE tg_connections SET save_saved_to_memory=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (1 if enabled else 0, owner_id, chain_id or "", conn_id),
+        )
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True, "save_saved_to_memory": bool(enabled)}
+
+
+def list_saved_memory_connections() -> list[dict]:
+    """Every active connection with the memory switch on. Not limited to one owner."""
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        rows = c.execute(
+            "SELECT owner_id, chain_id, conn_id FROM tg_connections "
+            "WHERE status='active' AND COALESCE(save_saved_to_memory, 1)=1"
+        ).fetchall()
+    finally:
+        c.close()
+    out = []
+    for owner_id, chain_id, conn_id in rows:
+        row = get_tg_connection(owner_id, chain_id or "", conn_id)
+        if row:
+            out.append(row)
+    return out
+
+
+def set_saved_memory_hwm(owner_id: str, chain_id: str, conn_id: str, hwm: int) -> None:
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        c.execute(
+            "UPDATE tg_connections SET saved_memory_hwm=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (int(hwm), owner_id, chain_id or "", conn_id),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+
+def peer_key_of(peer_id, saved: bool = False) -> str:
+    if saved or str(peer_id) in ("self", "0"):
+        return "self"
+    return str(peer_id)
+
+
+def set_chat_card(owner_id: str, chain_id: str, conn_id: str, peer_key: str, card: str) -> dict:
+    text = " ".join(str(card or "").split())[:120]
+    if not text:
+        raise ValueError("card is required")
+    key = str(peer_key or "").strip()[:80]
+    if not key:
+        raise ValueError("peer is required")
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        c.execute(
+            """INSERT INTO tg_chat_cards (owner_id, chain_id, conn_id, peer_key, card, updated_at)
+               VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)
+               ON CONFLICT(owner_id, chain_id, conn_id, peer_key) DO UPDATE SET
+                 card=excluded.card, updated_at=CURRENT_TIMESTAMP""",
+            (owner_id, chain_id or "", conn_id, key, text),
+        )
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True, "peer_key": key, "card": text}
+
+
+def get_chat_card(owner_id: str, chain_id: str, conn_id: str, peer_key: str) -> str:
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        row = c.execute(
+            "SELECT card FROM tg_chat_cards WHERE owner_id=? AND chain_id=? AND conn_id=? AND peer_key=?",
+            (owner_id, chain_id or "", conn_id, str(peer_key or "")),
+        ).fetchone()
+    finally:
+        c.close()
+    return (row[0] if row else "") or ""
+
+
+def add_chat_note(owner_id: str, chain_id: str, conn_id: str, peer_key: str, note: str, link: str = "") -> dict:
+    text = " ".join(str(note or "").split())[:240]
+    if not text:
+        raise ValueError("note is required")
+    key = str(peer_key or "").strip()[:80]
+    if not key:
+        raise ValueError("peer is required")
+    href = str(link or "").strip()[:300]
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        c.execute(
+            "INSERT INTO tg_chat_notes (owner_id, chain_id, conn_id, peer_key, note, link) VALUES (?,?,?,?,?,?)",
+            (owner_id, chain_id or "", conn_id, key, text, href),
+        )
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True, "peer_key": key, "note": text, "link": href}
+
+
+def list_chat_notes(owner_id: str, chain_id: str, conn_id: str, peer_key: str, limit: int = 3) -> list[dict]:
+    cap = max(1, min(int(limit or 3), 3))
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        rows = c.execute(
+            "SELECT note, link, created_at FROM tg_chat_notes "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=? AND peer_key=? ORDER BY id DESC LIMIT ?",
+            (owner_id, chain_id or "", conn_id, str(peer_key or ""), cap),
+        ).fetchall()
+    finally:
+        c.close()
+    return [{"note": r[0], "link": r[1] or "", "created_at": r[2] or ""} for r in rows]
+
+
+def chat_context(owner_id: str, chain_id: str, conn_id: str, peer_id, saved: bool = False) -> dict:
+    key = peer_key_of(peer_id, saved)
+    return {
+        "card": get_chat_card(owner_id, chain_id, conn_id, key),
+        "notes": list_chat_notes(owner_id, chain_id, conn_id, key, 3),
+    }
 
 
 def insert_allowed_chat(

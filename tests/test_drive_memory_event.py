@@ -1,0 +1,90 @@
+"""Drive puts land on the memory line as a description and a link. File bytes stay on Drive."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from app import drive_files as df
+
+
+class TestDriveMemoryEvent(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old = df.META_BASE
+        df.META_BASE = self.tmp
+        self.mem = df.MemoryDrive()
+        self.tokens = df.MemTokens()
+        df.connect_token("u@test.com", "line_a", "Line A", json.dumps({"access_token": "tok"}), self.tokens, self.mem)
+
+    def tearDown(self):
+        df.META_BASE = self._old
+        df.CALL_CHAIN.set(None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_put_writes_description_and_link_not_bytes(self):
+        marker = b"BYTESMARKER_SHOULD_NOT_BE_IN_EVENT"
+        body = b"alpha uniquechunktoken beta\n" + marker
+        saved = df.place(
+            "u@test.com", "line_a", "Line A", body, "notes.txt", "quarterly lantern label",
+            mime="text/plain", client=self.mem, force_drive=True,
+        )
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["stored_in_db"])
+        self.assertIn("https://drive.google.com", saved["web_link"])
+        conn = df._open("u@test.com")[0]
+        try:
+            row = conn.execute(
+                "SELECT raw_dialogue, source FROM event_metadata WHERE event_id=?",
+                (saved["event_id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertIn("quarterly lantern label", row[0])
+        self.assertIn(saved["web_link"], row[0])
+        self.assertNotIn("BYTESMARKER_SHOULD_NOT_BE_IN_EVENT", row[0])
+        self.assertNotIn(marker.decode(), row[0])
+        self.assertEqual(row[1], "drive")
+
+        df.CALL_CHAIN.set(("u@test.com", "line_a"))
+        from app.search_text import _drive_hits
+        hits = _drive_hits("u@test.com", "uniquechunktoken", limit=3)
+        self.assertTrue(hits)
+        self.assertIn("uniquechunktoken", hits[0]["summary"])
+        self.assertEqual(hits[0]["source"], "drive")
+
+        from app.search_pack import _attach_drive
+        normal = {"event_id": "u@test.com::plain", "score": 9.0, "summary": "ordinary memory", "source": "personal"}
+        merged = _attach_drive("u@test.com", "uniquechunktoken", [normal])
+        self.assertEqual(merged[0]["event_id"], normal["event_id"])
+        self.assertEqual(merged[1]["source"], "drive")
+        self.assertLess(float(merged[1]["score"]), float(normal["score"]))
+
+    def test_backfill_fills_a_missing_event(self):
+        saved = df.place(
+            "u@test.com", "line_a", "Line A", b"beta lantern body", "plan.md", "scaling plan label",
+            mime="text/plain", client=self.mem, force_drive=True,
+        )
+        conn = df._open("u@test.com")[0]
+        try:
+            conn.execute("DELETE FROM event_metadata WHERE event_id=?", (saved["event_id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        out = df.backfill_memory_events("u@test.com")
+        self.assertGreaterEqual(out["wrote"], 1)
+        conn = df._open("u@test.com")[0]
+        try:
+            raw = conn.execute(
+                "SELECT raw_dialogue FROM event_metadata WHERE event_id=?",
+                (saved["event_id"],),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("scaling plan label", raw)
+        self.assertIn(saved["web_link"], raw)

@@ -477,6 +477,34 @@ def _part(eid, ts, raw, cap):
             "truncated": cut, "tokens": min(tok, cap)}
 
 
+def _attach_drive(uid, query, hits, source=None):
+    """Indexed Drive chunks sit just after the best normal hit. They do not take first place."""
+    src = (source or "events").lower()
+    if src not in ("events", "all", ""):
+        return hits
+    try:
+        from app.search_text import _drive_hits
+        extra = _drive_hits(uid, query, limit=2)
+    except Exception as exc:
+        print("[search_pack] drive skipped: %s" % type(exc).__name__, flush=True)
+        return hits
+    attached = []
+    top = max([float(h.get("score") or 0) for h in (hits or [])] or [0.0])
+    for hit in extra or []:
+        raw = float(hit.get("score") or 0)
+        if raw <= 0:
+            continue
+        item = dict(hit)
+        if top:
+            item["score"] = round(top * 0.62, 5)
+        attached.append(item)
+    if not attached:
+        return hits
+    if not hits:
+        return attached
+    return [hits[0]] + attached + hits[1:]
+
+
 def package(uid, hits, query, budget=None, window=None, centres=None):
     budget = budget_of(budget)
     n = n_hits(budget)
@@ -492,6 +520,18 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
     try:
         for h in hits[:n]:
             eid = h.get("event_id")
+            if h.get("source") == "drive" and (h.get("summary") or ""):
+                summ = str(h.get("summary") or "")
+                meta = h.get("metadata") if isinstance(h.get("metadata"), dict) else {}
+                item = {"ev": _ev(eid), "event_id": eid, "date": str(meta.get("time_str") or "")[:16],
+                        "score": h.get("score"), "centre": {"text": summ, "truncated": False, "tokens": est_tokens(summ)},
+                        "neighbours": [], "l1": "", "l2": "", "match_reason": "drive",
+                        "truncated": False}
+                items.append(item)
+                used += est_tokens(summ) + 40
+                if len(items) >= n:
+                    break
+                continue
             row = conn.execute(
                 "SELECT rowid, event_id, time_str, raw_dialogue FROM event_metadata WHERE event_id=?",
                 (eid,)).fetchone()
@@ -646,6 +686,7 @@ def search(uid, query="", top_k=None, since=None, until=None, exclude_imports=Fa
                          exclude_imports=exclude_imports, source=source)
     gap = int(_mcfg().get("lens_gap", 3) or 3)
     div = diversify(wide, query, window, gap=gap)
+    div = _attach_drive(uid, query, div, source)
     sliced = div[offset:offset + n]
     pack = package(uid, sliced, query, budget=b, window=window)
     pack["window"] = window
