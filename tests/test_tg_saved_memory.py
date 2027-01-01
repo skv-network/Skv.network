@@ -77,10 +77,83 @@ class TestSavedMemoryTick(unittest.TestCase):
             row["saved_memory_hwm"] = 1
             mem.tick(row, fetch, lambda *a: remembered.append(a), place, lambda uid: True)
             self.assertEqual(len(placed), 1)
+            self.assertEqual(placed[0][4], "shot.jpg")
+            self.assertEqual(placed[0][6], "image/jpeg")
+            self.assertEqual(placed[0][8], "telegram_saved")
             self.assertIn("https://drive.google.com/file/d/abc/view", remembered[0][7])
+            self.assertIn("tg://openmessage?user_id=7&message_id=2", remembered[0][6])
             self.assertNotIn("jpg-bytes", remembered[0][4])
         finally:
             mem.store.set_saved_memory_hwm = old
+
+    def test_photo_and_pdf_use_drive_media_kinds(self):
+        import json
+        import shutil
+        from app import drive_files as df
+        from app import telegram_saved_memory as mem_mod
+
+        media_name_mime = mem_mod.media_name_mime
+        self.assertEqual(media_name_mime("photo", "", ""), ("photo.jpg", "image/jpeg"))
+        self.assertEqual(media_name_mime("voice", "", ""), ("voice.ogg", "audio/ogg"))
+        self.assertEqual(media_name_mime("video", "", "video/mp4"), ("video.mp4", "video/mp4"))
+        self.assertEqual(media_name_mime("document", "invoice.pdf", "application/pdf"), ("invoice.pdf", "application/pdf"))
+        self.assertTrue(mem_mod.saved_size_unknown_or_ok(0, 50))
+        self.assertTrue(mem_mod.saved_size_unknown_or_ok(50, 50))
+        self.assertFalse(mem_mod.saved_size_unknown_or_ok(51, 50))
+
+        class VoiceAttr:
+            voice = True
+
+        class VoiceDoc:
+            mime_type = "audio/ogg"
+            attributes = [VoiceAttr()]
+
+        class VoiceMedia:
+            document = VoiceDoc()
+
+        class VoiceMsg:
+            media = VoiceMedia()
+            file = None
+
+        class MessageMediaPhoto:
+            document = None
+
+        class PhotoMsg:
+            media = MessageMediaPhoto()
+            file = None
+
+        self.assertEqual(mem_mod._telegram_file_meta(VoiceMsg()), ("voice", "voice.ogg", "audio/ogg"))
+        self.assertEqual(mem_mod._telegram_file_meta(PhotoMsg()), ("photo", "photo.jpg", "image/jpeg"))
+
+        tmp = tempfile.mkdtemp()
+        old = df.META_BASE
+        df.META_BASE = tmp
+        try:
+            mem = df.MemoryDrive()
+            df.connect_token("ada@example.invalid", "ch", "Line", json.dumps({"access_token": "tok"}), df.MemTokens(), mem)
+            name, mime = media_name_mime("photo", "", "")
+            saved = df.place(
+                "ada@example.invalid", "ch", "Line", b"\xff\xd8photo", name, "tire stack in the yard",
+                mime=mime, client=mem, force_drive=True, summary="tire stack in the yard", tags="telegram_saved",
+            )
+            self.assertTrue(saved["ok"])
+            self.assertEqual(saved["where"], "drive")
+            self.assertEqual(saved["media_kind"], "image")
+            self.assertTrue(saved["stored_in_db"])
+            conn = df._open("ada@example.invalid")[0]
+            try:
+                snip = conn.execute(
+                    "SELECT snippet FROM drive_chunks WHERE drive_file_id=?",
+                    (saved["drive_file_id"],),
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertIn("tire stack in the yard", snip)
+            self.assertIn("telegram_saved", snip)
+            self.assertNotIn("\ufffd", snip)
+        finally:
+            df.META_BASE = old
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_card_and_notes_roundtrip(self):
         from app import telegram_store as store

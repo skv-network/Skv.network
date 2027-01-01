@@ -19,7 +19,46 @@ from app import telegram_store as store
 log = logging.getLogger("skv.tg.saved_memory")
 INTERVAL_S = 180
 MEDIA_KINDS = {"photo", "document", "video", "voice", "audio"}
+_KIND_MIME = {
+    "photo": "image/jpeg",
+    "voice": "audio/ogg",
+    "audio": "audio/mpeg",
+    "video": "video/mp4",
+}
+_KIND_NAME = {
+    "photo": "photo.jpg",
+    "voice": "voice.ogg",
+    "audio": "audio.mp3",
+    "video": "video.mp4",
+}
 _started = False
+
+
+def saved_size_unknown_or_ok(size: int, limit: int) -> bool:
+    """Missing or zero size is unknown and may still be fetched. A known size over the cap stays in Telegram."""
+    try:
+        size = int(size or 0)
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return False
+    return size <= 0 or size <= limit
+
+
+def media_name_mime(kind: str, name: str = "", mime: str = "") -> tuple[str, str]:
+    """Give Drive the same kind it uses for a normal put: photo.jpg is an image, a PDF stays a PDF."""
+    kind = (kind or "").strip().lower()
+    name = (name or "").strip()
+    mime = (mime or "").strip().lower()
+    if kind in _KIND_NAME and (not name or "." not in name):
+        name = _KIND_NAME[kind]
+    if not name:
+        name = "file"
+    if not mime or mime == "application/octet-stream":
+        if name.lower().endswith(".pdf"):
+            mime = "application/pdf"
+        else:
+            mime = _KIND_MIME.get(kind) or "application/octet-stream"
+    return name, mime
 
 
 def message_link(self_id: int, msg_id: int) -> str:
@@ -80,15 +119,19 @@ def _drive_ref_for(row: dict, message: dict, place, drive_connected) -> str:
         return ""
     if len(data) > 50 * 1024 * 1024:
         return ""
+    name, mime = media_name_mime(kind, str(message.get("file_name") or ""), str(message.get("mime") or ""))
+    caption = _shown_text(message)
     try:
         saved = place(
             user_id,
             row.get("chain_id") or "",
             row.get("chain_id") or "",
             data,
-            str(message.get("file_name") or kind or "file"),
-            _shown_text(message),
-            str(message.get("mime") or "application/octet-stream"),
+            name,
+            caption,
+            mime,
+            caption,
+            "telegram_saved",
         )
     except Exception as exc:
         log.info("telegram saved drive skipped: %s", type(exc).__name__)
@@ -164,7 +207,7 @@ def _live_drive_connected(user_id: str) -> bool:
     return bool(drive.connected(user_id))
 
 
-def _live_place(user_id, chain_id, chain_name, data, name, description, mime):
+def _live_place(user_id, chain_id, chain_name, data, name, description, mime, summary="", tags="telegram_saved"):
     from app import drive_files as drive
     from app.routers.drive_http import _client
     client = _client(user_id)
@@ -173,27 +216,61 @@ def _live_place(user_id, chain_id, chain_name, data, name, description, mime):
     return drive.place(
         user_id, chain_id, chain_name or chain_id, data, name or "file", description or "",
         mime=mime or "application/octet-stream", client=client, force_drive=True, tag_line=True,
+        summary=summary or "", tags=tags or "",
     )
+
+
+def _kind_from_media(media) -> str:
+    """Photos use their media class. Voice, video, and audio notes are documents with a mime or attribute."""
+    if media is None:
+        return ""
+    mtype = type(media).__name__.lower()
+    doc = getattr(media, "document", None)
+    mime = str(getattr(doc, "mime_type", None) or "").lower() if doc is not None else ""
+    voice = audio = video = False
+    attrs = (getattr(doc, "attributes", None) or []) if doc is not None else []
+    for attr in attrs:
+        an = type(attr).__name__.lower()
+        if getattr(attr, "voice", False):
+            voice = True
+        if "audio" in an:
+            audio = True
+        if "video" in an:
+            video = True
+    if voice:
+        return "voice"
+    if video or mime.startswith("video/"):
+        return "video"
+    if audio or mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("image/") or "photo" in mtype:
+        return "photo"
+    return "document"
+
+
+def _telegram_file_meta(msg) -> tuple[str, str, str]:
+    """kind, file name, mime from a Telethon message. Photos have no filename."""
+    media = getattr(msg, "media", None)
+    if media is None:
+        return "", "", ""
+    kind = _kind_from_media(media)
+    name = str(getattr(getattr(msg, "file", None), "name", None) or "")
+    mime = ""
+    doc = getattr(media, "document", None)
+    if doc is not None:
+        mime = str(getattr(doc, "mime_type", None) or "")
+        for attr in getattr(doc, "attributes", None) or []:
+            fname = getattr(attr, "file_name", None)
+            if fname:
+                name = str(fname)
+                break
+    name, mime = media_name_mime(kind, name, mime)
+    return kind, name, mime
 
 
 def _pack_live(msg, file_bytes: bytes | None) -> dict:
     from app import telegram_worker as worker
-    kind = ""
-    name = ""
-    media = getattr(msg, "media", None)
-    if media is not None:
-        mtype = type(media).__name__.lower()
-        if "photo" in mtype:
-            kind = "photo"
-        elif "voice" in mtype:
-            kind = "voice"
-        elif "audio" in mtype:
-            kind = "audio"
-        elif "video" in mtype:
-            kind = "video"
-        else:
-            kind = "document"
-        name = str(getattr(getattr(msg, "file", None), "name", None) or kind or "file")
+    kind, name, mime = _telegram_file_meta(msg)
     return {
         "id": int(getattr(msg, "id", 0) or 0),
         "date": worker._iso_date(getattr(msg, "date", None)),
@@ -201,6 +278,7 @@ def _pack_live(msg, file_bytes: bytes | None) -> dict:
         "chat": "saved",
         "media_kind": kind,
         "file_name": name,
+        "mime": mime,
         "file_bytes": file_bytes,
     }
 
@@ -220,8 +298,13 @@ def _live_fetch(row: dict, hwm):
         for msg in batch or []:
             data = None
             kind_media = getattr(msg, "media", None)
-            size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
-            if kind_media is not None and 0 < size <= worker.SAVED_FILE_MAX:
+            raw_size = getattr(getattr(msg, "file", None), "size", None)
+            try:
+                size = int(raw_size) if raw_size else 0
+            except (TypeError, ValueError):
+                size = 0
+            # Unknown size still downloads. A known size over 50 MB stays in Telegram.
+            if kind_media is not None and saved_size_unknown_or_ok(size, worker.SAVED_FILE_MAX):
                 fd, dest = tempfile.mkstemp(prefix="skv-tg-saved-")
                 os.close(fd)
                 try:
