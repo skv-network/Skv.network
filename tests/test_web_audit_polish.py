@@ -166,6 +166,13 @@ def test_profile_signup_and_auth_ux():
 
 
 @pytest.mark.parametrize("page", PUBLIC_PAGES)
+def test_footer_links_glama_card(page):
+    html = _read(page)
+    assert 'href="https://glama.ai/mcp/connectors/network.skv/skv"' in html
+    assert ">Glama</a>" in html
+
+
+@pytest.mark.parametrize("page", PUBLIC_PAGES)
 def test_unified_chrome_footer_holiday_and_copy(page):
     html = _read(page)
     # Dark theme + unified logo
