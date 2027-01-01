@@ -60,9 +60,14 @@ def ensure(conn):
             created_at TEXT NOT NULL,
             last_seen_at TEXT NOT NULL,
             session_id TEXT DEFAULT '',
+            turn_mode TEXT NOT NULL DEFAULT 'full',
             PRIMARY KEY (key_id, id))"""
     )
-    _add(conn, "agents", (("status", "TEXT DEFAULT 'active'"), ("status_note", "TEXT DEFAULT ''")))   # T93-ORIENT, additive
+    _add(conn, "agents", (
+        ("status", "TEXT DEFAULT 'active'"),
+        ("status_note", "TEXT DEFAULT ''"),
+        ("turn_mode", "TEXT NOT NULL DEFAULT 'full'"),
+    ))   # T93-ORIENT + worker turn_mode, additive
     conn.execute(
         """CREATE TABLE IF NOT EXISTS step_zero_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

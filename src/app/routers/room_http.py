@@ -1,5 +1,5 @@
 """HTTP file_claim / file_check / file_release. The client actor id is not accepted."""
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/v7", tags=["room"])
@@ -24,6 +24,10 @@ class IdentifyBody(BaseModel):
     client_hint: str = ""
     session_id: str = ""
     agent_token: str = ""
+
+
+class AgentModeBody(BaseModel):
+    turn_mode: str = "full"
 
 
 class RoomTurnBody(BaseModel):
@@ -102,6 +106,61 @@ def http_identify(req: IdentifyBody, authorization: str = Header(None)):
             )
         except ValueError as e:
             raise HTTPException(422, str(e))
+    finally:
+        conn.close()
+
+
+def _require_owner_session(request: Request) -> None:
+    """Owner session key ONLY — agent keys (sk_*) always receive HTTP 403."""
+    from app.routers.vault_router import _key_kind
+    if _key_kind(request) != "session":
+        raise HTTPException(403, "Owner session required")
+
+
+@router.post("/room/agents/{agent_id}/mode")
+def http_set_agent_mode(
+    agent_id: str,
+    req: AgentModeBody,
+    request: Request,
+    authorization: str = Header(None),
+):
+    """Owner-only setter for agents.turn_mode ('full' or 'worker')."""
+    from app.room.bridge import open_account
+    from app.worker_turn import set_agent_turn_mode
+    info = _info(authorization)
+    _require_owner_session(request)
+    conn = open_account(info)
+    try:
+        try:
+            return set_agent_turn_mode(
+                conn,
+                agent_id,
+                req.turn_mode,
+                key_id=str(info.get("key_id") or ""),
+                chain_id=str(info.get("chain_id") or ""),
+            )
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+    finally:
+        conn.close()
+
+
+@router.get("/room/agent/mode")
+def http_get_agent_mode(agent_token: str = "", authorization: str = Header(None)):
+    """Read-only server decision of worker mode for remote MCP callers."""
+    from app.room.bridge import open_account
+    from app.worker_turn import resolve_worker
+    info = _info(authorization)
+    conn = open_account(info)
+    try:
+        w = resolve_worker(agent_token=agent_token or "", info=info, conn=conn)
+        return {
+            "is_worker": bool(w.get("is_worker")),
+            "actor_id": str(w.get("actor_id") or ""),
+            "turn_mode": str(w.get("turn_mode") or "full"),
+        }
     finally:
         conn.close()
 
