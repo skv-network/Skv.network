@@ -29,3 +29,4 @@ hnswlib
 bcrypt>=4.0.0
 telethon==1.37.0
 PySocks==1.7.1
+python-socks[asyncio]==3.2.2

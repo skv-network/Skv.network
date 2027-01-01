@@ -1,0 +1,9 @@
+FROM skv-network:v8.4
+# T182: v8.4 was built before telethon/PySocks landed in requirements.
+# Worker parses the proxy with PySocks (`import socks`). Telethon 1.37
+# takes that tuple. python-socks[asyncio] is the second library the
+# live ModuleNotFoundError named.
+RUN pip install --no-cache-dir \
+    'telethon==1.37.0' \
+    'PySocks==1.7.1' \
+    'python-socks[asyncio]==3.2.2'
