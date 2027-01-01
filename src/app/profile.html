@@ -1033,6 +1033,11 @@
                         <button type="button" class="btn btn-primary btn-small" id="btn-tg-edit" onclick="tgEditChats()" hidden>Edit chats</button>
                         <button type="button" class="btn btn-secondary btn-small" id="btn-tg-revoke" onclick="tgRevoke()" hidden>Revoke</button>
                     </div>
+                    <label id="tg-saved-wrap" style="display:none;gap:8px;align-items:flex-start;font-size:13px;color:#e6edf3;margin:0 0 8px">
+                        <input type="checkbox" id="tg-allow-saved" onchange="tgToggleSaved(this)" checked>
+                        Saved Messages
+                    </label>
+                    <p id="tg-saved-note" style="color:#8b949e;font-size:13px;margin:0 0 8px">On by default. Agents can read Saved Messages and prepare drafts there, including a file up to 50 MB. Sending still needs your confirmation.</p>
                     <label id="tg-new-wrap" style="display:none;gap:8px;align-items:flex-start;font-size:13px;color:#e6edf3;margin:0 0 8px">
                         <input type="checkbox" id="tg-include-new" onchange="tgToggleNew(this)">
                         Include new chats automatically
@@ -1717,15 +1722,18 @@
             const editBtn = document.getElementById('btn-tg-edit');
             const revBtn = document.getElementById('btn-tg-revoke');
             const wrap = document.getElementById('tg-new-wrap');
+            const savedWrap = document.getElementById('tg-saved-wrap');
             if (connectBtn) connectBtn.hidden = on;
             if (editBtn) editBtn.hidden = !on;
             if (revBtn) revBtn.hidden = !on;
             if (wrap) wrap.style.display = on ? 'flex' : 'none';
+            if (savedWrap) savedWrap.style.display = on ? 'flex' : 'none';
         }
         async function loadTelegramPanel() {
             const statusEl = document.getElementById('tg-status');
             const countEl = document.getElementById('tg-count');
             const box = document.getElementById('tg-include-new');
+            const savedBox = document.getElementById('tg-allow-saved');
             try {
                 const st = await apiCall('/api/v7/telegram/status?conn_id=telegram_personal');
                 const active = st.status === 'active';
@@ -1737,6 +1745,7 @@
                 }
                 if (countEl) countEl.textContent = active ? ('Selected chats: ' + n) : '';
                 if (box) box.checked = !!st.include_new_chats;
+                if (savedBox) savedBox.checked = st.allow_saved_messages !== false;
                 tgShowConnected(active);
             } catch (err) {
                 if (statusEl) statusEl.textContent = 'Not connected';
@@ -1764,6 +1773,20 @@
                 showAlert('profile', 'error', 'No setup link was returned. Telegram may already be connected.');
             } catch (err) {
                 showAlert('profile', 'error', err.message || 'Could not start Telegram setup.');
+            }
+        }
+        async function tgToggleSaved(box) {
+            const on = !!box.checked;
+            if (!on && !window.confirm('Turn off Saved Messages for agents? They will not read or draft there until you turn it back on.')) {
+                box.checked = true;
+                return;
+            }
+            try {
+                await apiCall('/api/v7/telegram/saved-messages', 'POST', { conn_id: 'telegram_personal', enabled: on });
+                showAlert('profile', 'success', on ? 'Saved Messages is on for agents.' : 'Saved Messages is off for agents.');
+            } catch (err) {
+                box.checked = !on;
+                showAlert('profile', 'error', err.message || 'Could not save the Saved Messages setting.');
             }
         }
         async function tgToggleNew(box) {

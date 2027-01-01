@@ -70,6 +70,11 @@ class TestTgSelectChats(unittest.TestCase):
         self.assertIn("Chats added to that folder later are not included.", html)
         self.assertIn("/api/v7/telegram/new-chats", html)
         self.assertIn("Include chats created after this moment?", html)
+        self.assertIn('id="tg-allow-saved"', html)
+        self.assertIn("Saved Messages", html)
+        self.assertIn("On by default. Agents can read Saved Messages", html)
+        self.assertIn("/api/v7/telegram/saved-messages", html)
+        self.assertIn("Turn off Saved Messages for agents?", html)
 
     def test_new_chat_needs_a_time_after_the_opt_in(self):
         from datetime import datetime, timezone

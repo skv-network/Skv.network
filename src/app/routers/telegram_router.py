@@ -121,7 +121,7 @@ def render_telegram_setup_html(token: str, info: dict) -> HTMLResponse:
     <b>Informed Consent (v0.1):</b>
     <ol>
       <li>SKV connects as an additional device <b>SKV Assistant</b> via MTProto.</li>
-      <li>Access is restricted <b>only</b> to chats/folders you explicitly select, strictly on-demand (no background sync to long-term memory).</li>
+      <li>Access is restricted to chats you select, plus Saved Messages unless you turn that off in your profile. Reads are on demand and are not stored in long-term memory.</li>
       <li>AI agents <b>cannot send messages</b> — they only create drafts requiring your manual confirmation.</li>
       <li>You can immediately revoke the session via <b>Revoke</b> in SKV or <i>Telegram → Settings → Devices</i>.</li>
     </ol>
@@ -142,7 +142,7 @@ def render_telegram_setup_html(token: str, info: dict) -> HTMLResponse:
 </div>
 <div id="step4" class="hidden">
   <h3>Select Allowed Chats (Default: None)</h3>
-  <p class="muted">System chats (777000, @BotFather, banks/auth bots, Saved Messages) are permanently blocked. Access is only to chats you select.</p>
+  <p class="muted">System chats (777000, @BotFather, banks and auth bots) stay blocked. Saved Messages is available to agents unless you turn it off in your profile.</p>
   <div class="tools">
     <button type="button" class="sec" id="btnAll">Select all</button>
     <button type="button" class="sec" id="btnClear">Clear</button>
@@ -388,11 +388,18 @@ async def tg_confirm_page(confirm_token: str):
         )
     nonce = _issue_confirm_nonce(confirm_token)
     quota = antifraud.get_trust_tier(draft["owner_id"], draft["tg_user_id_hash"])
+    peer_code = "" if draft.get("saved") else f" (<code>{draft['peer_id']}</code>)"
+    file_line = ""
+    if draft.get("file_ref"):
+        file_line = (
+            f"<p>File: <b>{html.escape(draft.get('file_name') or 'attachment')}</b>. "
+            "It is sent only if you confirm. Limit 50 MB.</p>"
+        )
     body = (
         f"<h2>Confirm Telegram Message</h2>"
-        f"<p>Recipient: <b>{html.escape(draft['peer_title'] or str(draft['peer_id']))}</b> "
-        f"(<code>{draft['peer_id']}</code>)</p>"
+        f"<p>Recipient: <b>{html.escape(draft['peer_title'] or str(draft['peer_id']))}</b>{peer_code}</p>"
         f"<p class='muted'>Tier: {html.escape(quota['trust_tier'])} · Remaining today: {quota['remaining_24h']}/{quota['daily_limit']}</p>"
+        f"{file_line}"
         f"<div class='msg'>{html.escape(draft['text'])}</div>"
         f"<input type='hidden' id='cn' value='{html.escape(nonce)}'>"
         f"<button id='btnSend'>Send Message</button>"
@@ -471,6 +478,26 @@ async def tg_api_status(request: Request, conn_id: str = "telegram_personal"):
 class NewChatsReq(BaseModel):
     conn_id: str = "telegram_personal"
     enabled: bool = False
+
+
+class SavedMessagesReq(BaseModel):
+    conn_id: str = "telegram_personal"
+    enabled: bool = True
+
+
+@router.post("/api/v7/telegram/saved-messages")
+async def tg_api_saved_messages(req: SavedMessagesReq, request: Request):
+    """Owner session only. On by default. Off stops agent reads and drafts to Saved Messages."""
+    _need()
+    proof = verify_human_actor(request)
+    store.require_allowlisted(proof.owner_id)
+    chain, tg = _resolved_tg(proof.owner_id, request, req.conn_id)
+    if not tg:
+        raise HTTPException(404, "Telegram connection is not configured")
+    try:
+        return store.set_allow_saved_messages(proof.owner_id, chain, req.conn_id, bool(req.enabled))
+    except Exception as exc:
+        raise _map_tg_error(exc)
 
 
 @router.post("/api/v7/telegram/new-chats")

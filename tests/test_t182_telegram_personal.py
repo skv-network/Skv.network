@@ -169,6 +169,8 @@ class FakeTelethonClient:
             raw = getattr(peer_id, "chat_id", None)
         if raw is None:
             raw = getattr(peer_id, "channel_id", None)
+        if raw is None and (peer_id == "self" or type(peer_id).__name__ == "InputPeerSelf"):
+            raw = FakeTelethonClient.self_user_id
         if raw is None:
             raw = int(peer_id)
         return list(FakeTelethonClient.messages_by_peer.get(int(raw), []))[:limit]

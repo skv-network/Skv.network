@@ -10,9 +10,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import os
+import socket
+import tempfile
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -33,6 +38,9 @@ READ_DEFAULT_DAYS = 7
 READ_MAX_CHARS = 6000
 READ_LIMIT_PER_MIN = 15
 READ_LIMIT_PER_HR = 120
+SAVED_PEER_ID = 0
+SAVED_FILE_MAX = 50 * 1024 * 1024
+SAVED_ALIASES = frozenset({"saved messages", "избранное", "saved", "me", "self"})
 
 
 class ProxyUnavailableError(RuntimeError):
@@ -402,9 +410,166 @@ def build_input_peer(chat: dict):
     return username or None
 
 
+def is_saved_alias(value) -> bool:
+    """Exact chat names that mean Saved Messages. Not a substring match."""
+    if value is None or isinstance(value, bool) or isinstance(value, int):
+        return False
+    text = str(value).strip()
+    if text.startswith("@"):
+        text = text[1:]
+    return text.casefold() in SAVED_ALIASES
+
+
+def saved_public_chat() -> dict:
+    return {
+        "peer_id": "self",
+        "peer_type": "saved",
+        "peer_title": "Saved Messages",
+        "peer_username": "",
+        "allow_read": True,
+        "allow_draft": True,
+        "saved": True,
+    }
+
+
+def saved_input_peer():
+    """Real InputPeerSelf when Telethon is installed. Tests without it use the string 'self'."""
+    try:
+        from telethon.tl.types import InputPeerSelf
+        return InputPeerSelf()
+    except ImportError:
+        return "self"
+
+
+def saved_messages_enabled(tg_conn: dict | None) -> bool:
+    if not tg_conn:
+        return False
+    return bool(int(tg_conn.get("allow_saved_messages", 1) or 0))
+
+
+def _require_saved(user_id: str, chain_id: str, conn_id: str) -> dict:
+    tg = store.get_tg_connection(user_id, chain_id, conn_id)
+    if not saved_messages_enabled(tg):
+        raise guard.PeerDeniedError("Saved Messages is turned off")
+    return saved_public_chat()
+
+
+def _public_ip(ip: ipaddress._BaseAddress) -> bool:
+    return not (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+        or ip.is_multicast or ip.is_unspecified
+    )
+
+
+def assert_public_url(url: str) -> str:
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("file URL must be http or https")
+    host = parsed.hostname.strip("[]").lower()
+    if host in {"localhost"} or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError("file URL must be a public host")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not _public_ip(ip):
+        raise ValueError("file URL must be a public host")
+    return url.strip()
+
+
+def _blocked_local(real: str) -> bool:
+    key = os.path.realpath(vault.KEY_FILE)
+    blocked = [os.path.dirname(key), "/run/skv_vault", "/data/skv"]
+    if real == key:
+        return True
+    for prefix in blocked:
+        prefix = os.path.realpath(prefix) if os.path.exists(prefix) else prefix
+        if prefix and (real == prefix or real.startswith(prefix.rstrip("/") + "/")):
+            return True
+    base = os.path.basename(real)
+    return base == ".env" or base.startswith(".env.")
+
+
+def describe_attachment(ref: str) -> dict:
+    """Validate a Saved Messages file. URLs are not downloaded here."""
+    ref = (ref or "").strip()
+    if not ref:
+        raise ValueError("file is empty")
+    if ref.startswith(("http://", "https://")):
+        url = assert_public_url(ref)
+        name = os.path.basename(urllib.parse.urlparse(url).path) or "file"
+        return {"kind": "url", "name": name[:120], "ref": url}
+    if not os.path.isabs(ref):
+        raise ValueError("file path must be absolute")
+    real = os.path.realpath(ref)
+    if _blocked_local(real):
+        raise ValueError("file path is not allowed")
+    if not os.path.isfile(real):
+        raise ValueError("file not found")
+    size = os.path.getsize(real)
+    if size <= 0 or size > SAVED_FILE_MAX:
+        raise ValueError("file must be between 1 byte and 50 MB")
+    return {"kind": "path", "name": os.path.basename(real)[:120], "ref": real, "size": size}
+
+
+def materialize_attachment(ref: str) -> tuple[str, Callable[[], None]]:
+    """Local path, or a temp download. Caller must run the cleanup."""
+    meta = describe_attachment(ref)
+    if meta["kind"] == "path":
+        return meta["ref"], (lambda: None)
+    url = meta["ref"]
+    host = urllib.parse.urlparse(url).hostname
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise ValueError("file URL host did not resolve") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not _public_ip(ip):
+            raise ValueError("file URL must be a public host")
+
+    class _PublicRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            assert_public_url(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_PublicRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": "SKV-Telegram/1.0"})
+    fd, dest = tempfile.mkstemp(prefix="skv-tg-file-")
+    os.close(fd)
+
+    def _cleanup() -> None:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+
+    try:
+        with opener.open(request, timeout=30) as resp, open(dest, "wb") as out:
+            total = 0
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > SAVED_FILE_MAX:
+                    raise ValueError("file is larger than 50 MB")
+                out.write(chunk)
+        if total <= 0:
+            raise ValueError("file is empty")
+    except Exception:
+        _cleanup()
+        raise
+    return dest, _cleanup
+
+
 def _pick_chat(user_id: str, chain_id: str, conn_id: str, payload: dict):
-    """One allowlisted chat from peer_id or from a title / @username."""
+    """One allowlisted chat, or Saved Messages, from peer_id or a title / @username."""
     raw_peer = payload.get("peer_id") if isinstance(payload, dict) else None
+    raw_chat = (payload or {}).get("chat") if isinstance(payload, dict) else None
+    numeric_peer = raw_peer is not None and str(raw_peer).strip().lstrip("-").isdigit() and not is_saved_alias(raw_peer)
+    if not numeric_peer and (is_saved_alias(raw_peer) or is_saved_alias(raw_chat)):
+        return _require_saved(user_id, chain_id, conn_id), None
     if raw_peer is not None and str(raw_peer).strip() != "":
         peer_id = int(raw_peer)
         chat = store.get_allowed_chat(user_id, chain_id, conn_id, peer_id)
@@ -446,6 +611,9 @@ def _search_targets(user_id: str, chain_id: str, conn_id: str, chats_filter):
         raise ValueError("chats filter accepts at most 8 chats; omit it to search the allowlist")
     picked = []
     for item in items:
+        if is_saved_alias(item):
+            picked.append(_require_saved(user_id, chain_id, conn_id))
+            continue
         text = str(item).strip()
         if text.lstrip("-").isdigit():
             peer_id = int(text)
@@ -1097,15 +1265,20 @@ async def confirm_and_send_draft_async(
             )
         raise ValueError("Telegram connection is not active")
 
-    # Re-check whitelist & DENY_LIST before send
-    chat = store.get_allowed_chat(draft["owner_id"], draft["chain_id"], draft["conn_id"], draft["peer_id"])
-    if not chat or not chat["allow_draft"]:
-        raise guard.PeerNotWhitelistedError(f"Peer {draft['peer_id']} is not whitelisted for drafts")
-    denied, reason = guard.is_denied_peer(
-        {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
-    )
-    if denied:
-        raise guard.PeerDeniedError(f"Peer {chat['peer_id']} is denied ({reason})")
+    saved = bool(draft.get("saved"))
+    if saved:
+        if not saved_messages_enabled(tg_conn):
+            raise guard.PeerDeniedError("Saved Messages is turned off")
+    else:
+        # Re-check whitelist & DENY_LIST before send
+        chat = store.get_allowed_chat(draft["owner_id"], draft["chain_id"], draft["conn_id"], draft["peer_id"])
+        if not chat or not chat["allow_draft"]:
+            raise guard.PeerNotWhitelistedError(f"Peer {draft['peer_id']} is not whitelisted for drafts")
+        denied, reason = guard.is_denied_peer(
+            {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
+        )
+        if denied:
+            raise guard.PeerDeniedError(f"Peer {chat['peer_id']} is denied ({reason})")
 
     # Re-run antifraud preflight right before sending
     antifraud.check_preflight(
@@ -1125,8 +1298,16 @@ async def confirm_and_send_draft_async(
 
     # Send via ephemeral MTProto client
     async def _do_send(client):
+        peer = saved_input_peer() if saved else draft["peer_id"]
+        ref = str(draft.get("file_ref") or "")
+        if ref:
+            local, cleanup = materialize_attachment(ref)
+            try:
+                return await client.send_file(peer, local, caption=draft["text"] or None)
+            finally:
+                cleanup()
         return await client.send_message(
-            draft["peer_id"],
+            peer,
             draft["text"],
             reply_to=draft["reply_to_msg_id"],
         )
@@ -1251,23 +1432,29 @@ async def _read_messages_async(
     peer_id: int,
     limit: int,
     days: int,
+    saved: bool = False,
 ) -> dict:
-    # 1. Absolute DENY_LIST check
-    denied, reason = guard.is_denied_peer({"peer_id": peer_id})
-    if denied:
-        raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
+    if saved:
+        if not saved_messages_enabled(tg_conn):
+            raise guard.PeerDeniedError("Saved Messages is turned off")
+        chat = saved_public_chat()
+    else:
+        # 1. Absolute DENY_LIST check
+        denied, reason = guard.is_denied_peer({"peer_id": peer_id})
+        if denied:
+            raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
 
-    # 2. Whitelist check (Default-Deny). A future chat is admitted only after an explicit opt-in.
-    chat = store.get_allowed_chat(owner_id, chain_id, conn_id, peer_id)
-    if not chat or not chat["allow_read"]:
-        chat = await _admit_new_chat(owner_id, chain_id, conn_id, tg_conn, peer_id)
-    if not chat or not chat["allow_read"]:
-        raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not in the user's allowed Telegram chats")
-    denied2, reason2 = guard.is_denied_peer(
-        {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
-    )
-    if denied2:
-        raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason2})")
+        # 2. Whitelist check (Default-Deny). A future chat is admitted only after an explicit opt-in.
+        chat = store.get_allowed_chat(owner_id, chain_id, conn_id, peer_id)
+        if not chat or not chat["allow_read"]:
+            chat = await _admit_new_chat(owner_id, chain_id, conn_id, tg_conn, peer_id)
+        if not chat or not chat["allow_read"]:
+            raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not in the user's allowed Telegram chats")
+        denied2, reason2 = guard.is_denied_peer(
+            {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
+        )
+        if denied2:
+            raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason2})")
 
     # 3. Read rate limit
     _check_read_rate_limit(owner_id, chain_id, tg_conn["tg_user_id_hash"])
@@ -1279,8 +1466,10 @@ async def _read_messages_async(
     async def _fetch(client):
         me = await client.get_me()
         self_id = int(getattr(me, "id", 0))
-        if peer_id == self_id:
-            raise guard.PeerDeniedError("Saved Messages (self chat) is strictly denied")
+        if saved or peer_id == self_id:
+            if not saved_messages_enabled(tg_conn):
+                raise guard.PeerDeniedError("Saved Messages is turned off")
+            return await client.get_messages(saved_input_peer(), limit=eff_limit)
         peer = await resolve_input_peer(client, chat, owner_id, chain_id, conn_id)
         return await client.get_messages(peer, limit=eff_limit)
 
@@ -1319,7 +1508,7 @@ async def _read_messages_async(
             ts_str = str(m_date or "")
 
         env = guard.wrap_untrusted_message(
-            peer_id=peer_id,
+            peer_id="self" if saved else peer_id,
             msg_id=mid,
             sender=str(sender),
             ts=ts_str,
@@ -1338,7 +1527,7 @@ async def _read_messages_async(
     )
     return {
         "ok": True,
-        "peer_id": peer_id,
+        "peer_id": "self" if saved else peer_id,
         "peer_title": chat["peer_title"],
         "count": len(envelopes),
         "truncated": truncated,
@@ -1405,8 +1594,13 @@ def _sender_label(msg: Any, users_by_id: dict, chats_by_id: dict, title: str) ->
 
 def _search_hit(msg: Any, chat: dict, users_by_id: dict, chats_by_id: dict) -> dict:
     title = str(chat.get("peer_title") or "")
+    raw_peer = chat.get("peer_id")
+    try:
+        peer_out = int(raw_peer)
+    except (TypeError, ValueError):
+        peer_out = raw_peer
     return {
-        "peer_id": int(chat["peer_id"]),
+        "peer_id": peer_out,
         "title": title,
         "date": _iso_date(msg.get("date") if isinstance(msg, dict) else getattr(msg, "date", None)),
         "sender": _sender_label(msg, users_by_id, chats_by_id, title),
@@ -1425,12 +1619,27 @@ async def _search_messages_async(
     scoped: bool,
 ) -> dict:
     allowed = [c for c in targets if c.get("allow_read")]
-    by_id = {int(c["peer_id"]): c for c in allowed}
+    by_id = {int(c["peer_id"]): c for c in allowed if not c.get("saved")}
     _check_read_rate_limit(owner_id, chain_id, tg_conn["tg_user_id_hash"])
+
+    async def _collect_saved(client: Any, hits: list[dict]) -> None:
+        peer = saved_input_peer()
+        batch = await client.get_messages(peer, limit=limit, search=query)
+        chat = saved_public_chat()
+        for msg in batch or []:
+            hits.append(_search_hit(msg, chat, {}, {}))
+            if len(hits) >= limit:
+                break
 
     async def _run(client: Any) -> list[dict]:
         hits: list[dict] = []
         if not scoped:
+            if saved_messages_enabled(tg_conn):
+                await _collect_saved(client, hits)
+            if len(hits) >= limit:
+                return hits
+            me = await client.get_me()
+            self_id = int(getattr(me, "id", 0) or 0)
             from telethon.tl.functions.messages import SearchGlobalRequest
             from telethon.tl.types import InputMessagesFilterEmpty, InputPeerEmpty
             res = await client(SearchGlobalRequest(
@@ -1447,6 +1656,8 @@ async def _search_messages_async(
             chats = {int(c.id): c for c in (getattr(res, "chats", None) or []) if getattr(c, "id", None) is not None}
             for msg in getattr(res, "messages", None) or []:
                 pid = _message_peer_id(msg)
+                if pid is not None and pid == self_id:
+                    continue
                 chat = by_id.get(pid) if pid is not None else None
                 if not chat:
                     continue
@@ -1457,6 +1668,9 @@ async def _search_messages_async(
         for chat in allowed:
             if len(hits) >= limit:
                 break
+            if chat.get("saved"):
+                await _collect_saved(client, hits)
+                continue
             peer = await resolve_input_peer(client, chat, owner_id, chain_id, conn_id)
             batch = await client.get_messages(peer, limit=limit, search=query)
             for msg in batch or []:
@@ -1513,6 +1727,7 @@ def dispatch_connection_call(
             "whitelisted_count": len(store.list_allowed_chats(user_id, chain_id, conn_id)),
             "include_new_chats": bool(tg_conn.get("include_new_chats")),
             "include_new_since": tg_conn.get("include_new_since") or "",
+            "allow_saved_messages": saved_messages_enabled(tg_conn),
             "trust_tier": quota["trust_tier"],
             "daily_limit": quota["daily_limit"],
             "sent_24h": quota["sent_24h"],
@@ -1525,8 +1740,10 @@ def dispatch_connection_call(
         raise ValueError("Telegram connection has been revoked; reconnect via /v/setup/<token>")
 
     if p == "/chats":
-        chats = store.list_allowed_chats(user_id, chain_id, conn_id)
-        return {"ok": True, "connection": conn_id, "chats": [store.public_chat(c) for c in chats]}
+        chats = [store.public_chat(c) for c in store.list_allowed_chats(user_id, chain_id, conn_id)]
+        if saved_messages_enabled(tg_conn):
+            chats.insert(0, saved_public_chat())
+        return {"ok": True, "connection": conn_id, "chats": chats}
 
     payload = {}
     if body:
@@ -1541,15 +1758,17 @@ def dispatch_connection_call(
         chat_row, candidates = _pick_chat(user_id, chain_id, conn_id, payload)
         if candidates is not None:
             return {"ok": False, "match": "ambiguous" if candidates else "none", "candidates": [store.public_chat(c) for c in candidates]}
+        saved = bool(chat_row.get("saved"))
         return _run_coro(
             _read_messages_async(
                 user_id,
                 chain_id,
                 conn_id,
                 tg_conn,
-                int(chat_row["peer_id"]),
+                SAVED_PEER_ID if saved else int(chat_row["peer_id"]),
                 int(payload.get("limit") or READ_DEFAULT_LIMIT),
                 int(payload.get("days") or READ_DEFAULT_DAYS),
+                saved=saved,
             )
         )
 
@@ -1576,28 +1795,47 @@ def dispatch_connection_call(
             )
         if tg_conn["status"] != "active":
             raise ValueError(f"Telegram connection is {tg_conn['status']}")
-        if payload.get("peer_id") is None:
-            raise ValueError("peer_id is required")
-        peer_id = int(payload["peer_id"])
+        raw_peer = payload.get("peer_id")
+        named = payload.get("chat")
+        numeric_peer = raw_peer is not None and str(raw_peer).strip().lstrip("-").isdigit()
+        saved = is_saved_alias(raw_peer) or (not numeric_peer and is_saved_alias(named))
+        file_ref = str(payload.get("file") or "").strip()
+        file_meta = describe_attachment(file_ref) if file_ref else None
         text = str(payload.get("text") or "").strip()
-        if not text or len(text) > 2000:
+        if file_meta and not saved:
+            raise ValueError("files can be drafted to Saved Messages only")
+        if not text and not file_meta:
+            raise ValueError("text or file is required")
+        if len(text) > 2000:
             raise ValueError("Draft text must be 1..2000 characters")
         reply_to = payload.get("reply_to_msg_id")
 
-        # 1. DENY_LIST > ALLOW
-        denied, reason = guard.is_denied_peer({"peer_id": peer_id})
-        if denied:
-            raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
+        if saved:
+            if not saved_messages_enabled(tg_conn):
+                raise guard.PeerDeniedError("Saved Messages is turned off")
+            peer_id = SAVED_PEER_ID
+            peer_title = "Saved Messages"
+            is_existing = True
+        else:
+            if not numeric_peer:
+                raise ValueError("peer_id is required")
+            peer_id = int(raw_peer)
+            # 1. DENY_LIST > ALLOW
+            denied, reason = guard.is_denied_peer({"peer_id": peer_id})
+            if denied:
+                raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
 
-        # 2. Whitelist check
-        chat = store.get_allowed_chat(user_id, chain_id, conn_id, peer_id)
-        if not chat or not chat["allow_draft"]:
-            raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not whitelisted for drafts")
-        denied2, reason2 = guard.is_denied_peer(
-            {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
-        )
-        if denied2:
-            raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason2})")
+            # 2. Whitelist check
+            chat = store.get_allowed_chat(user_id, chain_id, conn_id, peer_id)
+            if not chat or not chat["allow_draft"]:
+                raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not whitelisted for drafts")
+            denied2, reason2 = guard.is_denied_peer(
+                {"peer_id": chat["peer_id"], "title": chat["peer_title"], "username": chat["peer_username"]}
+            )
+            if denied2:
+                raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason2})")
+            peer_title = chat["peer_title"]
+            is_existing = bool(chat["is_existing_contact"])
 
         # 3. Antifraud preflight
         pre = antifraud.check_preflight(
@@ -1606,7 +1844,7 @@ def dispatch_connection_call(
             conn_id=conn_id,
             tg_user_id_hash=tg_conn["tg_user_id_hash"],
             peer_id=peer_id,
-            is_existing_contact=chat["is_existing_contact"],
+            is_existing_contact=is_existing,
             text=text,
             phase="draft",
         )
@@ -1618,9 +1856,11 @@ def dispatch_connection_call(
             conn_id=conn_id,
             tg_user_id_hash=tg_conn["tg_user_id_hash"],
             peer_id=peer_id,
-            peer_title=chat["peer_title"],
-            is_stranger=not chat["is_existing_contact"],
+            peer_title=peer_title,
+            is_stranger=not is_existing,
             text=text,
+            file_name=(file_meta or {}).get("name") or "",
+            file_ref=(file_meta or {}).get("ref") or "",
             norm_sha256=pre["norm_sha256"],
             shingle_sig=pre["shingle_sig"],
             reply_to_msg_id=int(reply_to) if reply_to is not None else None,

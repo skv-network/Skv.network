@@ -88,6 +88,10 @@ def ensure_schema(c) -> None:
         c.execute(
             "ALTER TABLE tg_connections ADD COLUMN include_new_since TEXT NOT NULL DEFAULT ''"
         )
+    if "allow_saved_messages" not in cols:
+        c.execute(
+            "ALTER TABLE tg_connections ADD COLUMN allow_saved_messages INTEGER NOT NULL DEFAULT 1"
+        )
     c.execute("""CREATE TABLE IF NOT EXISTS tg_allowed_chats (
         owner_id            TEXT NOT NULL,
         chain_id            TEXT NOT NULL,
@@ -131,6 +135,11 @@ def ensure_schema(c) -> None:
         sent_at             INTEGER,
         tg_msg_id           INTEGER
     )""")
+    draft_cols = {row[1] for row in c.execute("PRAGMA table_info(tg_drafts)")}
+    if "file_name" not in draft_cols:
+        c.execute("ALTER TABLE tg_drafts ADD COLUMN file_name TEXT NOT NULL DEFAULT ''")
+    if "file_ref" not in draft_cols:
+        c.execute("ALTER TABLE tg_drafts ADD COLUMN file_ref TEXT NOT NULL DEFAULT ''")
     c.execute("CREATE INDEX IF NOT EXISTS ix_tg_drafts_owner_status ON tg_drafts(owner_id, chain_id, status, expires_at)")
     c.execute("CREATE INDEX IF NOT EXISTS ix_tg_drafts_uid_window ON tg_drafts(tg_user_id_hash, created_at)")
     c.execute("""CREATE TABLE IF NOT EXISTS tg_audit_log (
@@ -357,7 +366,7 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
             "SELECT owner_id, chain_id, conn_id, tg_user_id_hash, tg_username_hint, vault_secret_name, "
             "device_model, proxy_profile, consent_version, consent_at, consent_ip_hash, status, "
             "frozen_reason, frozen_at, revoked_at, created_at, updated_at, "
-            "include_new_chats, include_new_since "
+            "include_new_chats, include_new_since, allow_saved_messages "
             "FROM tg_connections WHERE owner_id=? AND chain_id=? AND conn_id=?",
             (owner_id, chain_id or "", conn_id),
         ).fetchone()
@@ -385,6 +394,7 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
         "updated_at": row[16],
         "include_new_chats": int(row[17] or 0),
         "include_new_since": row[18] or "",
+        "allow_saved_messages": int(row[19] if row[19] is not None else 1),
     }
 
 
@@ -431,6 +441,29 @@ def set_include_new_chats(owner_id: str, chain_id: str, conn_id: str, enabled: b
     finally:
         c.close()
     return {"ok": True, "include_new_chats": bool(enabled), "include_new_since": since if enabled else (row[1] or "")}
+
+
+def set_allow_saved_messages(owner_id: str, chain_id: str, conn_id: str, enabled: bool) -> dict:
+    """Saved Messages is on until the owner turns it off. Sending still needs confirmation."""
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        row = c.execute(
+            "SELECT allow_saved_messages FROM tg_connections "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (owner_id, chain_id or "", conn_id),
+        ).fetchone()
+        if not row:
+            raise KeyError("Telegram connection is not configured")
+        c.execute(
+            "UPDATE tg_connections SET allow_saved_messages=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (1 if enabled else 0, owner_id, chain_id or "", conn_id),
+        )
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True, "allow_saved_messages": bool(enabled)}
 
 
 def insert_allowed_chat(
@@ -732,6 +765,8 @@ def create_draft(
     shingle_sig: list[int],
     reply_to_msg_id: int | None = None,
     created_by_agent: str = "",
+    file_name: str = "",
+    file_ref: str = "",
     now: int | None = None,
 ) -> dict:
     ts = int(now if now is not None else time.time())
@@ -749,14 +784,15 @@ def create_draft(
             "INSERT INTO tg_drafts "
             "(draft_id, owner_id, chain_id, conn_id, tg_user_id_hash, peer_id, peer_title, is_stranger, "
             "reply_to_msg_id, text_nonce, text_ct, norm_sha256, shingle_sig, confirm_token_hash, "
-            "status, created_by_agent, created_at, expires_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_confirm',?,?,?)",
+            "status, created_by_agent, created_at, expires_at, file_name, file_ref) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_confirm',?,?,?,?,?)",
             (
                 draft_id, owner_id, chain_id or "", conn_id, tg_user_id_hash,
                 int(peer_id), (peer_title or "")[:120], 1 if is_stranger else 0,
                 int(reply_to_msg_id) if reply_to_msg_id is not None else None,
                 nonce, ct, norm_sha256, sig_json, _th(confirm_token),
                 (created_by_agent or "")[:80], ts, expires_at,
+                (file_name or "")[:120], file_ref or "",
             ),
         )
         audit(
@@ -785,15 +821,20 @@ def create_draft(
         "confirm_url": confirm_url,
         "next": "Show confirm_url to the user. The message will NOT be sent until the user clicks Send on the confirmation page.",
     }
+    if file_name:
+        meta["file_name"] = file_name
     notify_draft_ready(owner_id, meta)
     return meta
 
 
 def _decrypt_draft_row(row) -> dict:
-    draft_id, owner_id, chain_id, conn_id, uid_hash, peer_id, peer_title, is_stranger, reply_to, nonce, ct, norm_h, sig, status, created_at, expires_at, confirmed_via, sent_at, tg_msg_id = row
+    draft_id, owner_id, chain_id, conn_id, uid_hash, peer_id, peer_title, is_stranger, reply_to, nonce, ct, norm_h, sig, status, created_at, expires_at, confirmed_via, sent_at, tg_msg_id = row[:19]
+    file_name = row[19] if len(row) > 19 else ""
+    file_ref = row[20] if len(row) > 20 else ""
     text = ""
     if nonce is not None and ct is not None:
         text = vault._cipher().decrypt(nonce, ct, _draft_aad(owner_id, draft_id)).decode("utf-8")
+    saved = int(peer_id) == 0 and (peer_title or "") == "Saved Messages"
     return {
         "draft_id": draft_id,
         "owner_id": owner_id,
@@ -813,13 +854,16 @@ def _decrypt_draft_row(row) -> dict:
         "confirmed_via": confirmed_via or "",
         "sent_at": sent_at,
         "tg_msg_id": tg_msg_id,
+        "file_name": file_name or "",
+        "file_ref": file_ref or "",
+        "saved": saved,
     }
 
 
 _DRAFT_COLS = (
     "draft_id, owner_id, chain_id, conn_id, tg_user_id_hash, peer_id, peer_title, is_stranger, "
     "reply_to_msg_id, text_nonce, text_ct, norm_sha256, shingle_sig, status, created_at, expires_at, "
-    "confirmed_via, sent_at, tg_msg_id"
+    "confirmed_via, sent_at, tg_msg_id, file_name, file_ref"
 )
 
 
