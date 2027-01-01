@@ -61,7 +61,8 @@ class Cadence(unittest.TestCase):
             reset = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
             tp.finish(reset, dict(ctx, compressed=True))
             self.assertTrue(reset.get("step_one"))
-            self.assertIn("profile", reset)
+            self.assertTrue(reset.get("compaction_restart"))
+            self.assertNotIn("profile_full", reset)
         finally:
             os.unlink(path)
 
@@ -128,7 +129,11 @@ class BoardCadence(unittest.TestCase):
         self.assertTrue(flags[10])
         self.assertTrue(proj_views[10])
         reset = board.slice_for(uid, "s", "skv", compressed=True)
-        self.assertFalse(reset.get("board_unchanged"))
+        # Compaction restarts the counter and does not dump the board.
+        self.assertTrue(reset.get("board_unchanged"))
+        self.assertNotIn("board", reset)
+        nxt = board.slice_for(uid, "s", "skv")
+        self.assertTrue(nxt.get("board_unchanged"))
 
 
 class SessionPersistenceAndBirthdayFetch(unittest.TestCase):

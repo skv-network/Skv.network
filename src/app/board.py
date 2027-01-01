@@ -1167,7 +1167,7 @@ def _migrate_projects(c):
     hist = {r[1] for r in c.execute("PRAGMA table_info(board_history)")}
     if "actor_id" not in hist:
         c.execute("ALTER TABLE board_history ADD COLUMN actor_id TEXT DEFAULT ''")
-    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, layer_base INTEGER DEFAULT 0, proj_h TEXT DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, layer_base INTEGER DEFAULT 0, proj_h TEXT DEFAULT '', redo TEXT DEFAULT '')")
     c.execute("CREATE TABLE IF NOT EXISTS board_layer_meta (scope TEXT PRIMARY KEY, last_edited_by TEXT DEFAULT '', changed_ids TEXT DEFAULT '[]', changed_summary TEXT DEFAULT '', updated_at TEXT DEFAULT '')")
     cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
     if "layer_shown" not in cols:
@@ -1188,6 +1188,11 @@ def _migrate_projects(c):
     if "proj_h" not in cols:
         try:
             c.execute("ALTER TABLE board_sess ADD COLUMN proj_h TEXT DEFAULT ''")
+        except Exception:
+            pass
+    if "redo" not in cols:
+        try:
+            c.execute("ALTER TABLE board_sess ADD COLUMN redo TEXT DEFAULT ''")
         except Exception:
             pass
     try:
@@ -2267,14 +2272,14 @@ def project_version(uid, project, chain_id=None):
 
 
 def _sess_load(uid, session_id, chain_id=None):
-    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0, "layer_base": 0, "proj_h": ""}
+    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0, "layer_base": 0, "proj_h": "", "redo": ""}
     try:
         skey = _sess_key(uid, session_id, chain_id=chain_id)
         c = _conn(uid)
         try:
             cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
             fields = ["active_project", "board_h", "turn_n", "seen"]
-            for opt in ("layer_shown", "pinned", "layer_base", "proj_h"):
+            for opt in ("layer_shown", "pinned", "layer_base", "proj_h", "redo"):
                 if opt in cols:
                     fields.append(opt)
             row = c.execute(
@@ -2297,19 +2302,26 @@ def _sess_load(uid, session_id, chain_id=None):
         "pinned": int(row[idx["pinned"]] or 0) if "pinned" in idx else 0,
         "layer_base": int(row[idx["layer_base"]] or 0) if "layer_base" in idx else 0,
         "proj_h": (row[idx["proj_h"]] or "") if "proj_h" in idx else "",
+        "redo": (row[idx["redo"]] or "") if "redo" in idx else "",
     }
 
 
-def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None, layer_base=None, proj_h=None, chain_id=None):
+def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None, layer_base=None, proj_h=None, chain_id=None, redo=None):
     skey = _sess_key(uid, session_id, chain_id=chain_id)
     prev = _sess_load(uid, session_id, chain_id=chain_id)
     pin_v = int(prev.get("pinned") or 0) if pinned is None else (1 if pinned else 0)
     base_v = int(prev.get("layer_base") or 0) if layer_base is None else int(layer_base or 0)
     proj_v = (prev.get("proj_h") or "") if proj_h is None else (proj_h or "")
+    redo_v = (prev.get("redo") or "") if redo is None else (redo or "")
     c = _conn(uid)
     try:
         cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
-        if "proj_h" in cols and "layer_base" in cols:
+        if "proj_h" in cols and "layer_base" in cols and "redo" in cols:
+            c.execute(
+                "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned, layer_base, proj_h, redo) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (skey, project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v, base_v, proj_v, redo_v),
+            )
+        elif "proj_h" in cols and "layer_base" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned, layer_base, proj_h) VALUES (?,?,?,?,?,?,?,?,?)",
                 (skey, project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v, base_v, proj_v),
@@ -2334,7 +2346,7 @@ def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, p
         c.close()
 
 
-def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None, actor_id="", now=None, count_turn=True):
+def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None, actor_id="", now=None, count_turn=True, defer_heavy=False):
     fallback = {"active_project": project or "", "board_version": "", "project_folder": project or "", "board_unchanged": True}
     try:
         eff_chain = _norm_chain(chain_id)
@@ -2345,8 +2357,15 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
         st = _sess_load(uid, session_id, chain_id=eff_chain or None)
         n = (int(st["turn_n"]) + 1) if count_turn else max(1, int(st["turn_n"]) or 1)
         seen = int(st["seen"])
-        is_step_one = ((not seen) or bool(compressed)) if count_turn else bool(compressed)
-        layer_base = n if is_step_one else int(st.get("layer_base") or st.get("layer_shown") or 1)
+        # First unseen session still sends every layer. A later compaction restarts
+        # the counter at this turn (cycle 0) and does not dump board or project.
+        if count_turn:
+            is_step_one = not seen
+            compaction = bool(compressed) and bool(seen)
+        else:
+            is_step_one = bool(compressed) and not seen
+            compaction = bool(compressed) and bool(seen)
+        layer_base = n if (is_step_one or compaction) else int(st.get("layer_base") or st.get("layer_shown") or 1)
         switched = bool(seen) and (st["active_project"] or "") != (project or "")
 
         caller = (actor_id or session_id or "").strip()
@@ -2364,19 +2383,33 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
 
         try:
             from app.turn_layer import cadence_slot
-            slot = cadence_slot(n, base_turn=layer_base, step_one=is_step_one)
+            slot = cadence_slot(n, base_turn=layer_base, step_one=is_step_one, restart=compaction)
         except Exception:
-            slot = {"profile": is_step_one, "board": is_step_one, "project": is_step_one, "cycle_turn": 0}
+            slot = {"profile": is_step_one, "board": is_step_one and not compaction, "project": is_step_one and not compaction, "cycle_turn": 0}
 
-        push_board = is_step_one or switched or bool(slot.get("board")) or external_board_change
-        push_project = is_step_one or switched or bool(slot.get("project")) or external_proj_change
+        redo = {part for part in str(st.get("redo") or "").split(",") if part}
+        push_board = is_step_one or switched or bool(slot.get("board")) or external_board_change or ("board" in redo)
+        push_project = is_step_one or switched or bool(slot.get("project")) or external_proj_change or ("project" in redo)
+        if defer_heavy and not is_step_one:
+            if push_board:
+                redo.add("board")
+            if push_project:
+                redo.add("project")
+            push_board = False
+            push_project = False
+        else:
+            if push_board:
+                redo.discard("board")
+            if push_project:
+                redo.discard("project")
+        redo_v = ",".join(sorted(redo))
 
         last_shown = int(st.get("layer_shown") or 0)
         layer_shown = n if (push_board or push_project) else last_shown
         _sess_save(
             uid, session_id, project, ver, n, 1,
             layer_shown=layer_shown, pinned=st.get("pinned") or 0,
-            layer_base=layer_base, proj_h=pver,
+            layer_base=layer_base, proj_h=pver, redo=redo_v,
             chain_id=eff_chain or None,
         )
 
@@ -2572,6 +2605,10 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             _mu = update_project_map(uid, project, str(map_update).strip(), actor_id=actor_id, chain_id=ch_opt or "")
             if _mu:
                 payload["map_updated"] = _mu
+        _defer_heavy = bool(payload.get("compaction_restart")) or bool(
+            isinstance(payload.get("l1_material"), dict)
+            or isinstance(payload.get("l2_material"), dict)
+        )
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
@@ -2579,6 +2616,7 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             chain_id=ch_opt,
             actor_id=actor_id or "",
             count_turn=bool(count_turn),
+            defer_heavy=_defer_heavy,
         ))
         try:
             from app.turn_layer import polish_json as _polish_turn

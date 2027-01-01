@@ -451,7 +451,8 @@ class ContextCoverTests(unittest.TestCase):
             self.assertEqual(nxt[0]["summary"], "OTHER WHOLE")
             self.assertIn("l1:s1", shown_recent.current_line())
 
-            for name in ("w1", "w2", "w3", "w4"):
+            names = ["w%d" % i for i in range(1, 12)]
+            for name in names:
                 shown_recent.begin_step()
                 shown_recent.filter_shown(
                     [{"event_id": "ch::" + name, "summary": name}],
@@ -462,13 +463,13 @@ class ContextCoverTests(unittest.TestCase):
             window = shown_recent.filter_shown(
                 [
                     {"event_id": "ch::w1", "summary": "w1"},
-                    {"event_id": "ch::w4", "summary": "w4"},
+                    {"event_id": "ch::w11", "summary": "w11"},
                 ],
                 agent="ag-win",
                 chain="c1",
             )
             self.assertEqual([h["event_id"] for h in window], ["ch::w1"])
-            self.assertIn("w4", shown_recent.current_line())
+            self.assertIn("w11", shown_recent.current_line())
 
             conn = _db(self.path)
             _event(conn, "ch::ev_a", "centre text about tires and the road.")

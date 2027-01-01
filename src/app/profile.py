@@ -1741,7 +1741,7 @@ def all_active_lines(uid, active_project="", chain_id=""):
         c.close()
 
 
-def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project="", actor_id="", step_one=False, chain_id=""):
+def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project="", actor_id="", step_one=False, chain_id="", compressed=False):
     """turn read path: staggered 10-turn cadence (Turn 8 = full profile, step_one = full profile,
     external-actor edit = out-of-turn push with changed_by/changed_ids, self-edit = wait for Turn 8,
     normal turns 1..7/9/10 = lean topical rows <=4)."""
@@ -1758,13 +1758,20 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             k = _st_key("cs:" + sess_key, uid, chain_id)
             prev = json.loads(_st(c, k, "{}") or "{}")
             n = int(prev.get("n") or 0) + 1
-            is_step_one = bool(step_one) or (not prev)
-            base = n if is_step_one else int(prev.get("base") or 1)
+            compaction = bool(compressed) and bool(prev)
+            is_step_one = (bool(step_one) or (not prev)) and not compaction
+            if compaction:
+                base = n
+            else:
+                base = n if is_step_one else int(prev.get("base") or 1)
             try:
                 from app.turn_layer import cadence_slot
-                slot = cadence_slot(n, base_turn=base, step_one=is_step_one)
+                slot = cadence_slot(n, base_turn=base, step_one=is_step_one, restart=compaction)
             except Exception:
-                slot = {"profile": is_step_one or (n % 10 == 8), "cycle_turn": n % 10}
+                slot = {"profile": is_step_one or ((not compaction) and (n % 10 == 8)), "cycle_turn": 0 if compaction else n % 10}
+            if prev.get("hold_full") and not compaction and not slot.get("profile"):
+                slot = dict(slot)
+                slot["profile"] = True
             caller = (actor_id or session or "").strip()
             last_editor = (_st(c, _st_key("last_edited_by", uid, chain_id), "") or "").strip()
             version_changed = bool(prev) and (prev.get("v") != v)
@@ -1805,7 +1812,10 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             else:
                 out["profile"] = [r["line"] for r in rows[:4]]
                 seen = {r["id"] for r in rows[:4]}
-            _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n, "base": base, "proj": ap}))
+            _st_set(c, k, json.dumps({
+                "v": v, "ids": sorted(seen)[-60:], "n": n, "base": base, "proj": ap,
+                "hold_full": bool(prev.get("hold_full")) and not slot.get("profile"),
+            }))
         else:
             out["profile"] = [r["line"] for r in rows[:4]]
         ds = duties(c, uid=uid, chain_id=chain_id)
@@ -1823,6 +1833,32 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
                 out["profile_digest"] = dg
         c.commit()
         return out
+    finally:
+        c.close()
+
+
+def mark_hold_full(uid, session="", chain_id="", actor_id=""):
+    """The full profile was queued behind a heavier item. Send it on the next read."""
+    if not uid or not enabled(uid):
+        return False
+    sess_key = (session or actor_id or "").strip()
+    if not sess_key:
+        return False
+    c = _db(uid)
+    try:
+        k = _st_key("cs:" + sess_key, uid, chain_id)
+        try:
+            prev = json.loads(_st(c, k, "{}") or "{}")
+        except Exception:
+            prev = {}
+        if not isinstance(prev, dict) or not prev:
+            return False
+        prev["hold_full"] = True
+        _st_set(c, k, json.dumps(prev))
+        c.commit()
+        return True
+    except Exception:
+        return False
     finally:
         c.close()
 

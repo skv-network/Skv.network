@@ -971,6 +971,7 @@ def _load_sess(db, user, session):
         "housekeeping_counts": dict((raw_seen or {}).get("housekeeping_counts") or {}) if isinstance(raw_seen, dict) and isinstance((raw_seen or {}).get("housekeeping_counts"), dict) else {},
         "l2_pkg_sig": str((raw_seen or {}).get("l2_pkg_sig") or "") if isinstance(raw_seen, dict) else "",
         "l2_pkg_turn": int((raw_seen or {}).get("l2_pkg_turn") or 0) if isinstance(raw_seen, dict) else 0,
+        "heavy_queue": list((raw_seen or {}).get("heavy_queue") or []) if isinstance(raw_seen, dict) and isinstance((raw_seen or {}).get("heavy_queue"), list) else [],
         "last_compressed": bool((raw_seen or {}).get("last_compressed")) if isinstance(raw_seen, dict) else False,
         "last_step_one_at": float((raw_seen or {}).get("last_step_one_at") or 0) if isinstance(raw_seen, dict) else 0,
         "cap_seen": list((raw_seen or {}).get("cap_seen") or []) if isinstance(raw_seen, dict) else [],
@@ -1057,6 +1058,8 @@ def _seen_blob(st):
             blob["l2_pkg_sig"] = str(st.get("l2_pkg_sig") or "")[:32]
         if st.get("l2_pkg_turn"):
             blob["l2_pkg_turn"] = int(st.get("l2_pkg_turn") or 0)
+        if st.get("heavy_queue"):
+            blob["heavy_queue"] = [str(x) for x in (st.get("heavy_queue") or []) if str(x or "").strip()][:8]
         if st.get("last_compressed"):
             blob["last_compressed"] = True
         if st.get("last_step_one_at"):
@@ -1104,6 +1107,20 @@ def _save_sess(db, user, session, st):
             c.close()
     except Exception:
         return
+
+
+def note_heavy_queue(db, user, session, queued, l2_held=False):
+    """Remember heavy payloads that were queued, and let a held L2 send again."""
+    if not db:
+        return
+    loaded = _load_sess(db, user, session)
+    st = loaded[0] if isinstance(loaded, tuple) else loaded
+    if not isinstance(st, dict):
+        return
+    st["heavy_queue"] = [str(x) for x in (queued or []) if str(x or "").strip()][:8]
+    if l2_held:
+        st["l2_pkg_turn"] = 0
+    _save_sess(db, user, session, st)
 
 
 def store_used_facts(db, user, chain, turn_key, fact_ids):
@@ -1588,6 +1605,7 @@ def _finish(resp, ctx):
         db = ""
     compressed = bool(ctx.get("compressed"))
     compressed_at = str(ctx.get("compressed_at") or "")
+    _ctx_reset = bool(ctx.get("context_reset"))
     today = ctx.get("today")
     _is_step2 = bool(ctx.get("second_turn"))
     _dup_step1 = bool(ctx.get("duplicate_step_one"))
@@ -1603,7 +1621,7 @@ def _finish(resp, ctx):
         recent_ids = []
     elif "recent_ids" in ctx:
         recent_ids = ctx.get("recent_ids") or []
-    elif compressed or compressed_at:
+    elif compressed or compressed_at or _ctx_reset:
         recent_ids = []
     else:
         recent_ids = recent_session_ids(user, session)
@@ -1612,7 +1630,7 @@ def _finish(resp, ctx):
     if "seen_fact_ids" in ctx:
         seen = ctx.get("seen_fact_ids") or []
         seen_seq = [(str(x), turn_no) for x in seen if x]
-    elif compressed or compressed_at:
+    elif compressed or compressed_at or _ctx_reset:
         seen = []
     else:
         seen = seen_active(seen_seq, turn_no)
@@ -1641,7 +1659,7 @@ def _finish(resp, ctx):
         message=message,
         recent_ids=recent_ids,
         seen_fact_ids=seen,
-        compressed=compressed,
+        compressed=bool(compressed or _ctx_reset),
         compressed_at=compressed_at,
         today=today,
         topic_query=topic_query,
@@ -1797,19 +1815,23 @@ def _finish(resp, ctx):
         if _is_step2:
             _idle_due, _idle_since = False, 0.0
             step_one = bool(_ctx_reset)
+            cadence_restart = bool(step_one)
             if step_one:
                 st["layer_base"] = turn_no
                 st["last_step_one_at"] = _now_ts
             layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
-            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=False, restart=cadence_restart)
             profile_due = False
             project_due = False
         else:
             _idle_due, _idle_since = idle_delta_due(
                 st, first=first, existed=existed, now=_now_ts,
             )
-            # T154: full step_one fires ONLY on new session/first turn, compressed=true, or explicit context_reset=true.
+            # T154: recovery fires on a new session, compressed=true, or context_reset.
+            # Addendum 0116: only the first unseen session sends every layer.
+            # Compaction restarts the 8/9/10 counter and carries the recovery pack alone.
             step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
+            cadence_restart = bool(step_one) and not first
             if step_one:
                 st["layer_base"] = turn_no
                 st["last_step_one_at"] = _now_ts
@@ -1828,19 +1850,23 @@ def _finish(resp, ctx):
                 else:
                     resp.pop("idle_delta", None)
             layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
-            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+            slot = cadence_slot(
+                turn_no, base_turn=layer_base, step_one=bool(first), restart=cadence_restart,
+            )
             profile_due = bool(slot.get("profile"))
             project_due = bool(slot.get("project"))
-            defer_summary_on_heavy_slot(resp, slot, step_one=step_one)
+            defer_summary_on_heavy_slot(resp, slot, step_one=bool(first))
             if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
                 suppress_same_turn_summary_due(resp)
     except Exception:
         step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
+        cadence_restart = bool(step_one) and not first
         if step_one:
             st["last_step_one_at"] = _now_ts
+            st["layer_base"] = turn_no
         st["last_compressed"] = bool(compressed)
-        profile_due = step_one
-        project_due = step_one
+        profile_due = bool(first)
+        project_due = bool(first)
     # Deduplicate unchanged l2_package across turns in the same session (re-send on step_one, change, or every 5 turns).
     _sd_cur = resp.get("summary_due")
     if isinstance(_sd_cur, dict) and isinstance(_sd_cur.get("l2_package"), dict):
@@ -1907,7 +1933,7 @@ def _finish(resp, ctx):
     st["core_sent"] = 1 if core_sent else st.get("core_sent")
     sent_ids = [str(f.get("ev")) for f in facts if isinstance(f, dict) and f.get("ev")]
     if not _is_step2:
-        if compressed or compressed_at:
+        if compressed or compressed_at or _ctx_reset:
             seen_seq = []
         st["seen_seq"] = seen_update(seen_seq, sent_ids, turn_no)
         st["seen"] = [ev for ev, _n in st["seen_seq"]]
@@ -2231,6 +2257,7 @@ def _finish(resp, ctx):
             "active_project": ctx.get("active_project") or resp.get("active_project") or "",
             "now": ctx.get("now"),
             "step_one": bool(step_one),
+            "cadence_restart": bool(cadence_restart),
             "project_due": bool(project_due),
             "compressed": _eff_compressed or bool(compressed_at),
             "context_reset": _ctx_reset,
@@ -2366,6 +2393,12 @@ def _finish(resp, ctx):
                 pass
             try:
                 from app import l1_letter as _ll
+                if cadence_restart:
+                    _ll.rearm_reset(
+                        user,
+                        str(ctx.get("actor") or ""),
+                        str(ctx.get("chain") or ctx.get("chain_id") or ""),
+                    )
                 _ll.attach(
                     resp,
                     user,

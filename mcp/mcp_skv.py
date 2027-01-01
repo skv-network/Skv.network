@@ -1564,7 +1564,7 @@ def _compact_gate(user, session, cubes, checklist, db):
         c2.execute("insert or replace into cst values(?,?,?,?,?)", (user, session, cv, kv, _t.time())); c2.commit(); c2.close()
     return out, commit
 
-def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool) -> dict:
+def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool, compressed: bool = False) -> dict:
     """Relevant profile rows (<=5 / 800 B) + open profile duties (with active_project isolation). Never fails the turn."""
     try:
         sess = session_id or "mcp"
@@ -1574,6 +1574,7 @@ def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool)
             "session": sess,
             "compact": "1" if compact else "",
             "diet": "1",
+            "compressed": "1" if compressed else "",
         }
         if USER:
             p["user_id"] = USER
@@ -2417,8 +2418,15 @@ def _duty_shape(obj, user_message, session_id, duty_reason, second_turn=False, d
         except Exception:
             verbose = False
         _ds_user, _ds_chain = _turn_user_and_chain()
+        _pack_db = ""
+        try:
+            from app.turn_pack.core import pack_db_for_server as _pack_db_for
+            _pack_db = _pack_db_for()
+        except Exception:
+            _pack_db = ""
         return _duty_apply(obj, {
             "state_db": COMPACT_DB,
+            "pack_db": _pack_db,
             "user": _ds_user or _caller_id() or "",
             "chain": _ds_chain or "",
             "session": session_id or "mcp",

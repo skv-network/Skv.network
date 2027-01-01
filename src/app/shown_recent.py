@@ -1,4 +1,4 @@
-"""Ids already shown in turn auto-context, last 3 steps per agent and chain.
+"""Ids already shown in turn auto-context, last 10 steps per agent and chain.
 
 Forced search (memory_search) and deferred search (memory_recall_later) do not
 call this. A step that is not begun is left untouched, so tests and other
@@ -14,8 +14,8 @@ import contextvars
 _STEP = contextvars.ContextVar("skv_shown_step", default="")
 _DROPPED = contextvars.ContextVar("skv_shown_dropped", default=None)
 
-STEPS = 3
-_KEEP_STEPS = STEPS + 1  # the open step plus the three before it
+STEPS = 10
+_KEEP_STEPS = STEPS + 1  # the open step plus the ten before it
 _LINE = "already shown recently: "
 
 
@@ -180,8 +180,34 @@ def _remember(conn, agent, chain, step, ids):
     conn.commit()
 
 
+def clear(agent, chain=""):
+    """Drop the shown-id window for one agent and chain. Compaction calls this."""
+    agent = str(agent or "").strip()
+    chain = str(chain or "").strip()
+    if not agent:
+        return 0
+    try:
+        conn = _connect()
+    except Exception:
+        return 0
+    try:
+        cur = conn.execute(
+            "DELETE FROM shown_steps WHERE agent=? AND chain=?",
+            (agent, chain),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    except Exception:
+        return 0
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def filter_shown(hits, ident=None, agent=None, chain=None):
-    """Drop hits whose event id or summary id was shown in the previous 3 steps.
+    """Drop hits whose event id or summary id was shown in the previous 10 steps.
 
     The list is not refilled. No active step, or no agent, leaves the list as it is.
     """

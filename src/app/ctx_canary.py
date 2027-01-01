@@ -183,6 +183,27 @@ def note_straight_save(resp, uid, actor, session, incoming_tag, *, compressed=Fa
     return obj, detected, light
 
 
+def restart_ball(uid, actor, session):
+    """Compaction starts the tag ball over. The miss counter returns to 0.
+
+    This is the tag-echo streak, not the step-1 skip counter. A later issue()
+    stores the fresh tag. Only a matching echo used to clear the miss.
+    """
+    if not enabled() or not uid:
+        return False
+    key = _key(_label(actor), session)
+    try:
+        c = _conn(uid)
+        try:
+            c.execute("UPDATE ctx_canary SET miss=0 WHERE actor=?", (key,))
+            c.commit()
+            return True
+        finally:
+            c.close()
+    except Exception:
+        return False
+
+
 def issue(uid, actor, session):
     """Store and return a fresh 4-char tag, or None when the canary is off.
 
@@ -409,7 +430,7 @@ def _release_letter(resp):
     return obj, was_str, changed
 
 
-def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: bool = False, chain: str = ""):
+def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: bool = False, chain: str = "", restart: bool = False):
     """Attach ctx_tag to step 2 (saved), step_one, and the light recovery. Mark a detected compaction."""
     obj, was_str, letter_changed = _release_letter(resp)
     if not enabled():
@@ -419,6 +440,12 @@ def finish(resp, uid, actor, session, *, step1: bool, detected: bool, light: boo
         return resp
     if obj is None or obj.get("error"):
         return resp
+    if restart:
+        try:
+            restart_ball(uid, actor, session)
+        except Exception:
+            pass
+        obj["compaction_restart"] = True
     is_step_one = bool(obj.get("step_one")) or str(obj.get("layer_mode") or "").lower() == "step_one" \
         or isinstance(obj.get("step_one_context"), dict)
     saved = obj.get("saved")

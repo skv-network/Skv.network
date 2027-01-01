@@ -231,16 +231,19 @@ def layers_due(turn_n, last_shown, step_one=False):
     return (n - shown) >= LAYER_EVERY
 
 
-def cadence_slot(turn_n, base_turn=0, step_one=False):
+def cadence_slot(turn_n, base_turn=0, step_one=False, restart=False):
     """Staggered 10-turn periodic cadence:
-      - step_one: all layers (profile + board + project)
+      - step_one: all layers (profile + board + project), first unseen session only
+      - restart: compaction turn, cycle 0, no layer (the counter starts over)
       - cycle turn 8: full profile
       - cycle turn 9: full board (all open notes, tasks, resources)
       - cycle turn 10: full active project + project_map_skeleton + project rules
       - cycle turns 1..7: lean normal turn
     """
-    if step_one:
+    if step_one and not restart:
         return {"profile": True, "board": True, "project": True, "cycle_turn": 0}
+    if restart:
+        return {"profile": False, "board": False, "project": False, "cycle_turn": 0}
     try:
         n = int(turn_n or 0)
     except (TypeError, ValueError):
@@ -1451,12 +1454,68 @@ def _fetch_birthday_facts(db, user, today, chain_id="", events_db=""):
     return out
 
 
+def keep_one_heavy(resp):
+    """Leave at most one heavy payload. The rest are named in heavy_queued and removed.
+
+    Heavy order: recovery pack, L1 raw, L2 packet, profile cleanup, board cleanup, project folder.
+    A first-session step_one bundle is not trimmed. Fields inside step_one_context are part of
+    that one pack. Returns the queued names.
+    """
+    if not isinstance(resp, dict):
+        return []
+    if resp.get("step_one") and not resp.get("compaction_restart"):
+        return []
+    present = []
+    if isinstance(resp.get("step_one_context"), dict) or resp.get("recovery") in ("light", "full"):
+        present.append("recovery")
+    if isinstance(resp.get("l1_material"), dict):
+        present.append("l1")
+    if isinstance(resp.get("l2_material"), dict):
+        present.append("l2")
+    if resp.get("profile_full") is True:
+        present.append("profile")
+    if resp.get("board_unchanged") is False and resp.get("board"):
+        present.append("board")
+    if resp.get("project_view"):
+        present.append("project")
+    if len(present) <= 1:
+        prev = [x for x in (resp.get("heavy_queued") or []) if x not in present]
+        if prev:
+            resp["heavy_queued"] = prev
+        else:
+            resp.pop("heavy_queued", None)
+        return prev
+    winner = present[0]
+    if "l1" in present and winner != "l1":
+        resp.pop("l1_material", None)
+    if "l2" in present and winner != "l2":
+        resp.pop("l2_material", None)
+    if "profile" in present and winner != "profile":
+        resp.pop("profile_full", None)
+        resp.pop("profile", None)
+    if "board" in present and winner != "board":
+        resp.pop("board", None)
+        resp["board_unchanged"] = True
+    if "project" in present and winner != "project":
+        resp.pop("project_view", None)
+    queued = []
+    for name in list(present[1:]) + list(resp.get("heavy_queued") or []):
+        if name != winner and name not in queued:
+            queued.append(name)
+    if queued:
+        resp["heavy_queued"] = queued
+    else:
+        resp.pop("heavy_queued", None)
+    return queued
+
+
 def apply_payload(resp, ctx=None):
     """Cap facts/cubes at the source, merge birthdays, mark step_one. Do not cut the assembled turn."""
     if not isinstance(resp, dict):
         return resp
     ctx = ctx or {}
     step_one = bool(ctx.get("step_one") or ctx.get("compressed") or ctx.get("first") or ctx.get("context_reset"))
+    restart = bool(ctx.get("cadence_restart"))
     today = ctx.get("today") or date.today()
     chain_id = str(ctx.get("chain") or ctx.get("chain_id") or "").strip()
     is_secondary = False
@@ -1516,9 +1575,11 @@ def apply_payload(resp, ctx=None):
             pass
     if step_one:
         resp["step_one"] = True
+        if restart:
+            resp["compaction_restart"] = True
         try:
             from app import step_one_pack as _s1p
-            _s1p.attach_step_one(resp, ctx)
+            _s1p.attach_step_one(resp, ctx, copy_top=not restart)
         except Exception:
             pass
         _has_s1_const = bool(

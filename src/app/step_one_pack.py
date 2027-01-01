@@ -613,8 +613,12 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
     }
 
 
-def attach_step_one(resp, ctx=None):
-    """Attach full Step 1 package to `resp` when `step_one` is active."""
+def attach_step_one(resp, ctx=None, copy_top=True):
+    """Attach full Step 1 package to `resp` when `step_one` is active.
+
+    copy_top mirrors profile and board onto the response. A compaction restart
+    leaves them inside step_one_context so the pack stays one heavy item.
+    """
     if not isinstance(resp, dict):
         return resp
     ctx = ctx or {}
@@ -631,12 +635,13 @@ def attach_step_one(resp, ctx=None):
         now=ctx.get("now"),
     )
     resp["step_one_context"] = pkg
-    if pkg.get("profile") and not resp.get("profile"):
-        resp["profile"] = pkg["profile"]
-    elif isinstance(resp.get("profile"), list) and pkg.get("profile"):
-        resp["profile"] = pkg["profile"]
-    if pkg.get("board") and not resp.get("board"):
-        resp["board"] = pkg["board"]
+    if copy_top:
+        if pkg.get("profile") and not resp.get("profile"):
+            resp["profile"] = pkg["profile"]
+        elif isinstance(resp.get("profile"), list) and pkg.get("profile"):
+            resp["profile"] = pkg["profile"]
+        if pkg.get("board") and not resp.get("board"):
+            resp["board"] = pkg["board"]
     try:
         from app.turn_layer import dedup_project_map as _dedup_pm
         _dedup_pm(resp)

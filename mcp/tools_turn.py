@@ -467,7 +467,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     try:
         from app import ctx_canary as _cc
         return _cc.finish(_cc_res, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp",
-                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain)
+                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain,
+                          restart=bool(_cc_step1 and (compressed or context_reset)))
     except Exception:
         return _cc_res
 
@@ -492,8 +493,17 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
-        from app.shown_recent import begin_step as _begin_shown
+        from app.shown_recent import begin_step as _begin_shown, clear as _clear_shown
         _begin_shown()
+        if (
+            not str(draft or "").strip() and not str(answer or "").strip()
+            and (compressed or context_reset or str(context_state or "").strip().lower() == "lost")
+        ):
+            try:
+                _cu, _cchain = _turn_user_and_chain()
+            except Exception:
+                _cchain = ""
+            _clear_shown(agent_token or "", _cchain or "")
     except Exception:
         pass
     try:
@@ -555,7 +565,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     _hft_tok = _HAD_FIRST_TURN.set(False)
     _dup_tok = _DUP_STEP1.set(False)
     try:
-        res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
+        res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset))))
         _had_first_turn = bool(_HAD_FIRST_TURN.get())
         _dup_step1 = bool(_DUP_STEP1.get())
     finally:
@@ -612,9 +622,9 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
          msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
-         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "") -> str:
+         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False) -> str:
     """turn() body; turn() adds the auto step_zero package on the first turn of a key."""
-    state = _turn_core_precheck(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)
+    state = _turn_core_precheck(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=compressed, context_reset=context_reset)
     if isinstance(state, str):
         return state
     state = _turn_core_write(state)
@@ -628,7 +638,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
          msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
-         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = ""):
+         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False):
     """Gate, recap, and context. A string is the whole turn result."""
     _g = _not_installed_reply("turn")
     if _g: return _g
@@ -837,7 +847,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         _x["issued"] = _issued_csv(facts)
                     break
         from app.rest_turn import HALF_SEAL_NEXT as _half_next, half_seal as _half_seal
-        _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
+        _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False, compressed=bool(compressed or context_reset)),
                        **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "turn_nonce": _step_nonce, "next": _half_next, **_rsx})
         if not _single:
             try:

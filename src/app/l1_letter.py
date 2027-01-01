@@ -348,6 +348,28 @@ def release_if_undelivered(resp):
     return False
 
 
+def rearm_reset(uid, actor="", chain=""):
+    """Compaction shows the latest letter again, even when shown_reset was already used."""
+    if not uid:
+        return False
+    try:
+        c = _conn(uid)
+        try:
+            ensure(c)
+            row = _latest_row(c, actor, chain)
+            if not row:
+                return False
+            if int(row.get("shown_reset") or 0) == 0:
+                return True
+            c.execute("UPDATE l1_letter SET shown_reset=0 WHERE id=?", (int(row["id"]),))
+            c.commit()
+            return True
+        finally:
+            c.close()
+    except Exception:
+        return False
+
+
 def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=False):
     _PING.set(None)
     if not is_step1 or not uid or not isinstance(resp, dict):

@@ -1598,9 +1598,40 @@ def apply(resp, ctx=None):
     due_now = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
     if not showing_l1 and _l1_old_debt(due_now) and _backlog_l1_quiet(state):
         _hold_l1_raw(resp)
+    _prev_backlog = state.get("l1_backlog_at")
     publish_summary_material(resp, state, second_turn=False)
     if showing_l1 and _l1_old_debt(due_now, shown):
         state["l1_backlog_at"] = int(state.get("turn") or 0)
+    try:
+        from app.turn_layer import keep_one_heavy as _one_heavy
+        _queued = _one_heavy(resp)
+        if "l1" in _queued and state.get("l1_backlog_at") != _prev_backlog:
+            if _prev_backlog is None:
+                state.pop("l1_backlog_at", None)
+            else:
+                state["l1_backlog_at"] = _prev_backlog
+        if "profile" in _queued:
+            try:
+                from app import profile as _pf_hold
+                _pf_hold.mark_hold_full(
+                    ctx.get("user") or "",
+                    ctx.get("session") or "",
+                    str(ctx.get("chain") or ctx.get("chain_id") or ""),
+                )
+            except Exception:
+                pass
+        _dbq = str(ctx.get("pack_db") or "").strip()
+        if _queued and _dbq:
+            try:
+                from app.turn_pack.core import note_heavy_queue as _note_q
+                _note_q(
+                    _dbq, ctx.get("user") or "", ctx.get("session") or "",
+                    _queued, l2_held=("l2" in _queued),
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)

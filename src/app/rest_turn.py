@@ -485,7 +485,7 @@ def _board_rel(user, msg, answer="", chain_id=None):
         return {}
 
 
-def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id=""):
+def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id="", compressed=False):
     """Relevant profile rows + duties (in-process; empty when the layer is off). Never fails the turn."""
     try:
         from app import profile as _prof
@@ -495,7 +495,7 @@ def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id=""):
             proj = _b.session_project(user, session_id or "rest") or ""
         except Exception:
             proj = ""
-        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "", chain_id=chain_id or "") or {}
+        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "", chain_id=chain_id or "", compressed=bool(compressed)) or {}
     except Exception:
         return {}
 
@@ -1132,7 +1132,8 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         if not _cc_uid and key:
             _cc_uid = str((_lookup_ro(key) or {}).get("user_id") or "")
         return _cc.finish(_cc_res, _cc_uid, agent_token or "", session_id or "rest",
-                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain)
+                          step1=_cc_step1, detected=_cc_detected, light=_cc_light, chain=_cc_chain,
+                          restart=bool(_cc_step1 and (compressed or context_reset)))
     except Exception:
         return _cc_res
 
@@ -1152,8 +1153,19 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
-        from app.shown_recent import begin_step as _begin_shown
+        from app.shown_recent import begin_step as _begin_shown, clear as _clear_shown
         _begin_shown()
+        if (
+            not str(draft or "").strip() and not str(answer or "").strip()
+            and (compressed or context_reset or str(context_state or "").strip().lower() == "lost")
+        ):
+            try:
+                from app.api_keys import chain_for_token as _chain_for
+                _cinfo = _chain_for(agent_token or "") if agent_token else None
+                _cchain = str((_cinfo or ("", ""))[1] or "")
+            except Exception:
+                _cchain = ""
+            _clear_shown(agent_token or "", _cchain)
     except Exception:
         pass
     try:
@@ -1245,7 +1257,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     if isinstance(recap, str) and not recap.strip():
         recap = None
     if not msg_ref and not recap:
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note, compressed=compressed))
     from app import turn_watch_rest as _tw
     user = ""
     try:
@@ -1255,7 +1267,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     except Exception:
         user = ""
     if not user:   # no/invalid key: the inner call answers 401
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note, compressed=compressed))
     k = _tw.scope(user, agent_token or "")
     rc = {}
     if recap:
@@ -1273,7 +1285,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     except Exception:
         _recap_tok = None
     try:
-        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note, has_recap=bool(recap))
+        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note, has_recap=bool(recap), compressed=compressed)
         if not isinstance(res, dict):
             return res
         try:
@@ -1426,7 +1438,7 @@ def _accept_context_closures(key, body, session_id, l1_summary, l2_summary, sour
         return body
 
 
-def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-", has_recap=False):
+def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-", has_recap=False, compressed=False):
     compact = False
     if answer and not draft:
         draft = answer
@@ -1644,7 +1656,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         except Exception:
             pass
         c.close()
-        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "", compressed=bool(compressed or context_reset)),
                 "next_seal": half_seal(_preview_seal_n(key, user)),
                 "turn_nonce": _step_nonce,
                 "next": _light_ctx_prefix + HALF_SEAL_NEXT}

@@ -160,9 +160,9 @@ class TestT86B(unittest.TestCase):
         self.assertEqual(len(set(versions)), 1)
         self.assertNotIn("board", self.turn(uid, msg, note="-", session="cad", msg_ref="c2b"))
         forced = self.turn(uid, msg, note="-", session="cad", msg_ref="c6", compressed=True)
-        self.assertFalse(forced["board_unchanged"])
+        self.assertTrue(forced["board_unchanged"])
         self.assertEqual(forced["board_version"], versions[0])
-        self.assertIn("board", forced)
+        self.assertNotIn("board", forced)
 
         noted = self.turn(uid, msg, note="folder slice stays on the active project", session="cad", msg_ref="note")
         self.assertTrue(noted["board_unchanged"])
