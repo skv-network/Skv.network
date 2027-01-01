@@ -113,7 +113,9 @@ class TestCoreContract(unittest.TestCase):
             finally:
                 LL.prev_for_package = old
             self.assertIsNotNone(pkg)
-            self.assertEqual(len(pkg["turns"]), 15)
+            # Each turn is ~1800 chars. The batch keeps the oldest 10 whole
+            # once the text is over the package budget; it does not clip a turn.
+            self.assertEqual(len(pkg["turns"]), 10)
             self.assertIn("MANDATORY L1 SUMMARY", pkg["instruction"])
             self.assertIn("summary", pkg["instruction"].lower())
             self.assertEqual(pkg["prev_letter"]["points"][0]["text"], "LETTER_POINT_XYZ")
@@ -124,6 +126,7 @@ class TestCoreContract(unittest.TestCase):
                 self.assertEqual(turn["user"], user)
                 self.assertEqual(turn["answer"], answer)
                 self.assertNotIn("…", turn["text"])
+            self.assertNotIn(marker[15][0], pkg["turns"][-1]["text"])
             ids, _marks, turns = DN.uncovered_window("u-contract", 1, events_db=path)
             self.assertEqual(len(turns), 15)
             self.assertEqual(len(ids), 15)
@@ -144,7 +147,7 @@ class TestCoreContract(unittest.TestCase):
                 {"state": state},
             )
             draft = (resp.get("duty_now") or {}).get("draft") or {}
-            self.assertEqual(len(draft.get("turns") or []), 15)
+            self.assertEqual(len(draft.get("turns") or []), 10)
             self.assertIn("LETTER_POINT_XYZ", json.dumps(draft.get("letter"), ensure_ascii=False))
             self.assertIn("MANDATORY L1 SUMMARY", draft.get("instruction") or resp["duty_now"]["do"])
             rows = [{

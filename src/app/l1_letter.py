@@ -98,6 +98,9 @@ def ensure(conn):
         "shown_first INTEGER NOT NULL DEFAULT 0, "
         "shown_fifth INTEGER NOT NULL DEFAULT 0)"
     )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(l1_letter)").fetchall()}
+    if "shown_reset" not in cols:
+        conn.execute("ALTER TABLE l1_letter ADD COLUMN shown_reset INTEGER NOT NULL DEFAULT 0")
 
 
 def _norm_actor(actor):
@@ -202,7 +205,7 @@ def _latest_row(c, actor, chain):
     actor = storage_actor(actor)
     if not actor:
         return None
-    cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth"
+    cols = "id, actor_id, chain_id, l1_sid, points_json, created_turn, shown_first, shown_fifth, shown_reset"
     row = c.execute(
         "SELECT %s FROM l1_letter WHERE actor_id=? AND chain_id=? ORDER BY id DESC LIMIT 1" % cols,
         (actor, _norm_chain(chain)),
@@ -224,6 +227,7 @@ def _latest_row(c, actor, chain):
         "created_turn": int(row[5] or 0),
         "shown_first": int(row[6] or 0),
         "shown_fifth": int(row[7] or 0),
+        "shown_reset": int(row[8] or 0),
     }
 
 
@@ -255,7 +259,7 @@ def prev_for_package(uid, actor="", chain=""):
     return out
 
 
-def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True):
+def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=False):
     if not is_step1 or not uid or not isinstance(resp, dict):
         return resp
     # A failed save must not deliver or consume the letter. The next saved turn still shows it.
@@ -273,6 +277,11 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True):
             if row["shown_first"] == 0:
                 show = True
                 c.execute("UPDATE l1_letter SET shown_first=? WHERE id=?", (n or 1, row["id"]))
+            elif on_reset and int(row.get("shown_reset") or 0) == 0:
+                # Already shown in the session that wrote it. The next
+                # session or compression still has to bring the letter back once.
+                show = True
+                c.execute("UPDATE l1_letter SET shown_reset=? WHERE id=?", (n or 1, row["id"]))
             elif row["shown_fifth"] == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 5:
                 show = True
                 c.execute("UPDATE l1_letter SET shown_fifth=? WHERE id=?", (n, row["id"]))

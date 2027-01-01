@@ -563,8 +563,11 @@ def build_l1_package(
     if not source_ids:
         return None
 
-    # Keep every turn in the batch. _fit_l1_batch still exists for a shorter
-    # batch, but the L1 duty must carry all 15 raw turns whole.
+    # One batch, sized at the source. Keep every turn through the minimum.
+    # Drop only the newest extras once the raw text is over the budget, so the
+    # duty stays short enough to summarize (about 5% of this batch, not of the
+    # whole debt). A short batch of 15 stays whole.
+    turns, source_ids = _fit_l1_batch(turns, source_ids)
     if not source_ids:
         return None
     last_rowid = int(batch[len(turns) - 1][0])

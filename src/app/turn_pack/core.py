@@ -292,6 +292,10 @@ def _is_summary_copy(duty, summary_due):
     if duty == summary_due:
         return True
     if isinstance(duty, dict) and duty.get("id") in ("summary_due", "l1_overdue"):
+        # T212: l1_overdue is the raw batch the agent summarizes. A copy of
+        # l1_package is still the duplicate and is dropped.
+        if duty.get("id") == "l1_overdue" and duty.get("turns") and "l1_package" not in duty:
+            return False
         return True
     if isinstance(duty, dict) and isinstance(summary_due, dict):
         if _is_raw_summary(duty) or "l1_package" in duty or "l2_package" in duty:
@@ -2360,6 +2364,7 @@ def _finish(resp, ctx):
                     chain=str(ctx.get("chain") or ctx.get("chain_id") or ""),
                     turn_no=int(turn_no or 0),
                     is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)),
+                    on_reset=bool(step_one),
                 )
             except Exception:
                 pass

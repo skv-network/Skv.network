@@ -320,19 +320,24 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
                 c.close()
             if due:
                 out["summary_due"] = due
-                if int(due.get("l1_pending") or 0) >= 20:
+                _pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else {}
+                _pending = int(due.get("l1_pending") or 0)
+                # Debt is anything past one fresh batch. The duty itself carries
+                # the oldest raw batch (not only ids) plus the previous L1.
+                if _pending > 15 or _pkg.get("backlog"):
                     _l1_item = {
                         "id": "l1_overdue",
                         "kind": "summary",
                         "do": due.get("l1"),
                         "source_event_ids": due.get("l1_source_event_ids"),
                     }
-                    _pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else {}
                     if _pkg.get("turns"):
                         _l1_item["turns"] = _pkg.get("turns")
                     if _pkg.get("instruction"):
                         _l1_item["l1_instruction"] = _pkg.get("instruction")
                         _l1_item["do"] = _pkg.get("instruction")
+                    if _pkg.get("prev_l1"):
+                        _l1_item["prev_l1"] = _pkg.get("prev_l1")
                     if _pkg.get("prev_letter"):
                         _l1_item["letter"] = _pkg.get("prev_letter")
                     duties.append(_l1_item)
@@ -567,6 +572,26 @@ def _backlog_l1_quiet(state):
     return int((state or {}).get("turn") or 0) - last < BACKLOG_L1_EVERY
 
 
+def _hold_l1_raw(resp):
+    """Between the 5-turn slots, do not repeat the raw batch. The short due line stays."""
+    if not isinstance(resp, dict):
+        return
+    due = resp.get("summary_due")
+    if isinstance(due, dict) and isinstance(due.get("l1_package"), dict):
+        pkg = dict(due["l1_package"])
+        pkg.pop("turns", None)
+        due = dict(due)
+        due["l1_package"] = pkg
+        due["l1_raw_held"] = True
+        resp["summary_due"] = due
+    duties = resp.get("duties")
+    if isinstance(duties, list):
+        resp["duties"] = [
+            d for d in duties
+            if not (isinstance(d, dict) and d.get("id") == "l1_overdue" and d.get("turns"))
+        ]
+
+
 def collect(resp, state):
     """Open debts, highest priority first. The packet is mechanical, not a summary."""
     resp = resp if isinstance(resp, dict) else {}
@@ -597,6 +622,13 @@ def collect(resp, state):
         }
         if l1_pkg:
             l1_item["l1_package"] = l1_pkg
+            if _l1_old_debt(due):
+                # The agent closes this id. The raw batch lives on the duty.
+                l1_item["id"] = "l1_overdue"
+                if l1_pkg.get("turns"):
+                    l1_item["turns"] = list(l1_pkg.get("turns") or [])
+                if l1_pkg.get("prev_l1"):
+                    l1_item["prev_l1"] = l1_pkg.get("prev_l1")
         items.append(l1_item)
     l2_pkg = due.get("l2_package") if isinstance(due.get("l2_package"), dict) else None
     l2_ids = _ids_of(due.get("l2_source_l1_ids") or due.get("l2_source_event_ids") or due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
@@ -1458,6 +1490,10 @@ def apply(resp, ctx=None):
         )
     except Exception:
         pass
+    showing_l1 = bool(shown and str(shown.get("kind") or "") == "l1")
+    due_now = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
+    if not showing_l1 and _l1_old_debt(due_now) and _backlog_l1_quiet(state):
+        _hold_l1_raw(resp)
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)
