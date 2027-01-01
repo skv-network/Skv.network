@@ -564,12 +564,92 @@ def _l1_old_debt(due, item=None):
     return False
 
 
-def _backlog_l1_quiet(state):
-    """Hold an old-debt L1 until 5 turns after it was last offered."""
+def _backlog_l1_quiet(state, second_turn=False):
+    """Hold an old-debt L1 until 5 turns after it was last offered.
+
+    The save that follows the context call of this same counted turn still
+    carries the batch. The agent writes L1 on that save.
+    """
     last = int((state or {}).get("l1_backlog_at") or 0)
     if not last:
         return False
-    return int((state or {}).get("turn") or 0) - last < BACKLOG_L1_EVERY
+    turn_now = int((state or {}).get("turn") or 0)
+    if second_turn and turn_now == last:
+        return False
+    return turn_now - last < BACKLOG_L1_EVERY
+
+
+def _l1_material(pkg):
+    """Raw window the agent summarizes. Not a search hit and not a server draft."""
+    if not isinstance(pkg, dict):
+        return None
+    turns = [t for t in (pkg.get("turns") or []) if isinstance(t, dict)]
+    ids = [str(x) for x in (pkg.get("source_event_ids") or []) if str(x or "").strip()]
+    if not turns or not ids:
+        return None
+    out = {
+        "turns": turns,
+        "source_event_ids": ids,
+        "instruction": str(pkg.get("instruction") or ""),
+        "pending_total": pkg.get("pending_total"),
+        "backlog": bool(pkg.get("backlog")),
+    }
+    if pkg.get("prev_l1"):
+        out["prev_l1"] = pkg.get("prev_l1")
+    if pkg.get("prev_letter"):
+        out["letter"] = pkg.get("prev_letter")
+    return out
+
+
+def _l2_material(due):
+    if not isinstance(due, dict):
+        return None
+    pkg = due.get("l2_package") if isinstance(due.get("l2_package"), dict) else None
+    rows = list(pkg.get("l1_summaries") or []) if pkg else []
+    ids = list(pkg.get("source_l1_ids") or []) if pkg else []
+    instruction = str(pkg.get("instruction") or "") if pkg else ""
+    prev = pkg.get("prev_l2") if pkg else None
+    if not rows:
+        rows = list(due.get("l2_rows") or [])
+        ids = _ids_of(due.get("l2_source_l1_ids") or due.get("l2_source_event_ids") or "")
+        instruction = str(due.get("l2_instruction") or instruction or "")
+        prev = due.get("prev_l2") or prev
+    if not rows:
+        return None
+    out = {"l1_summaries": rows, "source_l1_ids": ids, "instruction": instruction}
+    if prev:
+        out["prev_l2"] = prev
+    return out
+
+
+def publish_summary_material(resp, state, second_turn=False):
+    """Copy the raw L1/L2 window onto the response on a delivery slot.
+
+    duty_now is one duty and is removed on a save. l1_material stays so the
+    agent still has the turns, the previous L1, and the letter.
+    """
+    if not isinstance(resp, dict):
+        return
+    resp.pop("l1_draft", None)
+    due = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
+    try:
+        from app.summary_package import L1_MIN_TURNS as _L1_MIN
+    except Exception:
+        _L1_MIN = 10
+    pend = due.get("l1_pending")
+    below = pend is not None and int(pend or 0) < int(_L1_MIN)
+    quiet = _l1_old_debt(due) and _backlog_l1_quiet(state, second_turn=second_turn)
+    pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else None
+    mat = _l1_material(pkg) if pkg and not below and not quiet else None
+    if mat:
+        resp["l1_material"] = mat
+    else:
+        resp.pop("l1_material", None)
+    l2 = _l2_material(due)
+    if l2 and (isinstance(due.get("l2_package"), dict) or second_turn):
+        resp["l2_material"] = l2
+    else:
+        resp.pop("l2_material", None)
 
 
 def _hold_l1_raw(resp):
@@ -1399,6 +1479,7 @@ def apply(resp, ctx=None):
             resp["next_step"] = "%s accepted." % kind.upper()
         elif not rejected_now:
             resp["next_step"] = "answer"
+        publish_summary_material(resp, state, second_turn=True)
         if not ctx.get("verbose"):
             for key in _DROP:
                 resp.pop(key, None)
@@ -1485,11 +1566,6 @@ def apply(resp, ctx=None):
             shown["do"] = _L1_FOCUS if not do or do.startswith("FOCUS:") else (_L1_FOCUS + " " + do)
         resp["duty_now"] = shown
         resp["next_step"] = shown.get("do") or ""
-        if str(chosen.get("kind") or "") == "l1" and _l1_old_debt(
-            resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {},
-            chosen,
-        ):
-            state["l1_backlog_at"] = int(state.get("turn") or 0)
         if gated:
             resp["gate_info"] = {
                 "withheld": ["memory.hits", "facts", "ctx", "cubes"],
@@ -1522,6 +1598,9 @@ def apply(resp, ctx=None):
     due_now = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
     if not showing_l1 and _l1_old_debt(due_now) and _backlog_l1_quiet(state):
         _hold_l1_raw(resp)
+    publish_summary_material(resp, state, second_turn=False)
+    if showing_l1 and _l1_old_debt(due_now, shown):
+        state["l1_backlog_at"] = int(state.get("turn") or 0)
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)

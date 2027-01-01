@@ -429,6 +429,18 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         _cc_light = False
     try:
         _cc_res = _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action, map_update=map_update)
+        if not _cc_step1:
+            try:
+                from app import ctx_canary as _cc
+                _cc_res, _s2_det, _s2_light = _cc.note_straight_save(
+                    _cc_res, _cc_uid, agent_token or "", session_id or "mcp", ctx_tag,
+                    compressed=bool(compressed), context_reset=bool(context_reset),
+                    compressed_at=context_compressed_at or "", chain=_cc_chain,
+                )
+                _cc_detected = bool(_cc_detected or _s2_det)
+                _cc_light = bool(_cc_light or _s2_light)
+            except Exception:
+                pass
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty

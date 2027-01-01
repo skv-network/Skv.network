@@ -106,6 +106,83 @@ def observe(uid, actor, session, incoming_tag) -> str:
         return "off"
 
 
+def miss_count(uid, actor, session) -> int:
+    """Current miss streak. Zero when the canary is off or the row is missing."""
+    if not enabled() or not uid:
+        return 0
+    key = _key(_label(actor), session)
+    try:
+        c = _conn(uid)
+        try:
+            row = c.execute(
+                "SELECT COALESCE(miss, 0) FROM ctx_canary WHERE actor=?",
+                (key,),
+            ).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        return 0
+    return int(row[0] or 0) if row else 0
+
+
+def pack_for_miss(level, miss) -> str:
+    """light on the first miss. full on the second and every fifth miss after that.
+
+    Later misses stay a short pack so a save that never echoes the tag does not
+    rebuild step_one on every turn.
+    """
+    if level == "light":
+        return "light"
+    if level == "full":
+        n = int(miss or 0)
+        if n <= 2 or (n - 2) % 5 == 0:
+            return "full"
+        return "light"
+    return ""
+
+
+def _stronger(a, b) -> str:
+    rank = {"": 0, "light": 1, "full": 2}
+    return a if rank.get(a, 0) >= rank.get(b, 0) else b
+
+
+def note_straight_save(resp, uid, actor, session, incoming_tag, *, compressed=False, context_reset=False, compressed_at="", chain=""):
+    """A draft save with no step 1 is an echo point. Compaction can skip step 1.
+
+    Returns (resp, detected, light). Pops the internal skip keys.
+    """
+    obj, was_str = _as_dict(resp)
+    if not isinstance(obj, dict):
+        return resp, False, False
+    no_step1 = bool(obj.pop("_no_step1", False))
+    streak = str(obj.pop("step1_recovery", "") or "")
+    detected = False
+    light = False
+    blocked = bool(compressed or context_reset or str(compressed_at or "").strip())
+    if no_step1 and not blocked:
+        level = observe(uid, actor, session, incoming_tag) if uid else "off"
+        kind = pack_for_miss(level, miss_count(uid, actor, session) if level in ("light", "full") else 0)
+        if streak in ("light", "full"):
+            kind = _stronger(kind, streak)
+        if kind == "full":
+            try:
+                from app.step_one_pack import attach_step_one
+                attach_step_one(obj, {"user": uid or "", "chain": chain or "", "chain_id": chain or ""})
+                obj["step_one"] = True
+                obj["layer_mode"] = "step_one"
+                detected = True
+            except Exception:
+                light = True
+                detected = True
+        elif kind == "light":
+            light = True
+            detected = True
+    if was_str:
+        import json
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":")), detected, light
+    return obj, detected, light
+
+
 def issue(uid, actor, session):
     """Store and return a fresh 4-char tag, or None when the canary is off.
 

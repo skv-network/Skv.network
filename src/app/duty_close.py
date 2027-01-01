@@ -1399,16 +1399,14 @@ def _settle(resp, ctx, db, user, session, turn_no):
     texts = _texts(resp, ctx, scope=scope)
     rows = rows_for_draft(resp, ctx, db, user, session, scope=scope)
     _quiet_l2(resp, ctx, db, user, session, rows, scope=scope)
+    # The agent writes L1 from l1_material (the raw window). This extract of
+    # stored draft lines is not that window and is not shown.
+    resp.pop("l1_draft", None)
     draft = draft_text(texts, 1, rows=rows, raw_chars=ctx.get("raw_chars"))
-    # The duty draft is the whole batch. The 5% / 800-char helper stays for
-    # callers that pass raw_chars and want a short extract.
     full = deterministic_draft(rows, 1, uncapped=True) if rows else ""
     shown = full or draft
     if shown:
         row["draft"] = shown
-        resp["l1_draft"] = shown
-    else:
-        resp.pop("l1_draft", None)
     row["ignored"] = int(row.get("ignored") or 0) + 1
     # Friction is visible on turns 1..3. Later repeats wait for the cooldown.
     # The fifth miss does not write an extractive draft. duty_now asks for the agent's text.

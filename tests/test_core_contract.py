@@ -156,10 +156,12 @@ class TestCoreContract(unittest.TestCase):
             } for i in range(15)]
             packed = {"summary_due": {"l1": "due", "l1_pending": 15}, "duties": []}
             DC.settle(packed, {"draft_rows": rows}, path, "u", "s", 1)
-            self.assertGreater(len(packed["l1_draft"]), 800)
+            self.assertNotIn("l1_draft", packed)
+            echoed = DC.deterministic_draft(rows, 1, uncapped=True)
+            self.assertGreater(len(echoed), 800)
             for i in range(15):
-                self.assertIn("alpha%02d" % i, packed["l1_draft"])
-                self.assertIn("outcome %02d" % i, packed["l1_draft"])
+                self.assertIn("alpha%02d" % i, echoed)
+                self.assertIn("outcome %02d" % i, echoed)
         finally:
             conn.close()
             os.remove(path)

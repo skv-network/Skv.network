@@ -448,8 +448,15 @@ def mark_skipped_step1(payload, had_first, has_draft, agent="", session="", uid=
         return payload
     n = _skip_get(agent, session, uid) + 1
     _skip_put(agent, session, n, uid)
+    payload["_no_step1"] = True
     if n >= STEP1_SKIP_AFTER:
         payload["step1_skipped"] = STEP1_SKIPPED
+        # The warning is not the recovery. Light on each warned save; a full
+        # step_one at six skips and every five skips after that.
+        if n >= STEP1_SKIP_AFTER + 3 and (n - (STEP1_SKIP_AFTER + 3)) % 5 == 0:
+            payload["step1_recovery"] = "full"
+        else:
+            payload["step1_recovery"] = "light"
     return payload
 
 

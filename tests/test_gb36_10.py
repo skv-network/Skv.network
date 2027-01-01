@@ -238,12 +238,10 @@ class TestGb36C10(unittest.TestCase):
             DC.note_line(path, "u", "drafts", "e2", "draft", "Moved the seal check to a temp database and left the live store alone.", ts=1 + 7 * 3600, date="2026-12-02")
             resp = {"summary_due": {"l1": DC.l1_due_line(2), "l1_pending": 2}, "duties": []}
             DC.settle(resp, {"source_event_ids": "e1,e2"}, path, "u", "drafts", 1)
-            self.assertIn("desk item", resp["l1_draft"])
-            self.assertIn("seal check", resp["l1_draft"])
-            self.assertIn("Stage 2:", resp["l1_draft"])
+            self.assertNotIn("l1_draft", resp)
             recap = {"summary_due": {"l1": DC.l1_due_line(1), "l1_pending": 1}, "duties": []}
             DC.settle(recap, {"recap": [{"answer": "The recap says the board row was closed cleanly."}]}, path, "u", "rec", 1)
-            self.assertIn("board row was closed", recap["l1_draft"])
+            self.assertNotIn("l1_draft", recap)
             long_line = "Checked the desk item and wrote the outcome in the log. " * 30
             trimmed = DC.deterministic_draft([{"text": long_line, "ts": 1}], 1, raw_chars=1000)
             self.assertLessEqual(len(trimmed), 60)

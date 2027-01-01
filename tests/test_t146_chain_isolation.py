@@ -641,8 +641,7 @@ def test_t146c_turn_l1_draft_strict_chain_isolation(isolated_env, tmp_path):
         "source_event_ids": "ev_prim_t144_chrome",
     }
     tp_core.finish(prim_resp, prim_ctx)
-    assert "l1_draft" in prim_resp
-    assert "Chrome extension" in prim_resp["l1_draft"]
+    assert "l1_draft" not in prim_resp
 
     # 2) Secondary chain with SAME (user, session="mcp") must NEVER leak primary l1_draft,
     #    even if primary event IDs or primary facts/rows are present in resp/ctx or sidecar DB.
@@ -670,13 +669,13 @@ def test_t146c_turn_l1_draft_strict_chain_isolation(isolated_env, tmp_path):
         "draft_rows": [{"event_id": "ev_prim_t144_chrome", "text": "Primary T144 Chrome extension leaked row"}],
     }
     tp_core.finish(sec_resp, sec_ctx)
-    sec_draft = str(sec_resp.get("l1_draft") or "")
-    assert "Chrome extension" not in sec_draft
-    assert "T144" not in sec_draft
-    assert "T99" not in sec_draft
-    assert "Primary" not in sec_draft
-    assert "SKV architecture" not in sec_draft
-    assert sec_draft == ""
+    sec_blob = str(sec_resp.get("l1_draft") or "") + str(sec_resp.get("l1_material") or "")
+    assert "Chrome extension" not in sec_blob
+    assert "T144" not in sec_blob
+    assert "T99" not in sec_blob
+    assert "Primary" not in sec_blob
+    assert "SKV architecture" not in sec_blob
+    assert sec_resp.get("l1_draft") in (None, "")
 
     # 3) Secondary chain with its OWN event gets ONLY its own l1_draft, and primary stays isolated
     sec_own_resp = {
@@ -704,10 +703,10 @@ def test_t146c_turn_l1_draft_strict_chain_isolation(isolated_env, tmp_path):
         "note_event_id": "ev_sec_tire_booking",
     }
     dc.settle(sec_own_resp, sec_own_ctx, pack_db, uid, "mcp", 2)
-    own_draft = str(sec_own_resp.get("l1_draft") or "")
-    assert "Michelin R17" in own_draft
-    assert "Chrome extension" not in own_draft
-    assert "T144" not in own_draft
+    own_blob = str(sec_own_resp.get("l1_draft") or "") + str(sec_own_resp.get("l1_material") or "")
+    assert "l1_draft" not in sec_own_resp
+    assert "Chrome extension" not in own_blob
+    assert "T144" not in own_blob
 
 
 def test_t146d_secondary_chain_auto_creates_folder_on_add_and_pin_isolated(isolated_env):
