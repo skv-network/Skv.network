@@ -109,25 +109,34 @@ def test_fix2_profile_quick_connect_tabs_and_password_hint():
     assert "grok.com/connectors" in html
     assert "Memory entries becomes 1" in html
     assert 'id="stat-events-hint"' in html
-    assert "Письмо может попасть в Спам" in html
+    assert "The message may land in Spam" in html
+    assert "Письмо может попасть в Спам" not in html
     assert 'id="reg-wait"' in html
     assert "Sending the confirmation email" in html
-    assert "Скопируй своему ИИ / Copy to your AI" in html
+    assert "Отправляем письмо" not in html
+    assert ">Copy to your AI</button>" in html
+    assert "Скопируй своему ИИ" not in html
+    assert "Select and copy manually" in html
+    assert "Help me connect SKV memory. Read https://skv.network/connect.txt and walk me through the steps." in html
     assert "https://skv.network/connect.txt" in html
     home = (APP_DIR / "home.html").read_text(encoding="utf-8")
-    assert "Скопируй своему ИИ / Copy to your AI" in home
+    assert ">Copy to your AI</button>" in home
+    assert "Скопируй своему ИИ" not in home
+    assert "Select and copy manually" in home
     guide = (APP_DIR / "downloads" / "connect.txt").read_text(encoding="utf-8")
     for bit in (
         "Ask first",
+        "Answer the human in their own language",
         "Memory entries",
         "grok.com/connectors",
         "free ChatGPT phone app cannot add MCP",
         "Create URL token (one click)",
-        "Письмо может попасть в Спам",
+        "The message may land in Spam",
         "https://skv.network/mcp/k/",
         "401",
     ):
         assert bit in guide, bit
+    assert "Письмо может попасть в Спам" not in guide
     pages = (SRC / "app" / "routers" / "pages.py").read_text(encoding="utf-8")
     assert '@router.get("/connect.txt")' in pages
     assert '@router.get("/connect.md")' in pages

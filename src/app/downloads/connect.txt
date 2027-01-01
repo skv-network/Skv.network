@@ -1,6 +1,6 @@
 # Connect SKV — instructions for the assistant
 
-You are helping a human connect SKV memory. Read this file and walk them through one path. Do not dump every client at once.
+You are helping a human connect SKV memory. Read this file and walk them through one path. Do not dump every client at once. Answer the human in their own language.
 
 Ask first, or detect from what they already said:
 - Which app: Grok (web or the grok.com connectors page), ChatGPT (free, Go, or Plus; web or the phone app), Claude (claude.ai, or Claude Code in a terminal), Cursor, or another MCP client.
@@ -16,7 +16,7 @@ The finish line, for every path: the human sends one real message in the connect
 1. Open https://skv.network/profile
 2. Create an account: email and a password of at least 6 characters. Press Create Account.
 3. The page shows a seconds counter while the confirmation email is sent. This can take a few seconds. Wait for it.
-4. The email is from SKV and contains a link plus an 8-character code. It can land in Spam. The confirm screen says: "Письмо может попасть в Спам. / The message may land in Spam." If nothing arrives, look in Spam, then press Resend verification email.
+4. The email is from SKV and contains a link plus an 8-character code. It can land in Spam. The confirm screen says: "The message may land in Spam." If nothing arrives, look in Spam, then press Resend verification email.
 5. Enter the code on the confirm form, or open the link in the email. Press Confirm Email.
 6. The profile opens on Quick Connect. The agent key is filled into the snippet. It is shown for this setup. An URL token (it starts with skurl_) is issued for clients that cannot send a header. If the snippet still says skurl_YOUR_URL_TOKEN, press "Create URL token (one click)" on the Grok or ChatGPT tab.
 
