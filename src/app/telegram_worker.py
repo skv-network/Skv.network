@@ -249,6 +249,84 @@ def _burn_setup_token(token_hash: str) -> None:
         c.close()
 
 
+def _peer_id_of(peer: Any) -> int | None:
+    """Telethon InputPeer, a dialog dict, or a bare id. Matches dialog.peer_id when possible."""
+    if peer is None or isinstance(peer, bool):
+        return None
+    if isinstance(peer, int):
+        return peer
+    if isinstance(peer, dict):
+        for key in ("peer_id", "user_id", "channel_id", "chat_id", "id"):
+            if peer.get(key) is not None:
+                try:
+                    return int(peer[key])
+                except (TypeError, ValueError):
+                    return None
+        return None
+    try:
+        from telethon import utils
+        return int(utils.get_peer_id(peer))
+    except Exception:
+        pass
+    for attr in ("user_id", "channel_id", "chat_id", "peer_id"):
+        val = getattr(peer, attr, None)
+        if isinstance(val, int) and val:
+            return int(val)
+    return None
+
+
+def _folder_title(raw: Any) -> str:
+    title = raw.get("title") if isinstance(raw, dict) else getattr(raw, "title", None)
+    if title is None:
+        return ""
+    if isinstance(title, str):
+        return title
+    text = getattr(title, "text", None)
+    return str(text if text is not None else title)
+
+
+def apply_folder_membership(dialogs: list[dict], raw_folders: Any) -> list[dict]:
+    """Turn Telethon dialog filters into {id, title} and attach those ids onto dialogs.
+
+    Existing folder_ids on a dialog are kept. Filters without an id are skipped.
+    """
+    if hasattr(raw_folders, "filters"):
+        raw_folders = list(getattr(raw_folders, "filters") or [])
+    folders: list[dict] = []
+    seen: set[int] = set()
+    for raw in raw_folders or []:
+        fid_raw = raw.get("id", raw.get("filter_id")) if isinstance(raw, dict) else getattr(raw, "id", None)
+        try:
+            fid = int(fid_raw)
+        except (TypeError, ValueError):
+            continue
+        if fid in seen:
+            continue
+        seen.add(fid)
+        title = (_folder_title(raw) or f"Folder {fid}")[:80]
+        folders.append({"id": fid, "title": title})
+        peers: list[Any] = []
+        if isinstance(raw, dict):
+            peers.extend(raw.get("include_peers") or [])
+            peers.extend(raw.get("pinned_peers") or [])
+            peers.extend(raw.get("peer_ids") or [])
+        else:
+            peers.extend(getattr(raw, "include_peers", None) or [])
+            peers.extend(getattr(raw, "pinned_peers", None) or [])
+        peer_ids = {pid for pid in (_peer_id_of(p) for p in peers) if pid}
+        if not peer_ids:
+            continue
+        for dialog in dialogs:
+            try:
+                pid = int(dialog["peer_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ids = dialog.setdefault("folder_ids", [])
+            if pid in peer_ids and fid not in ids:
+                ids.append(fid)
+    return folders
+
+
 def _extract_peer_meta(dialog: Any) -> dict:
     """Normalize a Telethon Dialog or mock dict into standard peer_meta."""
     if isinstance(dialog, dict):
@@ -306,7 +384,7 @@ async def _fetch_filtered_dialogs(client: Any, self_tg_id: int) -> tuple[list[di
         if denied:
             continue
         safe_dialogs.append(meta)
-    return safe_dialogs, folders
+    return safe_dialogs, apply_folder_membership(safe_dialogs, folders)
 
 
 async def setup_send_code(token: str, phone: str, consent_accepted: bool, ip: str = "") -> dict:
@@ -634,6 +712,26 @@ def _load_session_str(owner_id: str, vault_secret_name: str) -> str:
     if not val:
         raise ValueError("Telegram session is not present in Vault (revoked or not configured)")
     return val
+
+
+async def list_dialogs_for_connection(owner_id: str, tg_conn: dict) -> dict:
+    """Open the saved session, list dialogs and folders, disconnect. Does not send a login code."""
+    if not tg_conn or tg_conn.get("status") != "active":
+        raise ValueError("Telegram connection is not active")
+
+    async def _load(client: Any) -> dict:
+        me = await client.get_me()
+        self_id = int(getattr(me, "id", 0) or 0)
+        dialogs, folders = await _fetch_filtered_dialogs(client, self_id)
+        return {
+            "ok": True,
+            "dialogs": dialogs,
+            "folders": folders,
+            "chain_id": tg_conn.get("chain_id") or "",
+            "conn_id": tg_conn.get("conn_id") or "telegram_personal",
+        }
+
+    return await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _load)
 
 
 async def _with_ephemeral_client(owner_id: str, vault_secret_name: str, fn: Callable[[Any], Any]) -> Any:
@@ -1031,6 +1129,7 @@ def dispatch_connection_call(
             "username_hint": tg_conn["tg_username_hint"],
             "frozen": tg_conn["status"] == "frozen" or quota["is_frozen"],
             "frozen_reason": tg_conn["frozen_reason"] or quota["frozen_reason"],
+            "whitelisted_count": len(store.list_allowed_chats(user_id, chain_id, conn_id)),
             "trust_tier": quota["trust_tier"],
             "daily_limit": quota["daily_limit"],
             "sent_24h": quota["sent_24h"],

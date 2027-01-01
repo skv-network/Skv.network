@@ -1035,6 +1035,29 @@
                     </div>
                 </div>
 
+                <!-- 1c. Personal Telegram -->
+                <div class="profile-section" id="tg-section">
+                    <div class="profile-section-title">Telegram</div>
+                    <p id="tg-status" style="color:#8b949e;font-size:13px;margin:0 0 8px">Checking Telegram…</p>
+                    <p id="tg-count" style="margin:0 0 10px"></p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                        <button type="button" class="btn btn-primary btn-small" id="btn-tg-edit" onclick="tgEditChats()">Edit chats</button>
+                        <button type="button" class="btn btn-secondary btn-small" id="btn-tg-revoke" onclick="tgRevoke()">Revoke</button>
+                    </div>
+                    <div id="tg-editor" hidden>
+                        <p style="color:#8b949e;font-size:13px;margin:0 0 8px">Access is only to chats you select. Saving replaces the current list. No new login.</p>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+                            <button type="button" class="btn btn-secondary btn-small" onclick="tgSelectAll()">Select all</button>
+                            <button type="button" class="btn btn-secondary btn-small" onclick="tgClear()">Clear</button>
+                            <select id="tg-folder" class="sub-input" onchange="tgSelectFolder(this)"><option value="">Select by folder</option></select>
+                        </div>
+                        <input id="tg-search" class="form-input" type="search" placeholder="Search chats" oninput="tgFilterChats()" autocomplete="off">
+                        <p id="tg-selected" style="color:#8b949e;font-size:13px"></p>
+                        <div id="tg-list"></div>
+                        <button type="button" class="btn btn-primary btn-small" onclick="tgSaveChats()">Save chats</button>
+                    </div>
+                </div>
+
                 <!-- 2. Keys & Connect -->
                 <div class="profile-section" id="keys-connect-section">
                     <div class="profile-section-title" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
@@ -1630,6 +1653,145 @@
             loadUrlTokens();
             loadFeatures();
             loadJointProjects();
+            loadTelegramPanel();
+        }
+
+        let tgDialogs = [];
+        function tgPaintCount() {
+            const el = document.getElementById('tg-selected');
+            const n = document.querySelectorAll('#tg-list input[type=checkbox]:checked').length;
+            if (el) el.textContent = n + ' selected of ' + tgDialogs.length;
+        }
+        function tgFilterChats() {
+            const q = (document.getElementById('tg-search').value || '').trim().toLowerCase();
+            document.querySelectorAll('#tg-list .chat-item').forEach(row => {
+                row.style.display = !q || (row.dataset.hay || '').indexOf(q) !== -1 ? '' : 'none';
+            });
+        }
+        async function loadTelegramPanel() {
+            const statusEl = document.getElementById('tg-status');
+            const countEl = document.getElementById('tg-count');
+            const editBtn = document.getElementById('btn-tg-edit');
+            const revBtn = document.getElementById('btn-tg-revoke');
+            try {
+                const st = await apiCall('/api/v7/telegram/status?conn_id=telegram_personal');
+                const n = st.whitelisted_count ?? 0;
+                if (statusEl) statusEl.textContent = 'Status: ' + (st.status || 'unknown') + (st.username_hint ? ' · ' + st.username_hint : '');
+                if (countEl) countEl.textContent = 'Selected chats: ' + n;
+                if (editBtn) editBtn.disabled = st.status !== 'active';
+                if (revBtn) revBtn.disabled = false;
+            } catch (err) {
+                if (statusEl) statusEl.textContent = err.status === 404 || err.status === 403
+                    ? 'Telegram is not connected on this account.'
+                    : (err.message || 'Could not load Telegram status.');
+                if (countEl) countEl.textContent = '';
+                if (editBtn) editBtn.disabled = true;
+                if (revBtn) revBtn.disabled = true;
+            }
+        }
+        function tgRenderList(dialogs, folders, selectedIds) {
+            tgDialogs = dialogs || [];
+            const list = document.getElementById('tg-list');
+            const folder = document.getElementById('tg-folder');
+            list.innerHTML = '';
+            folder.innerHTML = '<option value="">Select by folder</option>';
+            (folders || []).forEach(f => {
+                const opt = document.createElement('option');
+                opt.value = String(f.id);
+                opt.textContent = f.title || ('Folder ' + f.id);
+                folder.append(opt);
+            });
+            folder.disabled = !(folders || []).length;
+            const picked = new Set((selectedIds || []).map(Number));
+            tgDialogs.forEach(d => {
+                const row = document.createElement('div');
+                row.className = 'chat-item';
+                row.style.padding = '4px 0';
+                const title = d.title || d.peer_title || ('Peer ' + d.peer_id);
+                row.dataset.hay = (title + ' ' + (d.username || '') + ' ' + d.peer_id).toLowerCase();
+                row.dataset.folders = (d.folder_ids || []).join(',');
+                const lbl = document.createElement('label');
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.dataset.peerId = d.peer_id;
+                cb.checked = picked.has(Number(d.peer_id));
+                cb.addEventListener('change', tgPaintCount);
+                lbl.append(cb, ' ' + title + (d.username ? ' (@' + d.username + ')' : ''));
+                row.append(lbl);
+                list.append(row);
+            });
+            tgPaintCount();
+        }
+        async function tgEditChats() {
+            const editor = document.getElementById('tg-editor');
+            editor.hidden = false;
+            try {
+                const data = await apiCall('/api/v7/telegram/dialogs?conn_id=telegram_personal');
+                const wl = await apiCall('/api/v7/telegram/whitelist?conn_id=telegram_personal');
+                tgRenderList(data.dialogs, data.folders, (wl.chats || []).map(c => c.peer_id));
+            } catch (err) {
+                showAlert('profile', 'error', err.message || 'Could not list Telegram chats.');
+            }
+        }
+        function tgSelectAll() {
+            const rows = [...document.querySelectorAll('#tg-list .chat-item')].filter(row => row.style.display !== 'none');
+            const n = rows.length;
+            if (!n) return;
+            if (!window.confirm('Give SKV on-demand read access to ' + n + ' chats?')) return;
+            rows.forEach(row => { row.querySelector('input[type=checkbox]').checked = true; });
+            tgPaintCount();
+        }
+        function tgClear() {
+            document.querySelectorAll('#tg-list input[type=checkbox]').forEach(cb => { cb.checked = false; });
+            tgPaintCount();
+        }
+        function tgSelectFolder(sel) {
+            const fid = sel.value;
+            sel.value = '';
+            if (!fid) return;
+            const rows = [...document.querySelectorAll('#tg-list .chat-item')].filter(row => {
+                return (',' + (row.dataset.folders || '') + ',').indexOf(',' + fid + ',') !== -1;
+            });
+            if (!rows.length) {
+                showAlert('profile', 'error', 'No chats from that folder are in this list.');
+                return;
+            }
+            if (!window.confirm('Give SKV on-demand read access to ' + rows.length + ' chats?')) return;
+            rows.forEach(row => { row.querySelector('input[type=checkbox]').checked = true; });
+            tgPaintCount();
+        }
+        async function tgSaveChats() {
+            const chats = [];
+            document.querySelectorAll('#tg-list input[type=checkbox]:checked').forEach(cb => {
+                const d = tgDialogs.find(x => Number(x.peer_id) === Number(cb.dataset.peerId)) || {};
+                chats.push({
+                    peer_id: Number(cb.dataset.peerId),
+                    peer_type: d.peer_type || 'user',
+                    title: d.title || '',
+                    username: d.username || '',
+                    allow_read: true,
+                    allow_draft: true,
+                    folder_id: (d.folder_ids || [])[0] ?? null
+                });
+            });
+            try {
+                const saved = await apiCall('/api/v7/telegram/whitelist', 'PUT', { conn_id: 'telegram_personal', chats: chats });
+                showAlert('profile', 'success', 'Saved ' + ((saved.chats || []).length) + ' chats.');
+                loadTelegramPanel();
+            } catch (err) {
+                showAlert('profile', 'error', err.message || 'Could not save chats.');
+            }
+        }
+        async function tgRevoke() {
+            if (!window.confirm('Revoke the SKV Assistant Telegram session?')) return;
+            try {
+                await apiCall('/api/v7/telegram/revoke', 'POST', { conn_id: 'telegram_personal' });
+                showAlert('profile', 'success', 'Telegram session revoked.');
+                document.getElementById('tg-editor').hidden = true;
+                loadTelegramPanel();
+            } catch (err) {
+                showAlert('profile', 'error', err.message || 'Revoke failed.');
+            }
         }
 
         function onQcManualKeyInput(val) {

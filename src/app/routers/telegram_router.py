@@ -100,7 +100,9 @@ body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;max-width
 .box{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:22px}
 button{background:#238636;color:#fff;border:0;border-radius:6px;padding:10px 16px;font-size:15px;cursor:pointer;margin-right:8px}
 button.danger{background:#da3633}button.sec{background:#30363d}
-input[type=text],input[type=password],input[type=tel]{width:100%;box-sizing:border-box;margin:8px 0;padding:9px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px}
+input[type=text],input[type=password],input[type=tel],input[type=search]{width:100%;box-sizing:border-box;margin:8px 0;padding:9px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:8px}
 .muted{color:#8b949e;font-size:14px}.warn{background:#2d1f00;border:1px solid #9e6a03;padding:10px;border-radius:6px;margin:12px 0;font-size:14px}
 .msg{white-space:pre-wrap;background:#0d1117;border:1px solid #30363d;padding:12px;border-radius:6px;margin:12px 0}
 label.chk{display:flex;gap:8px;align-items:flex-start;margin:10px 0;font-size:14px}
@@ -140,7 +142,14 @@ def render_telegram_setup_html(token: str, info: dict) -> HTMLResponse:
 </div>
 <div id="step4" class="hidden">
   <h3>Select Allowed Chats (Default: None)</h3>
-  <p class="muted">System chats (777000, @BotFather, banks/auth bots, Saved Messages) are permanently blocked.</p>
+  <p class="muted">System chats (777000, @BotFather, banks/auth bots, Saved Messages) are permanently blocked. Access is only to chats you select.</p>
+  <div class="tools">
+    <button type="button" class="sec" id="btnAll">Select all</button>
+    <button type="button" class="sec" id="btnClear">Clear</button>
+    <select id="folderPick"><option value="">Select by folder</option></select>
+  </div>
+  <input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off">
+  <p class="muted" id="chatCount"></p>
   <div id="chatList"></div>
   <button id="btnDone">Activate Connection</button>
 </div>
@@ -150,24 +159,81 @@ const base = {json_escape(base_path)};
 const out = document.getElementById('out');
 const show = id => ['step1','step2','step3','step4'].forEach(s => document.getElementById(s).classList.toggle('hidden', s !== id));
 let loadedDialogs = [];
-function renderDialogs(dialogs) {{
+let loadedFolders = [];
+function visibleChatRows() {{
+  const q = (document.getElementById('chatSearch').value || '').trim().toLowerCase();
+  return [...document.querySelectorAll('#chatList .chat-item')].filter(row => {{
+    const show = !q || (row.dataset.hay || '').indexOf(q) !== -1;
+    row.style.display = show ? '' : 'none';
+    return show;
+  }});
+}}
+function selectedChatCount() {{
+  return document.querySelectorAll('#chatList input[type=checkbox]:checked').length;
+}}
+function paintChatCount() {{
+  const el = document.getElementById('chatCount');
+  if (el) el.textContent = selectedChatCount() + ' selected of ' + loadedDialogs.length;
+}}
+function renderDialogs(dialogs, folders) {{
   loadedDialogs = dialogs || [];
+  loadedFolders = folders || [];
   const el = document.getElementById('chatList');
   el.innerHTML = '';
+  const folderPick = document.getElementById('folderPick');
+  folderPick.innerHTML = '<option value="">Select by folder</option>';
+  loadedFolders.forEach(f => {{
+    const opt = document.createElement('option');
+    opt.value = String(f.id);
+    opt.textContent = f.title || ('Folder ' + f.id);
+    folderPick.append(opt);
+  }});
+  folderPick.disabled = loadedFolders.length === 0;
   loadedDialogs.forEach(d => {{
     const row = document.createElement('div');
     row.className = 'chat-item';
+    const title = d.title || ('Peer ' + d.peer_id);
+    const uname = d.username ? (' (@' + d.username + ')') : '';
+    row.dataset.hay = (title + ' ' + (d.username || '') + ' ' + d.peer_id).toLowerCase();
+    row.dataset.folders = (d.folder_ids || []).join(',');
     const lbl = document.createElement('label');
     const cb = document.createElement('input');
     cb.type = 'checkbox'; cb.dataset.peerId = d.peer_id;
-    lbl.append(cb, ' ' + (d.title || ('Peer ' + d.peer_id)) + (d.username ? ' (@' + d.username + ')' : ''));
+    cb.addEventListener('change', paintChatCount);
+    lbl.append(cb, ' ' + title + uname);
     const sel = document.createElement('select');
     sel.dataset.modeFor = d.peer_id;
     sel.innerHTML = '<option value="rw">Read + Drafts</option><option value="ro">Read only</option>';
     row.append(lbl, sel);
     el.append(row);
   }});
+  paintChatCount();
 }}
+document.getElementById('chatSearch').addEventListener('input', () => visibleChatRows());
+document.getElementById('btnAll').onclick = () => {{
+  const rows = visibleChatRows();
+  const n = rows.length;
+  if (!n) return;
+  if (!window.confirm('Give SKV on-demand read access to ' + n + ' chats?')) return;
+  rows.forEach(row => {{ row.querySelector('input[type=checkbox]').checked = true; }});
+  paintChatCount();
+}};
+document.getElementById('btnClear').onclick = () => {{
+  document.querySelectorAll('#chatList input[type=checkbox]').forEach(cb => {{ cb.checked = false; }});
+  paintChatCount();
+}};
+document.getElementById('folderPick').onchange = () => {{
+  const fid = document.getElementById('folderPick').value;
+  if (!fid) return;
+  const rows = [...document.querySelectorAll('#chatList .chat-item')].filter(row => {{
+    return (',' + (row.dataset.folders || '') + ',').indexOf(',' + fid + ',') !== -1;
+  }});
+  document.getElementById('folderPick').value = '';
+  if (!rows.length) {{ out.textContent = 'No chats from that folder are in this list.'; return; }}
+  if (!window.confirm('Give SKV on-demand read access to ' + rows.length + ' chats?')) return;
+  rows.forEach(row => {{ row.querySelector('input[type=checkbox]').checked = true; }});
+  paintChatCount();
+}};
 document.getElementById('btnSend').onclick = async () => {{
   out.textContent = '';
   const r = await fetch(base + '/tg/send-code', {{method:'POST',headers:{{'Content-Type':'application/json'}},
@@ -184,7 +250,7 @@ document.getElementById('btnCode').onclick = async () => {{
   const d = await r.json().catch(()=>({{detail:'Failed'}}));
   if (!r.ok) {{ out.textContent = d.detail || 'Error'; return; }}
   if (d.step === 'awaiting_2fa') {{ document.getElementById('hint').textContent = d.hint || '(none)'; show('step3'); return; }}
-  renderDialogs(d.dialogs); show('step4');
+  renderDialogs(d.dialogs, d.folders); show('step4');
 }};
 document.getElementById('btn2fa').onclick = async () => {{
   out.textContent = '';
@@ -193,7 +259,7 @@ document.getElementById('btn2fa').onclick = async () => {{
   document.getElementById('pw2fa').value = '';
   const d = await r.json().catch(()=>({{detail:'Failed'}}));
   if (!r.ok) {{ out.textContent = d.detail || 'Error'; return; }}
-  renderDialogs(d.dialogs); show('step4');
+  renderDialogs(d.dialogs, d.folders); show('step4');
 }};
 document.getElementById('btnDone').onclick = async () => {{
   out.textContent = '';
@@ -383,13 +449,36 @@ async def tg_emergency_revoke(emergency_token: str, request: Request):
 
 # ─── Authenticated Management API (/api/v7/telegram/*) ──────────────────────
 
+def _resolved_tg(owner_id: str, request: Request, conn_id: str) -> tuple[str, dict | None]:
+    """Chain of the live Telegram connection when the session key's chain has none."""
+    tg = store.find_tg_connection(owner_id, _chain_id(request), conn_id)
+    if tg:
+        return tg.get("chain_id") or "", tg
+    return _chain_id(request), None
+
+
 @router.get("/api/v7/telegram/status")
 async def tg_api_status(request: Request, conn_id: str = "telegram_personal"):
     _need()
     uid = _uid(request)
-    cid = _chain_id(request)
+    chain, _tg = _resolved_tg(uid, request, conn_id)
     try:
-        return worker.dispatch_connection_call(uid, cid, conn_id, "status", path="/status", method="GET", ip=_ip(request))
+        return worker.dispatch_connection_call(uid, chain, conn_id, "status", path="/status", method="GET", ip=_ip(request))
+    except Exception as exc:
+        raise _map_tg_error(exc)
+
+
+@router.get("/api/v7/telegram/dialogs")
+async def tg_api_dialogs(request: Request, conn_id: str = "telegram_personal"):
+    """List dialogs with the saved session. Owner session key only. Does not send a login code."""
+    _need()
+    proof = verify_human_actor(request)
+    store.require_allowlisted(proof.owner_id)
+    _chain, tg = _resolved_tg(proof.owner_id, request, conn_id)
+    if not tg:
+        raise HTTPException(404, "Telegram connection is not configured")
+    try:
+        return await worker.list_dialogs_for_connection(proof.owner_id, tg)
     except Exception as exc:
         raise _map_tg_error(exc)
 
@@ -399,7 +488,8 @@ async def tg_api_whitelist_get(request: Request, conn_id: str = "telegram_person
     _need()
     proof = verify_human_actor(request)
     store.require_allowlisted(proof.owner_id)
-    return {"ok": True, "chats": store.list_allowed_chats(proof.owner_id, _chain_id(request), conn_id)}
+    chain, _tg = _resolved_tg(proof.owner_id, request, conn_id)
+    return {"ok": True, "chain_id": chain, "chats": store.list_allowed_chats(proof.owner_id, chain, conn_id)}
 
 
 class WhitelistUpdateReq(BaseModel):
@@ -414,9 +504,10 @@ async def tg_api_whitelist_put(req: WhitelistUpdateReq, request: Request):
     proof = verify_human_actor(request)
     try:
         store.require_allowlisted(proof.owner_id)
+        chain, _tg = _resolved_tg(proof.owner_id, request, req.conn_id)
         saved = store.replace_allowed_chats(
             proof.owner_id,
-            _chain_id(request),
+            chain,
             req.conn_id,
             req.chats,
             added_via=proof.via,
@@ -457,9 +548,10 @@ class RevokeReq(BaseModel):
 async def tg_api_revoke(req: RevokeReq, request: Request):
     _need()
     proof = verify_human_actor(request)
+    chain, _tg = _resolved_tg(proof.owner_id, request, req.conn_id)
     try:
         return await worker.revoke_telegram_connection_async(
-            proof.owner_id, _chain_id(request), req.conn_id, actor=proof.via, ip=_ip(request)
+            proof.owner_id, chain, req.conn_id, actor=proof.via, ip=_ip(request)
         )
     except Exception as exc:
         raise _map_tg_error(exc)

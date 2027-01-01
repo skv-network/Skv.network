@@ -372,6 +372,26 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
     }
 
 
+def find_tg_connection(owner_id: str, chain_id: str = "", conn_id: str = "telegram_personal") -> dict | None:
+    """Prefer the chain on the caller's key. If that chain has no row, use the owner's live connection."""
+    hit = get_tg_connection(owner_id, chain_id, conn_id)
+    if hit:
+        return hit
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        row = c.execute(
+            "SELECT chain_id FROM tg_connections WHERE owner_id=? AND conn_id=? AND status!='revoked' "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (owner_id, conn_id),
+        ).fetchone()
+    finally:
+        c.close()
+    if not row:
+        return None
+    return get_tg_connection(owner_id, row[0] or "", conn_id)
+
+
 def unfreeze_account(owner_id: str, chain_id: str = "", conn_id: str = "telegram_personal") -> dict:
     """Admin-only unfreeze of tg_identity_ledger and tg_connections."""
     c = vault._db()
