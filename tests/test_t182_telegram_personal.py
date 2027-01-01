@@ -163,8 +163,15 @@ class FakeTelethonClient:
     async def get_dialog_filters(self):
         return [{"id": 1, "title": "Work"}]
 
-    async def get_messages(self, peer_id: int, limit: int = 10):
-        return list(FakeTelethonClient.messages_by_peer.get(int(peer_id), []))[:limit]
+    async def get_messages(self, peer_id: int, limit: int = 10, search: str | None = None):
+        raw = getattr(peer_id, "user_id", None)
+        if raw is None:
+            raw = getattr(peer_id, "chat_id", None)
+        if raw is None:
+            raw = getattr(peer_id, "channel_id", None)
+        if raw is None:
+            raw = int(peer_id)
+        return list(FakeTelethonClient.messages_by_peer.get(int(raw), []))[:limit]
 
     async def send_message(self, peer_id: int, text: str, reply_to=None):
         if FakeTelethonClient.fail_send_exc is not None:

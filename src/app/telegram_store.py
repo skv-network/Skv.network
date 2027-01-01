@@ -104,6 +104,9 @@ def ensure_schema(c) -> None:
         created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (owner_id, chain_id, conn_id, peer_id)
     )""")
+    chat_cols = {row[1] for row in c.execute("PRAGMA table_info(tg_allowed_chats)")}
+    if "access_hash" not in chat_cols:
+        c.execute("ALTER TABLE tg_allowed_chats ADD COLUMN access_hash INTEGER")
     c.execute("""CREATE TABLE IF NOT EXISTS tg_drafts (
         draft_id            TEXT PRIMARY KEY,
         owner_id            TEXT NOT NULL,
@@ -442,6 +445,7 @@ def insert_allowed_chat(
     allow_read: bool = True,
     allow_draft: bool = False,
     added_via: str = "include_new",
+    access_hash=None,
 ) -> None:
     """Add one chat. Does not delete the rest of the list. Sending stays off unless allow_draft is set."""
     c = vault._db()
@@ -450,12 +454,13 @@ def insert_allowed_chat(
         c.execute(
             "INSERT OR IGNORE INTO tg_allowed_chats "
             "(owner_id, chain_id, conn_id, peer_id, peer_type, peer_title, peer_username, "
-            "folder_id, is_existing_contact, allow_read, allow_draft, added_via) "
-            "VALUES (?,?,?,?,?,?,?,NULL,0,?,?,?)",
+            "folder_id, is_existing_contact, allow_read, allow_draft, added_via, access_hash) "
+            "VALUES (?,?,?,?,?,?,?,NULL,0,?,?,?,?)",
             (
                 owner_id, chain_id or "", conn_id, int(peer_id), peer_type or "user",
                 (peer_title or "")[:120], (peer_username or "").lstrip("@")[:64],
                 1 if allow_read else 0, 1 if allow_draft else 0, added_via,
+                _hash_or_none(access_hash),
             ),
         )
         c.commit()
@@ -555,6 +560,7 @@ def replace_allowed_chats(
             "is_existing_contact": 1 if ch.get("is_existing_contact") else 0,
             "allow_read": 1 if ch.get("allow_read", True) else 0,
             "allow_draft": 1 if ch.get("allow_draft", True) else 0,
+            "access_hash": _hash_or_none(ch.get("access_hash")),
         })
 
     c = vault._db()
@@ -568,12 +574,13 @@ def replace_allowed_chats(
             c.execute(
                 "INSERT INTO tg_allowed_chats "
                 "(owner_id, chain_id, conn_id, peer_id, peer_type, peer_title, peer_username, "
-                "folder_id, is_existing_contact, allow_read, allow_draft, added_via) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "folder_id, is_existing_contact, allow_read, allow_draft, added_via, access_hash) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     owner_id, chain_id or "", conn_id, item["peer_id"], item["peer_type"],
                     item["peer_title"], item["peer_username"], item["folder_id"],
                     item["is_existing_contact"], item["allow_read"], item["allow_draft"], added_via,
+                    item["access_hash"],
                 ),
             )
         c.commit()
@@ -588,7 +595,7 @@ def list_allowed_chats(owner_id: str, chain_id: str, conn_id: str = "telegram_pe
         ensure_schema(c)
         rows = c.execute(
             "SELECT peer_id, peer_type, peer_title, peer_username, folder_id, is_existing_contact, "
-            "allow_read, allow_draft, added_via, created_at "
+            "allow_read, allow_draft, added_via, created_at, access_hash "
             "FROM tg_allowed_chats WHERE owner_id=? AND chain_id=? AND conn_id=? ORDER BY peer_title, peer_id",
             (owner_id, chain_id or "", conn_id),
         ).fetchall()
@@ -606,6 +613,7 @@ def list_allowed_chats(owner_id: str, chain_id: str, conn_id: str = "telegram_pe
             "allow_draft": bool(r[7]),
             "added_via": r[8],
             "created_at": r[9],
+            "access_hash": r[10],
         }
         for r in rows
     ]
@@ -617,7 +625,7 @@ def get_allowed_chat(owner_id: str, chain_id: str, conn_id: str, peer_id: int) -
         ensure_schema(c)
         r = c.execute(
             "SELECT peer_id, peer_type, peer_title, peer_username, folder_id, is_existing_contact, "
-            "allow_read, allow_draft, added_via "
+            "allow_read, allow_draft, added_via, access_hash "
             "FROM tg_allowed_chats WHERE owner_id=? AND chain_id=? AND conn_id=? AND peer_id=?",
             (owner_id, chain_id or "", conn_id, int(peer_id)),
         ).fetchone()
@@ -635,7 +643,73 @@ def get_allowed_chat(owner_id: str, chain_id: str, conn_id: str, peer_id: int) -
         "allow_read": bool(r[6]),
         "allow_draft": bool(r[7]),
         "added_via": r[8],
+        "access_hash": r[9],
     }
+
+
+def _hash_or_none(value):
+    if value is None or value == "":
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n or None
+
+
+def public_chat(chat: dict) -> dict:
+    """Allowlist row for an agent. The access hash stays on the server."""
+    return {k: v for k, v in chat.items() if k != "access_hash"}
+
+
+def match_allowed_chat(chats: list[dict], query: str):
+    """Case-insensitive title or @username. One hit, or (None, candidates)."""
+    needle = (query or "").strip()
+    if needle.startswith("@"):
+        needle = needle[1:]
+    key = needle.casefold()
+    if not key:
+        return None, []
+    exact_user = [c for c in chats if (c.get("peer_username") or "").casefold() == key]
+    exact_title = [c for c in chats if (c.get("peer_title") or "").casefold() == key]
+    if len(exact_user) == 1:
+        return exact_user[0], None
+    if len(exact_title) == 1 and not exact_user:
+        return exact_title[0], None
+    exact = exact_user or exact_title
+    if len(exact) > 1:
+        return None, exact
+    partial = [
+        c for c in chats
+        if key in (c.get("peer_title") or "").casefold() or key in (c.get("peer_username") or "").casefold()
+    ]
+    if len(partial) == 1:
+        return partial[0], None
+    return None, partial
+
+
+def remember_access_hash(owner_id: str, chain_id: str, conn_id: str, peer_id: int, access_hash, peer_type: str = "") -> None:
+    h = _hash_or_none(access_hash)
+    if h is None:
+        return
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        if peer_type:
+            c.execute(
+                "UPDATE tg_allowed_chats SET access_hash=?, peer_type=? "
+                "WHERE owner_id=? AND chain_id=? AND conn_id=? AND peer_id=?",
+                (h, peer_type, owner_id, chain_id or "", conn_id, int(peer_id)),
+            )
+        else:
+            c.execute(
+                "UPDATE tg_allowed_chats SET access_hash=? "
+                "WHERE owner_id=? AND chain_id=? AND conn_id=? AND peer_id=?",
+                (h, owner_id, chain_id or "", conn_id, int(peer_id)),
+            )
+        c.commit()
+    finally:
+        c.close()
 
 
 # ─── Encrypted Drafts (AES-256-GCM + auto-wipe) ─────────────────────────────

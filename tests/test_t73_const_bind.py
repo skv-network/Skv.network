@@ -256,6 +256,13 @@ class GateTests(Base):
         self.assertTrue(CB.gate_needed("cube_create", {}))
         self.assertFalse(CB.gate_needed("cube_create", {"cube_publish": False}))
         self.assertTrue(CB.gate_needed("vault_inject", {}))
+        self.assertFalse(CB.gate_needed("vault_inject", {"path": "/chats"}))
+        self.assertFalse(CB.gate_needed("vault_inject", {"path": "/messages", "method": "POST"}))
+        self.assertFalse(CB.gate_needed("vault_inject", {"path": "search"}))
+        self.assertFalse(CB.gate_needed("vault_inject", {"path": "/status"}))
+        self.assertTrue(CB.gate_needed("vault_inject", {"path": "/drafts"}))
+        self.assertTrue(CB.gate_needed("vault_inject", {"path": "/drafts/confirm"}))
+        self.assertTrue(CB.gate_needed("vault_inject", {"path": "/send"}))
         self.assertTrue(CB.gate_needed("joint_project", {"action": "invite"}))
         self.assertFalse(CB.gate_needed("joint_project", {"action": "list"}))
         for t in ("memory_search", "memory_start", "turn", "board_act", "drive_put", "cube_vote", "cube_search", "consult", "step_zero"):

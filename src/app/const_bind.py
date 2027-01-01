@@ -324,13 +324,25 @@ def gate(user, tool, ack="", now=None, db=None):
             c.close()
 
 
+_READ_PATHS = {"/status", "/chats", "/messages", "/search"}
+
+
+def _vault_path(path) -> str:
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    p = "/" + raw.lstrip("/")
+    return p.split("?", 1)[0].rstrip("/") or "/"
+
+
 def gate_needed(tool, kwargs, probe=None):
     """Is THIS call irreversible? probe(cube_id) -> {"hooks": bool, "author": str, "me": str} for cube_install (None = unknown = not gated)."""
     k = kwargs or {}
     if tool == "cube_create":
         return bool(k.get("cube_publish", True))
     if tool == "vault_inject":
-        return True
+        # Reads do not need ack=const. Drafts and sends stay gated.
+        return _vault_path(k.get("path")) not in _READ_PATHS
     if tool in ("joint_project", "joint"):
         return str(k.get("action") or "").strip().lower() == "invite"
     if (tool == "cube_install" or (tool == "cube_act" and str(k.get("action") or "").strip().lower() == "install")) and probe:

@@ -341,6 +341,7 @@ def _extract_peer_meta(dialog: Any) -> dict:
             "is_fake": bool(dialog.get("is_fake", False)),
             "is_existing_contact": bool(dialog.get("is_existing_contact", dialog.get("is_contact", False))),
             "folder_ids": list(dialog.get("folder_ids") or []),
+            "access_hash": store._hash_or_none(dialog.get("access_hash")),
         }
     entity = getattr(dialog, "entity", dialog)
     pid = int(getattr(dialog, "id", getattr(entity, "id", 0)))
@@ -365,7 +366,224 @@ def _extract_peer_meta(dialog: Any) -> dict:
         "is_fake": bool(getattr(entity, "fake", False)),
         "is_existing_contact": is_contact,
         "folder_ids": list(getattr(dialog, "folder_ids", None) or []),
+        "access_hash": store._hash_or_none(getattr(entity, "access_hash", None)),
     }
+
+
+def _hash_as_text(dialog: dict) -> dict:
+    """Send the access hash as a decimal string so a browser does not round it."""
+    out = dict(dialog)
+    ah = out.get("access_hash")
+    if ah is not None:
+        out["access_hash"] = str(ah)
+    return out
+
+
+def build_input_peer(chat: dict):
+    """InputPeer from a stored id, type, and access hash. Username string if the hash is missing."""
+    from telethon.tl.types import InputPeerChannel, InputPeerChat, InputPeerUser
+    pid = int(chat["peer_id"])
+    ptype = str(chat.get("peer_type") or "user").lower()
+    ah = store._hash_or_none(chat.get("access_hash"))
+    username = str(chat.get("peer_username") or chat.get("username") or "").lstrip("@")
+    if ptype == "chat":
+        return InputPeerChat(-pid if pid < 0 else pid)
+    if ptype == "channel":
+        if pid < 0:
+            marked = str(pid)
+            channel_id = int(marked[4:]) if marked.startswith("-100") else -pid
+        else:
+            channel_id = pid
+        if ah:
+            return InputPeerChannel(channel_id, ah)
+        return username or None
+    if ah:
+        return InputPeerUser(pid if pid > 0 else -pid, ah)
+    return username or None
+
+
+def _pick_chat(user_id: str, chain_id: str, conn_id: str, payload: dict):
+    """One allowlisted chat from peer_id or from a title / @username."""
+    raw_peer = payload.get("peer_id") if isinstance(payload, dict) else None
+    if raw_peer is not None and str(raw_peer).strip() != "":
+        peer_id = int(raw_peer)
+        chat = store.get_allowed_chat(user_id, chain_id, conn_id, peer_id)
+        if chat and not chat.get("allow_read"):
+            raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not in the user's allowed Telegram chats")
+        if chat:
+            return chat, None
+        # Unknown id still reaches the read path so an explicit include-new opt-in can admit it.
+        return {
+            "peer_id": peer_id,
+            "peer_type": "user",
+            "peer_title": "",
+            "peer_username": "",
+            "allow_read": False,
+            "access_hash": None,
+        }, None
+    query = str((payload or {}).get("chat") or "").strip()
+    if not query:
+        raise ValueError("peer_id or chat is required")
+    chats = [c for c in store.list_allowed_chats(user_id, chain_id, conn_id) if c.get("allow_read")]
+    hit, candidates = store.match_allowed_chat(chats, query)
+    if hit:
+        return hit, None
+    return None, candidates or []
+
+
+def _search_targets(user_id: str, chain_id: str, conn_id: str, chats_filter):
+    """Allowlisted chats to search. No filter means the whole list, one global request."""
+    allowed = [c for c in store.list_allowed_chats(user_id, chain_id, conn_id) if c.get("allow_read")]
+    if chats_filter is None or chats_filter == "" or chats_filter == []:
+        return allowed, None, False
+    if isinstance(chats_filter, (str, int)):
+        items = [chats_filter]
+    elif isinstance(chats_filter, list):
+        items = chats_filter
+    else:
+        raise ValueError("chats must be a title, @username, peer id, or a list of those")
+    if len(items) > 8:
+        raise ValueError("chats filter accepts at most 8 chats; omit it to search the allowlist")
+    picked = []
+    for item in items:
+        text = str(item).strip()
+        if text.lstrip("-").isdigit():
+            peer_id = int(text)
+            chat = store.get_allowed_chat(user_id, chain_id, conn_id, peer_id)
+            if not chat or not chat.get("allow_read"):
+                raise guard.PeerNotWhitelistedError(
+                    f"Peer {peer_id} is not in the user's allowed Telegram chats"
+                )
+            picked.append(chat)
+            continue
+        hit, candidates = store.match_allowed_chat(allowed, text)
+        if hit:
+            picked.append(hit)
+            continue
+        return None, candidates or [], True
+    return picked, None, True
+
+
+async def resolve_input_peer(client: Any, chat: dict, owner_id: str, chain_id: str, conn_id: str):
+    """InputPeer for an allowlisted chat. Hash, then username, then one dialog refresh."""
+    try:
+        from telethon import utils
+        from telethon.tl.types import InputPeerChannel, InputPeerChat, InputPeerUser
+    except ImportError:
+        # Host unit tests use a fake client and do not install Telethon. Production image has it.
+        return int(chat["peer_id"])
+
+    want = int(chat["peer_id"])
+    built = build_input_peer(chat)
+    if isinstance(built, (InputPeerUser, InputPeerChat, InputPeerChannel)):
+        return built
+
+    username = built if isinstance(built, str) else ""
+    if username:
+        ent = None
+        try:
+            ent = await client.get_entity(username)
+        except Exception:
+            ent = None
+        if ent is not None and _entity_matches(ent, want, utils):
+            _remember_entity_hash(ent, owner_id, chain_id, conn_id, want, str(chat.get("peer_type") or ""))
+            return ent
+
+    dialogs = await client.get_dialogs(limit=300)
+    for dialog in dialogs or []:
+        meta = _extract_peer_meta(dialog)
+        if int(meta.get("peer_id") or 0) != want:
+            continue
+        if meta.get("access_hash"):
+            store.remember_access_hash(
+                owner_id, chain_id, conn_id, want, meta["access_hash"], meta.get("peer_type") or "",
+            )
+        rebuilt = build_input_peer({
+            **chat,
+            "access_hash": meta.get("access_hash"),
+            "peer_type": meta.get("peer_type") or chat.get("peer_type"),
+            "peer_username": meta.get("username") or chat.get("peer_username"),
+        })
+        if isinstance(rebuilt, (InputPeerUser, InputPeerChat, InputPeerChannel)):
+            return rebuilt
+        entity = getattr(dialog, "entity", None)
+        if entity is not None:
+            return entity
+        return await client.get_entity(want)
+    raise ValueError(f"Could not resolve Telegram peer {want}")
+
+
+def _entity_matches(entity: Any, want: int, utils) -> bool:
+    try:
+        return int(utils.get_peer_id(entity)) == int(want)
+    except Exception:
+        return int(getattr(entity, "id", 0) or 0) == int(want)
+
+
+def _remember_entity_hash(entity: Any, owner_id: str, chain_id: str, conn_id: str, peer_id: int, peer_type: str) -> None:
+    ah = store._hash_or_none(getattr(entity, "access_hash", None))
+    if ah is None:
+        return
+    store.remember_access_hash(owner_id, chain_id, conn_id, peer_id, ah, peer_type)
+
+
+async def backfill_access_hashes(
+    owner_id: str,
+    chain_id: str,
+    conn_id: str,
+    probe_peer_id: int | None = None,
+) -> dict:
+    """Fill missing allowlist hashes from one dialog listing. Counts only; no message text."""
+    tg_conn = store.get_tg_connection(owner_id, chain_id, conn_id)
+    if not tg_conn or tg_conn.get("status") != "active":
+        raise ValueError("Telegram connection is not active")
+
+    async def _run(client: Any) -> dict:
+        dialogs = await client.get_dialogs(limit=300)
+        by_id: dict[int, dict] = {}
+        for dialog in dialogs or []:
+            meta = _extract_peer_meta(dialog)
+            by_id[int(meta["peer_id"])] = meta
+        rows = store.list_allowed_chats(owner_id, chain_id, conn_id)
+        updated = already = missing = nohash = 0
+        for row in rows:
+            pid = int(row["peer_id"])
+            if row.get("access_hash"):
+                already += 1
+                continue
+            meta = by_id.get(pid)
+            if not meta:
+                missing += 1
+                continue
+            if not meta.get("access_hash"):
+                nohash += 1
+                continue
+            store.remember_access_hash(
+                owner_id, chain_id, conn_id, pid, meta["access_hash"], meta.get("peer_type") or "",
+            )
+            updated += 1
+        probe = None
+        if probe_peer_id is not None:
+            fresh = store.get_allowed_chat(owner_id, chain_id, conn_id, int(probe_peer_id))
+            if not fresh:
+                probe = False
+            else:
+                try:
+                    peer = await resolve_input_peer(client, fresh, owner_id, chain_id, conn_id)
+                    probe = peer is not None
+                except Exception:
+                    probe = False
+        return {
+            "rows": len(rows),
+            "dialogs": len(by_id),
+            "updated": updated,
+            "already": already,
+            "missing": missing,
+            "nohash": nohash,
+            "probe_resolved": probe,
+        }
+
+    return await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _run)
 
 
 async def _fetch_filtered_dialogs(client: Any, self_tg_id: int) -> tuple[list[dict], list[dict]]:
@@ -725,7 +943,7 @@ async def list_dialogs_for_connection(owner_id: str, tg_conn: dict) -> dict:
         dialogs, folders = await _fetch_filtered_dialogs(client, self_id)
         return {
             "ok": True,
-            "dialogs": dialogs,
+            "dialogs": [_hash_as_text(d) for d in dialogs],
             "folders": folders,
             "chain_id": tg_conn.get("chain_id") or "",
             "conn_id": tg_conn.get("conn_id") or "telegram_personal",
@@ -959,11 +1177,11 @@ def _check_read_rate_limit(owner_id: str, chain_id: str, tg_user_id_hash: str) -
     try:
         store.ensure_schema(c)
         c_min = c.execute(
-            "SELECT COUNT(*) FROM tg_audit_log WHERE tg_user_id_hash=? AND action='read_messages' AND ts_epoch>=?",
+            "SELECT COUNT(*) FROM tg_audit_log WHERE tg_user_id_hash=? AND action IN ('read_messages','search_messages') AND ts_epoch>=?",
             (tg_user_id_hash, ts - 60),
         ).fetchone()[0]
         c_hr = c.execute(
-            "SELECT COUNT(*) FROM tg_audit_log WHERE tg_user_id_hash=? AND action='read_messages' AND ts_epoch>=?",
+            "SELECT COUNT(*) FROM tg_audit_log WHERE tg_user_id_hash=? AND action IN ('read_messages','search_messages') AND ts_epoch>=?",
             (tg_user_id_hash, ts - 3600),
         ).fetchone()[0]
     finally:
@@ -1063,7 +1281,8 @@ async def _read_messages_async(
         self_id = int(getattr(me, "id", 0))
         if peer_id == self_id:
             raise guard.PeerDeniedError("Saved Messages (self chat) is strictly denied")
-        return await client.get_messages(peer_id, limit=eff_limit)
+        peer = await resolve_input_peer(client, chat, owner_id, chain_id, conn_id)
+        return await client.get_messages(peer, limit=eff_limit)
 
     raw_msgs = await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _fetch)
 
@@ -1128,6 +1347,133 @@ async def _read_messages_async(
     }
 
 
+def _iso_date(m_date) -> str:
+    if isinstance(m_date, datetime):
+        if m_date.tzinfo is None:
+            m_date = m_date.replace(tzinfo=timezone.utc)
+        return m_date.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(m_date, (int, float)):
+        return datetime.fromtimestamp(float(m_date), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(m_date or "")
+
+
+def _message_peer_id(msg: Any) -> int | None:
+    if isinstance(msg, dict):
+        raw = msg.get("peer_id")
+        return int(raw) if raw is not None else None
+    peer = getattr(msg, "peer_id", None)
+    if peer is None:
+        return None
+    try:
+        from telethon import utils
+        return int(utils.get_peer_id(peer))
+    except Exception:
+        uid = getattr(peer, "user_id", None)
+        if uid is not None:
+            return int(uid)
+        cid = getattr(peer, "chat_id", None)
+        if cid is not None:
+            return -int(cid)
+        ch = getattr(peer, "channel_id", None)
+        if ch is not None:
+            return int(f"-100{int(ch)}")
+        return None
+
+
+def _sender_label(msg: Any, users_by_id: dict, chats_by_id: dict, title: str) -> str:
+    if isinstance(msg, dict):
+        return str(msg.get("sender") or title or "")[:80]
+    from_id = getattr(msg, "from_id", None)
+    if from_id is not None:
+        uid = getattr(from_id, "user_id", None)
+        if uid is not None:
+            user = users_by_id.get(int(uid))
+            if user is not None:
+                name = getattr(user, "first_name", None) or getattr(user, "username", None) or ""
+                if name:
+                    return str(name)[:80]
+        cid = getattr(from_id, "channel_id", None)
+        if cid is not None:
+            chat = chats_by_id.get(int(cid))
+            if chat is not None and getattr(chat, "title", None):
+                return str(chat.title)[:80]
+    post = getattr(msg, "post_author", None)
+    if post:
+        return str(post)[:80]
+    return str(title or "")[:80]
+
+
+def _search_hit(msg: Any, chat: dict, users_by_id: dict, chats_by_id: dict) -> dict:
+    title = str(chat.get("peer_title") or "")
+    return {
+        "peer_id": int(chat["peer_id"]),
+        "title": title,
+        "date": _iso_date(msg.get("date") if isinstance(msg, dict) else getattr(msg, "date", None)),
+        "sender": _sender_label(msg, users_by_id, chats_by_id, title),
+        "snippet": guard.redact_telegram_text(_format_message_text(msg))[:180],
+    }
+
+
+async def _search_messages_async(
+    owner_id: str,
+    chain_id: str,
+    conn_id: str,
+    tg_conn: dict,
+    targets: list[dict],
+    query: str,
+    limit: int,
+    scoped: bool,
+) -> dict:
+    allowed = [c for c in targets if c.get("allow_read")]
+    by_id = {int(c["peer_id"]): c for c in allowed}
+    _check_read_rate_limit(owner_id, chain_id, tg_conn["tg_user_id_hash"])
+
+    async def _run(client: Any) -> list[dict]:
+        hits: list[dict] = []
+        if not scoped:
+            from telethon.tl.functions.messages import SearchGlobalRequest
+            from telethon.tl.types import InputMessagesFilterEmpty, InputPeerEmpty
+            res = await client(SearchGlobalRequest(
+                q=query,
+                filter=InputMessagesFilterEmpty(),
+                min_date=None,
+                max_date=None,
+                offset_rate=0,
+                offset_peer=InputPeerEmpty(),
+                offset_id=0,
+                limit=min(max(limit * 4, limit), 40),
+            ))
+            users = {int(u.id): u for u in (getattr(res, "users", None) or []) if getattr(u, "id", None) is not None}
+            chats = {int(c.id): c for c in (getattr(res, "chats", None) or []) if getattr(c, "id", None) is not None}
+            for msg in getattr(res, "messages", None) or []:
+                pid = _message_peer_id(msg)
+                chat = by_id.get(pid) if pid is not None else None
+                if not chat:
+                    continue
+                hits.append(_search_hit(msg, chat, users, chats))
+                if len(hits) >= limit:
+                    break
+            return hits
+        for chat in allowed:
+            if len(hits) >= limit:
+                break
+            peer = await resolve_input_peer(client, chat, owner_id, chain_id, conn_id)
+            batch = await client.get_messages(peer, limit=limit, search=query)
+            for msg in batch or []:
+                hits.append(_search_hit(msg, chat, {}, {}))
+                if len(hits) >= limit:
+                    break
+        return hits
+
+    found = await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _run)
+    store.audit(
+        owner_id, chain_id, "search_messages",
+        tg_user_id_hash=tg_conn["tg_user_id_hash"],
+        ok=True, reason=f"count={len(found)}",
+    )
+    return {"ok": True, "count": len(found), "results": found}
+
+
 def dispatch_connection_call(
     user_id: str,
     chain_id: str,
@@ -1180,7 +1526,7 @@ def dispatch_connection_call(
 
     if p == "/chats":
         chats = store.list_allowed_chats(user_id, chain_id, conn_id)
-        return {"ok": True, "connection": conn_id, "chats": chats}
+        return {"ok": True, "connection": conn_id, "chats": [store.public_chat(c) for c in chats]}
 
     payload = {}
     if body:
@@ -1192,19 +1538,36 @@ def dispatch_connection_call(
     if p == "/messages":
         if tg_conn["status"] != "active":
             raise ValueError(f"Telegram connection is {tg_conn['status']}")
-        if payload.get("peer_id") is None:
-            raise ValueError("peer_id is required")
+        chat_row, candidates = _pick_chat(user_id, chain_id, conn_id, payload)
+        if candidates is not None:
+            return {"ok": False, "match": "ambiguous" if candidates else "none", "candidates": [store.public_chat(c) for c in candidates]}
         return _run_coro(
             _read_messages_async(
                 user_id,
                 chain_id,
                 conn_id,
                 tg_conn,
-                int(payload["peer_id"]),
+                int(chat_row["peer_id"]),
                 int(payload.get("limit") or READ_DEFAULT_LIMIT),
                 int(payload.get("days") or READ_DEFAULT_DAYS),
             )
         )
+
+    if p == "/search":
+        if tg_conn["status"] != "active":
+            raise ValueError(f"Telegram connection is {tg_conn['status']}")
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            raise ValueError("query is required")
+        if len(query) > 200:
+            raise ValueError("query is too long")
+        limit = max(1, min(int(payload.get("limit") or 8), 20))
+        targets, candidates, scoped = _search_targets(user_id, chain_id, conn_id, payload.get("chats"))
+        if candidates is not None:
+            return {"ok": False, "match": "ambiguous" if candidates else "none", "candidates": [store.public_chat(c) for c in candidates]}
+        return _run_coro(_search_messages_async(
+            user_id, chain_id, conn_id, tg_conn, targets or [], query, limit, scoped,
+        ))
 
     if p == "/drafts" and m == "POST":
         if tg_conn["status"] == "frozen":
