@@ -133,6 +133,7 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "the rows in profile_rows (and open profile duties), or send no_changes with a reason. "
         'Optional: for lasting items in l2_tail_candidates, add "PROMOTE_TAILS: <id>" (max 2) or '
         '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
+        "Read the L1 summaries below and prev_l2. l1:<rowid> is a summary row, not an event id. "
         "Save in your Step 2 draft call (turn(user_message=..., draft=..., l2_summary=\"<your L2 summary>\", "
         'source_event_ids="%s", profile_review={"no_changes":true,"reason":"<why >=20 chars>"} or '
         'profile_review={"ops":[...]})) or on the next user message\'s turn call '
@@ -701,6 +702,31 @@ def build_l2_package(
             "text": " ".join(str(text or "").split()),
         })
     ids_csv = ",".join(l1_ids)
+    prev_l2 = None
+    try:
+        if "text" in l2_cols and int(l2_to) > 0:
+            pcands = conn.execute(
+                f"SELECT rowid, {l2_pk}, text, {l2_fr}, to_rowid, {l2_ch} "
+                "FROM summary_l2_blocks WHERE source='agent' AND text IS NOT NULL AND TRIM(text)!='' "
+                "AND COALESCE(to_rowid, 0) <= ? "
+                "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 20",
+                (int(l2_to),),
+            ).fetchall()
+            if scope is not None:
+                pcands = [
+                    r for r in pcands
+                    if scope["summary_visible"]("l2", "agent:%s" % (r[1] or ""), r[3], r[4], r[5])
+                ]
+            if pcands:
+                pr = pcands[0]
+                prev_l2 = {
+                    "id": "l2:%d" % int(pr[0]),
+                    "text": _trim(pr[2] or "", L1_PREV_TEXT_CLIP),
+                    "from_rowid": pr[3],
+                    "to_rowid": pr[4],
+                }
+    except Exception:
+        prev_l2 = None
     pkg = {
         "mandatory": True,
         "count": len(l1_list),
@@ -709,6 +735,8 @@ def build_l2_package(
         "source_l1_ids": l1_ids,
         "instruction": l2_instruction(len(l1_list), ids_csv),
     }
+    if prev_l2:
+        pkg["prev_l2"] = prev_l2
     if user_id:
         try:
             from app import open_tails as _ot

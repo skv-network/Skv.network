@@ -643,6 +643,13 @@ def collect(resp, state):
         }
         if l2_pkg:
             l2_item["l2_package"] = l2_pkg
+        elif due.get("l2_rows"):
+            # Cached turns drop l2_package. The rows stay so the duty is not ids-only.
+            l2_item["l2_rows"] = list(due.get("l2_rows") or [])
+            if due.get("prev_l2"):
+                l2_item["prev_l2"] = due.get("prev_l2")
+            if due.get("l2_instruction"):
+                l2_item["do"] = due.get("l2_instruction")
         items.append(l2_item)
     for row in resp.get("profile_duties") or []:
         if not isinstance(row, dict):
@@ -832,10 +839,19 @@ def _render(item, state, queued, author=""):
             draft["l1_summaries"] = list(pkg.get("l1_summaries") or [])
             draft["source_l1_ids"] = list(pkg.get("source_l1_ids") or [])
             draft["instruction"] = pkg.get("instruction") or ""
+            if pkg.get("prev_l2"):
+                draft["prev_l2"] = pkg.get("prev_l2")
             if pkg.get("l2_tail_candidates"):
                 draft["l2_tail_candidates"] = list(pkg["l2_tail_candidates"])
             if pkg.get("open_board_items"):
                 draft["open_board_items"] = list(pkg["open_board_items"])
+        elif kind == "l2" and item.get("l2_rows"):
+            draft["mandatory"] = True
+            draft["l1_summaries"] = list(item.get("l2_rows") or [])
+            draft["source_l1_ids"] = list(item.get("source_event_ids") or [])
+            draft["instruction"] = str(item.get("do") or "")
+            if item.get("prev_l2"):
+                draft["prev_l2"] = item.get("prev_l2")
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
@@ -1166,6 +1182,15 @@ def _profile_actionable(item):
     return False
 
 
+def _l2_item_has_text(item):
+    """True when the L2 duty itself carries L1 summary text."""
+    if not isinstance(item, dict):
+        return False
+    pkg = item.get("l2_package") if isinstance(item.get("l2_package"), dict) else {}
+    rows = list(pkg.get("l1_summaries") or item.get("l2_rows") or [])
+    return any(isinstance(row, dict) and str(row.get("text") or "").strip() for row in rows)
+
+
 def _gateable(item, author=""):
     """Miss and GATED only for a debt the agent can actually close."""
     if not isinstance(item, dict):
@@ -1176,6 +1201,9 @@ def _gateable(item, author=""):
     if kind not in _GATE_KINDS:
         return False
     if kind == "profile" and not _profile_actionable(item):
+        return False
+    if kind == "l2" and not _l2_item_has_text(item):
+        # No L1 text was delivered. Do not withhold memory for an id list.
         return False
     do = str(item.get("do") or "").strip()
     if do:

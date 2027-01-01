@@ -1845,14 +1845,23 @@ def _finish(resp, ctx):
     _sd_cur = resp.get("summary_due")
     if isinstance(_sd_cur, dict) and isinstance(_sd_cur.get("l2_package"), dict):
         _l2p = _sd_cur["l2_package"]
+        _l2_items = (
+            _l2p.get("l1_summaries") or _l2p.get("l1_blocks") or _l2p.get("items") or _l2p.get("blocks") or []
+        )
         _l2_sig_src = json.dumps(
-            {"ids": _l2p.get("source_l1_ids") or [], "n": len(_l2p.get("l1_blocks") or _l2p.get("items") or _l2p.get("blocks") or [])},
+            {"ids": _l2p.get("source_l1_ids") or [], "n": len(_l2_items)},
             sort_keys=True, ensure_ascii=False,
         )
         _l2_sig = hashlib.sha1(_l2_sig_src.encode("utf-8", "replace")).hexdigest()[:12]
         _last_l2_turn = int(st.get("l2_pkg_turn") or 0)
         if not step_one and st.get("l2_pkg_sig") == _l2_sig and _last_l2_turn > 0 and (turn_no - _last_l2_turn) < 5:
+            # The duplicate package leaves summary_due, but the duty still needs the L1 text.
             _sd_cur = dict(_sd_cur)
+            _sd_cur["l2_rows"] = list(_l2_items)
+            if _l2p.get("prev_l2"):
+                _sd_cur["prev_l2"] = _l2p.get("prev_l2")
+            if _l2p.get("instruction"):
+                _sd_cur["l2_instruction"] = _l2p.get("instruction")
             _sd_cur.pop("l2_package", None)
             _sd_cur["l2_package_cached"] = True
             resp["summary_due"] = _sd_cur
