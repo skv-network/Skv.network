@@ -17,7 +17,7 @@ VERIFY: [check against CUBE 01-05 + hallucinations]
 CORRECT: [improvements — MUST differ from draft]
 </thinking>
 [Final response for user]
-🔐 SKV | #N | READ ✓ | VERIFY ✓ | CORRECT ✓ | OUTPUT ✓
+🔐 SKV | #N | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
 
 CRITICAL INFORMATION:
 • If you learn passwords, keys, major decisions → mark with !!!

@@ -637,10 +637,30 @@ def note_empty_used(agent, session, uid, relevant_empty):
     return n
 
 
-def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message=""):
-    """Flags that go inside the seal. N=3 empty used_ids when step 1 showed hits."""
+def l1_pending_of(body):
+    """Uncovered L1 turns on a step-1 body. 20 or more is overdue. 0 means not due."""
+    if not isinstance(body, dict):
+        return 0
+    due = body.get("summary_due")
+    if isinstance(due, dict) and due.get("l1_pending") is not None:
+        try:
+            return int(due.get("l1_pending") or 0)
+        except (TypeError, ValueError):
+            return 0
+    for item in body.get("duties") or []:
+        if isinstance(item, dict) and str(item.get("id") or "") == "l1_overdue":
+            return 20
+    return 0
+
+
+def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0):
+    """Seal flags: STEP1, TAG, IDS, DUTY, L1. N=3 empty used_ids when step 1 showed hits.
+
+    no_read and unverified are ignored. Those marks belonged to the old READ/VERIFY ritual.
+    """
+    del no_read, unverified, user_message
     st = echo_state()
-    read = "✗" if not step1 else ("?" if no_read else "✓")
+    step1_mark = "✓" if step1 else "✗"
     ctx_bad = False
     if uid:
         try:
@@ -648,17 +668,12 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
             ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
         except Exception:
             ctx_bad = False
-    if ctx_bad:
-        verify = "✗"
-    elif unverified:
-        verify = "?"
-    else:
-        verify = "✓"
+    tag_mark = "✗" if ctx_bad else "✓"
     used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
     issued_ids = parse_used_ids(issued)
     issued_set = set(issued_ids)
     subset_ok = True
-    if step1 and used:
+    if step1 and used and issued_ids:
         subset_ok = all(one in issued_set for one in used)
     sa = search_as
     if isinstance(sa, (list, tuple)):
@@ -667,24 +682,46 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
     relevant_empty = bool(step1 and issued_ids and not legit and not used)
     streak = note_empty_used(actor, session, uid, relevant_empty)
     empty_bad = bool(relevant_empty and streak >= EMPTY_USED_AFTER)
-    closed = True
-    if had_mandatory:
-        closed = bool(st.get("duty") or st.get("l1") or st.get("l2") or st.get("duty_ack") or st.get("l1_edit") or st.get("l2_edit"))
-    correct = "✓" if (subset_ok and not empty_bad and closed) else "✗"
-    return {"read": read, "verify": verify, "correct": correct, "output": "✓", "empty_streak": streak}
+    if not issued_ids:
+        ids_mark = "—"
+    elif (not subset_ok) or empty_bad:
+        ids_mark = "✗"
+    else:
+        ids_mark = "✓"
+    written = bool(st.get("l1") or st.get("l1_edit"))
+    if had_mandatory and not written:
+        closed = bool(st.get("duty") or st.get("l2") or st.get("duty_ack") or st.get("l2_edit"))
+    else:
+        closed = True
+    duty_mark = "✓" if closed else "✗"
+    try:
+        pending = int(l1_pending or 0)
+    except (TypeError, ValueError):
+        pending = 0
+    if written:
+        l1_mark = "✓"
+    elif pending >= 20:
+        l1_mark = "✗"
+    else:
+        l1_mark = "—"
+    return {
+        "step1": step1_mark, "tag": tag_mark, "ids": ids_mark, "duty": duty_mark, "l1": l1_mark,
+        "empty_streak": streak,
+    }
 
 
 def paint_seal(n, code, judged, half=False):
-    """One seal line. half=True is the step-1 preview shape: ·!!!! and no code."""
+    """One seal line. half=True keeps ·!!!! where the code goes. The #N·code part stays."""
     mark = judged or {}
     c = "!!!!" if half else (code or "!!!!")
-    return "🔐 SKV | #%03d·%s | [READ %s] [VERIFY %s] [CORRECT %s] [OUTPUT %s]" % (
+    return "🔐 SKV | #%03d·%s | [STEP1 %s] [TAG %s] [IDS %s] [DUTY %s] [L1 %s]" % (
         int(n),
         c,
-        mark.get("read") or "✓",
-        mark.get("verify") or "✓",
-        mark.get("correct") or "✓",
-        mark.get("output") or "✓",
+        mark.get("step1") or "—",
+        mark.get("tag") or "—",
+        mark.get("ids") or "—",
+        mark.get("duty") or "—",
+        mark.get("l1") or "—",
     )
 
 

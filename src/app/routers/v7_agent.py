@@ -302,7 +302,7 @@ VERIFY: [check against CUBE 01-05 + hallucinations + completeness]
 CORRECT: [improvements — MUST differ from draft]
 </thinking>
 [Your final response here]
-🔐 SKV | #N | READ ✓ | VERIFY ✓ | CORRECT ✓ | OUTPUT ✓
+🔐 SKV | #N | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
 
 RULES:
 • Draft and final response MUST differ
@@ -317,7 +317,7 @@ VERIFY: [check against ALL CUBEs + hallucinations + quality]
 CORRECT: [improvements made — MUST differ from draft]
 </thinking>
 [Your final response here]
-🔐 SKV | #N | READ ✓ | VERIFY ✓ | CORRECT ✓ | OUTPUT ✓
+🔐 SKV | #N | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
 
 RULES:
 - Draft and final response MUST differ
@@ -342,7 +342,7 @@ RULES:
 
 User: {req.message}
 
-Respond with SEAL: 🔐 SKV | #N | READ ✓ | VERIFY ✓ | CORRECT ✓ | OUTPUT ✓"""
+Respond with SEAL: 🔐 SKV | #N | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]"""
 
         tools = [{
             "type": "function",

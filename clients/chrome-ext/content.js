@@ -340,7 +340,8 @@
     }
     if (r.verdict === "revise") lines.push("Server found an unknown [ev:id] in the reply.");
     if (r.seal_warning) lines.push("warning: " + r.seal_warning);
-    if (r.seal && r.seal.includes("[READ ?]") && autoMem === false) lines.push("Tip: switch on auto-insert of SKV memory in Options, or click Insert SKV memory before sending.");
+    var memMiss = (r.seal && r.seal.includes("[READ ?]")) || /not given/i.test(String(r.seal_warning || ""));
+    if (memMiss && autoMem === false) lines.push("Tip: switch on auto-insert of SKV memory in Options, or click Insert SKV memory before sending.");
     status(lines.join("\n"));
   }
 

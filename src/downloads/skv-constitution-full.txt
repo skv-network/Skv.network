@@ -21,7 +21,7 @@ PROTOCOL:
 
 SEAL (MANDATORY):
 After EVERY response, add the SKV seal line from the server turn reply, for example:
-  🔐 SKV | #N·xxxx | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]
+  🔐 SKV | #N·xxxx | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]
 The seal comes from the server turn reply; never invent or continue it yourself.
 The seal reminds you and the next agent that verification was performed.
 It is a discipline anchor, not a cryptographic proof.

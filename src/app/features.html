@@ -90,7 +90,7 @@ footer{border-top:1px solid #111827;background:#030712;padding:32px 24px;text-al
 <p class="try">Run a deeper delayed recall for my coffee preference, wait for the result, and cite any event ids. Only then say you don’t know.</p>
 
 <h2 id="server-seal">Server seal and event ids</h2>
-<p>After each turn the server returns a seal, of the form <code>🔐 SKV | #N·hash | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]</code>. That means the steps ran and the cited <code>[ev:id]</code> sources exist in your memory. It does not prove the answer is true.</p>
+<p>After each turn the server returns a seal, of the form <code>🔐 SKV | #N·hash | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]</code>. STEP1 means step 1 ran, TAG means the context tag was echoed, IDS means the cited ids were in that step, DUTY means mandatory duties were closed, and L1 means a summary was written (— when it is not due, ✗ when it is overdue). It does not prove the answer is true.</p>
 <p class="try">Save this: my timezone is Europe/London. Then show the exact seal the server returned, and the event id for that fact. Do not draw a seal yourself.</p>
 
 <h2 id="constitution">Constitution</h2>

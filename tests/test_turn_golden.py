@@ -14,7 +14,7 @@ from app import server_time
 from app import v4_loops
 
 SEAL_RX = re.compile(
-    r"🔐 SKV \| #\d+·[0-9a-fA-F]{4} \| \[READ [✓?]\] \[VERIFY [✓?]\] \[CORRECT ✓\] \[OUTPUT ✓\]"
+    r"🔐 SKV \| #\d+·(?:[0-9a-fA-F]{4}|!!!!) \| \[STEP1 [✓✗]\] \[TAG [✓✗]\] \[IDS [✓✗—]\] \[DUTY [✓✗]\] \[L1 [✓✗—]\]"
 )
 PROD_DIR = "/data/skv/metadata_store"
 WATCH = (

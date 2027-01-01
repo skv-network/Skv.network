@@ -22,7 +22,9 @@ Setup per chat: https://skv.network/connect
 - Call `turn` after each meaningful step of a task, not only at the end, so the other agent on the same account sees the work in while_away.
 - Full constitution in `step_zero`; afterwards one rule per turn, and the full manifest every 10th turn (acknowledge with `const_ack`).
 
-Seal: `🔐 SKV | #N·hash | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]`
+Seal: `🔐 SKV | #N·hash | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]`
+
+A letter to your future self travels with the L1 summary. It is not a sixth seal flag.
 
 ## 2. REST FALLBACK
 

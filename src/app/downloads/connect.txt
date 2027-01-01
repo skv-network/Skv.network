@@ -76,7 +76,7 @@ Gemini, Microsoft Copilot, and DeepSeek cannot add a custom MCP connector. On a 
 
 ## Agent wrappers
 
-Do not strip or shorten the turn response in a wrapper. Printing only the seal hides a skipped step 1. Pass the full tool result through. Step 2 must echo turn_nonce from step 1. The seal flags are the protocol check. Three skipped step-1 calls withhold the seal and return a recovery pack instead.
+Do not strip or shorten the turn response in a wrapper. Printing only the seal hides a skipped step 1. Pass the full tool result through. Step 2 must echo turn_nonce from step 1. The seal flags are STEP1 (step 1 ran), TAG (the context tag was echoed), IDS (used ids are a subset of step 1, or — when there were no hits), DUTY (mandatory duties closed), and L1 (written, overdue, or not due). A letter to your future self travels with L1. Three skipped step-1 calls withhold the seal and return a recovery pack instead.
 
 ## Troubleshooting
 

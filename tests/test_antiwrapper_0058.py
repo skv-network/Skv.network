@@ -37,12 +37,15 @@ class SealFlagTests(unittest.TestCase):
             missed = judge_seal(step1=False, actor="unit", session="flags", search_as="-")
         finally:
             reset_echo(tok)
-        self.assertEqual(missed["read"], "✗")
-        self.assertEqual(missed["verify"], "✓")
+        self.assertEqual(missed["step1"], "✗")
+        self.assertEqual(missed["tag"], "✓")
+        self.assertEqual(missed["ids"], "—")
+        self.assertEqual(missed["l1"], "—")
         line = paint_seal(4, "ab12", missed, half=True)
         self.assertIn("·!!!!", line)
-        self.assertIn("[READ ✗]", line)
-        self.assertIn("[OUTPUT ✓]", line)
+        self.assertIn("[STEP1 ✗]", line)
+        self.assertIn("[L1 —]", line)
+        self.assertNotIn("OUTPUT", line)
         self.assertFalse(nonce_matches(new_turn_nonce(), ""))
         nonce = "a1b2c3d4"
         self.assertTrue(nonce_matches(nonce, nonce))
@@ -57,7 +60,7 @@ class SealFlagTests(unittest.TestCase):
             )
         finally:
             reset_echo(tok)
-        self.assertEqual(bad["correct"], "✗")
+        self.assertEqual(bad["ids"], "✗")
         for _ in range(EMPTY_USED_AFTER - 1):
             tok = bind_echo(used_ids="")
             try:
@@ -66,7 +69,7 @@ class SealFlagTests(unittest.TestCase):
                 )
             finally:
                 reset_echo(tok)
-            self.assertEqual(quiet["correct"], "✓")
+            self.assertEqual(quiet["ids"], "✓")
         tok = bind_echo(used_ids="")
         try:
             marked = judge_seal(
@@ -74,7 +77,7 @@ class SealFlagTests(unittest.TestCase):
             )
         finally:
             reset_echo(tok)
-        self.assertEqual(marked["correct"], "✗")
+        self.assertEqual(marked["ids"], "✗")
         self.assertGreaterEqual(marked["empty_streak"], EMPTY_USED_AFTER)
         tok = bind_echo(used_ids="")
         try:
@@ -83,7 +86,28 @@ class SealFlagTests(unittest.TestCase):
             )
         finally:
             reset_echo(tok)
-        self.assertEqual(filler["correct"], "✓")
+        self.assertEqual(filler["ids"], "✓")
+        tok = bind_echo(l1_summary="window closed")
+        try:
+            wrote = judge_seal(
+                step1=True, actor="unit", session="flags", had_mandatory=True,
+                l1_pending=20, search_as="-",
+            )
+        finally:
+            reset_echo(tok)
+        self.assertEqual(wrote["l1"], "✓")
+        self.assertEqual(wrote["duty"], "✓")
+        tok = bind_echo()
+        try:
+            late = judge_seal(
+                step1=True, actor="unit", session="flags", had_mandatory=True,
+                l1_pending=20, search_as="-",
+            )
+        finally:
+            reset_echo(tok)
+        self.assertEqual(late["l1"], "✗")
+        self.assertEqual(late["duty"], "✗")
+        self.assertEqual(late["ids"], "—")
 
     def test_third_skip_withholds_the_seal(self):
         for _ in range(2):
@@ -140,9 +164,9 @@ class SealFlagTests(unittest.TestCase):
             )
             saved = json.loads(good) if isinstance(good, str) else good
             self.assertTrue(saved.get("seal"))
-            self.assertIn("[READ ✓]", saved["seal"])
+            self.assertIn("[STEP1 ✓]", saved["seal"])
             self.assertNotIn("·!!!!", saved["seal"])
-            self.assertIn("[CORRECT ✓]", saved["seal"])
+            self.assertIn("[IDS ✓]", saved["seal"])
             bad = tt.turn(
                 user_message="Which port does nginx use now?",
                 draft="Still 8000, nonce dropped by the wrapper.",
@@ -152,7 +176,7 @@ class SealFlagTests(unittest.TestCase):
                 search_as="nginx port",
             )
             missed = json.loads(bad) if isinstance(bad, str) else bad
-            self.assertIn("[READ ✗]", missed.get("seal") or "")
+            self.assertIn("[STEP1 ✗]", missed.get("seal") or "")
             self.assertIn("·!!!!", missed.get("seal") or "")
 
 

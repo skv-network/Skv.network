@@ -23,15 +23,15 @@ BASE = "http://127.0.0.1:8000/api/v7"
 SITE = "http://127.0.0.1:8000"
 DB = "/data/skv/metadata_store/rest_turn.db"
 SEAL_LOG = "/data/skv/skv_seals.log"
-SEAL_CODE_FMT = "🔐 SKV | #{n:03d}·{c} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
-SEAL_FMT = "🔐 SKV | #{n:03d} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+SEAL_CODE_FMT = "🔐 SKV | #{n:03d}·{c} | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]"
+SEAL_FMT = "🔐 SKV | #{n:03d} | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]"
 HALF_SEAL_NEXT = (
     "write the draft, run the self_check, then call turn again with user_message and draft. "
     "The code comes after the second turn."
 )
 
 
-HALF_SEAL_FMT = "🔐 SKV | #{n:03d}·!!!! | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+HALF_SEAL_FMT = "🔐 SKV | #{n:03d}·!!!! | [STEP1 —] [TAG —] [IDS —] [DUTY —] [L1 —]"
 
 
 def half_seal(n):
@@ -74,21 +74,27 @@ def _db():
         c.execute("alter table first_turn_ctx add column issued text default ''")
     if "mandatory" not in cols:
         c.execute("alter table first_turn_ctx add column mandatory int default 0")
+    if "l1_pending" not in cols:
+        c.execute("alter table first_turn_ctx add column l1_pending int default 0")
     return c
 
 
 def _ft_extra(c, rowid):
-    """Nonce, issued fact ids, and the mandatory-duty bit stored on a step-1 marker."""
+    """Nonce, issued fact ids, mandatory bit, and L1 pending count stored on a step-1 marker."""
     try:
         row = c.execute(
-            "select nonce, issued, mandatory from first_turn_ctx where rowid=?",
+            "select nonce, issued, mandatory, l1_pending from first_turn_ctx where rowid=?",
             (rowid,),
         ).fetchone()
     except Exception:
-        return "", "", 0
+        return "", "", 0, 0
     if not row:
-        return "", "", 0
-    return str(row[0] or ""), str(row[1] or ""), int(row[2] or 0)
+        return "", "", 0, 0
+    try:
+        pending = int(row[3] or 0)
+    except (TypeError, ValueError):
+        pending = 0
+    return str(row[0] or ""), str(row[1] or ""), int(row[2] or 0), pending
 
 
 def _clip_duty(d, cap=300):
@@ -1612,7 +1618,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         try:
             c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 28800))
             if _dup_row and _dup_row.get("id") is not None:
-                _step_nonce, _, _ = _ft_extra(c, _dup_row["id"])
+                _step_nonce, _, _, _ = _ft_extra(c, _dup_row["id"])
                 _nonce_row = _dup_row["id"]
                 if not _step_nonce and _new_nonce:
                     _step_nonce = _new_nonce()
@@ -1652,11 +1658,14 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 pass
         body["_dup_step1"] = _dup_step1
         try:
-            from app.turn_layer import has_mandatory as _has_mand
-            if _nonce_row and _has_mand(body):
+            from app.turn_layer import has_mandatory as _has_mand, l1_pending_of as _l1_of
+            if _nonce_row:
                 _mc = _db()
                 try:
-                    _mc.execute("update first_turn_ctx set mandatory=1 where rowid=?", (_nonce_row,))
+                    _mc.execute(
+                        "update first_turn_ctx set mandatory=?, l1_pending=? where rowid=?",
+                        (1 if _has_mand(body) else 0, _l1_of(body), _nonce_row),
+                    )
                     _mc.commit()
                 finally:
                     _mc.close()
@@ -1808,13 +1817,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         pass
     seal_n = last_seal if (same and last_verdict == "pass" and last_seal) else _next_seal(key, user, same)
     # Web extension: the model only saw SKV memory if the user inserted the memory block (or the reply cites [ev:]).
-    # Otherwise the seal must not claim READ: [READ ?] + a warning naming how many facts the model did not see.
+    # Otherwise seal_warning names how many facts the model did not see. That is not a seal badge.
     ext_web = str(source or "").startswith(("guard2_ext", "ext"))
     no_read = bool(ext_web and "[SKV memory" not in (user_message or "") and not cited and facts)
     _open_ft = bool(_matched_ft and not _matched_ft.get("consumed"))
-    _nonce_s, _issued_s, _mand_n = ("", "", 0)
+    _nonce_s, _issued_s, _mand_n, _l1p = ("", "", 0, 0)
     if _open_ft and _matched_ft.get("id") is not None:
-        _nonce_s, _issued_s, _mand_n = _ft_extra(c, _matched_ft["id"])
+        _nonce_s, _issued_s, _mand_n, _l1p = _ft_extra(c, _matched_ft["id"])
     try:
         from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
         _half = not (_open_ft and _nonce_ok(_nonce_s, (_echo_state() or {}).get("nonce")))
@@ -1822,6 +1831,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             step1=bool(_had_first_turn), uid=user, actor=agent_token or "", session=session_id or "rest",
             issued=_issued_s if _open_ft else "", had_mandatory=bool(_mand_n) and _open_ft,
             no_read=no_read, unverified=bool(unverified), search_as=search_as, user_message=user_message,
+            l1_pending=_l1p if _open_ft else 0,
         )
         seal = _paint_seal(seal_n, seal_code(user, seal_n, clean), _judged, half=_half)
     except Exception:
@@ -1907,10 +1917,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "").items() if k not in prof})
-    r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
+    r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved anyway"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
         "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
-                        (("SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)) if no_read else None),
+                        (("SKV memory was not given to the model before this answer (%d matching facts exist). Use Insert SKV memory before sending." % len(facts)) if no_read else None),
         "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,
         "error": None if ok else saved, **({"second_look_stats": _sls} if _slq and _sls else {})}
     if ext:

@@ -51,7 +51,7 @@ def _events(path, n, raw_for):
 class TestCoreContract(unittest.TestCase):
     def test_a_two_step_seal_and_single_call_format(self):
         preview = half_seal(12)
-        self.assertEqual(preview, "🔐 SKV | #012·!!!! | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]")
+        self.assertEqual(preview, "🔐 SKV | #012·!!!! | [STEP1 —] [TAG —] [IDS —] [DUTY —] [L1 —]")
         self.assertIn("·!!!!", preview)
         self.assertIn("The code comes after the second turn.", HALF_SEAL_NEXT)
         self.assertFalse(hasattr(tools_turn, "STEP1_NEXT"))

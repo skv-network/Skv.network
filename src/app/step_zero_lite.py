@@ -2,7 +2,7 @@
 
 import re, os, sqlite3, time as _time
 
-SEAL_FMT = "🔐 SKV | #{n:03d} | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+SEAL_FMT = "🔐 SKV | #{n:03d} | [STEP1 ✓] [TAG ✓] [IDS ✓] [DUTY ✓] [L1 —]"
 
 _SEAL_RE = re.compile(r"🔐\s*SKV\s*\|\s*#(\d+)[^\n]*?OUTPUT\s*✓\]?")
 
