@@ -135,11 +135,7 @@ class TestSingleStepTurnKeepsContext(unittest.TestCase):
             self.assertEqual(len(single["facts"]), 10)
             self.assertIn("board", single)
             self.assertNotIn("_had_first_turn", single)
-            self.assertEqual(
-                single.get("step1_skipped"),
-                "You skipped step 1. Correct order: turn(user_message, msg_ref) to get context "
-                "-> answer -> turn(user_message, msg_ref, draft) to save and get the seal.",
-            )
+            self.assertNotIn("step1_skipped", single)
 
             # Two-step call: 1st turn (context only), then 2nd turn (draft)
             calls_before_first = mock_hits.call_count

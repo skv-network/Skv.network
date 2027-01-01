@@ -395,6 +395,12 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     except Exception:
         _dn_tok = None
     _cc_step1 = not str(draft or "").strip() and not str(answer or "").strip()
+    if _cc_step1:
+        try:
+            from app.turn_layer import reset_step1_skip_streak as _rst_s1
+            _rst_s1(agent_token, session_id)
+        except Exception:
+            pass
     _cc_detected = False
     _cc_uid = ""
     try:
@@ -1104,6 +1110,8 @@ def _turn_core_render(state):
             out,
             had_first=bool(state.get("had_first_turn")),
             has_draft=bool(str(state.get("draft") or state.get("answer") or "").strip()),
+            agent=state.get("agent_token") or "",
+            session=state.get("session_id") or "",
         )
     return _dumps_turn(out)
 

@@ -1,4 +1,4 @@
-"""A draft save with no context step for that msg_ref still seals, and says step 1 was skipped."""
+"""A draft save with no context step still seals. The reminder waits for 3 skips in a row."""
 import json
 import os
 import sys
@@ -10,21 +10,34 @@ for _p in (os.path.join(_ROOT, "src"), os.path.join(_ROOT, "mcp")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from app.turn_layer import STEP1_SKIPPED, mark_skipped_step1
+from app.turn_layer import STEP1_SKIPPED, mark_skipped_step1, reset_step1_skip_streak
 import tools_turn as tt
 
 
 class Step1SkippedReminderTests(unittest.TestCase):
-    def test_mark_only_when_the_context_step_is_missing(self):
-        saved = {"verdict": "pass", "saved": True, "seal": "🔐 SKV | #1·abcd | ok"}
-        mark_skipped_step1(saved, had_first=False, has_draft=True)
-        self.assertEqual(saved["step1_skipped"], STEP1_SKIPPED)
-        self.assertTrue(saved["seal"])
-        paired = {"verdict": "pass", "seal": "🔐 SKV | #2·abcd | ok"}
-        mark_skipped_step1(paired, had_first=True, has_draft=True)
+    def test_mark_only_after_three_consecutive_skips(self):
+        reset_step1_skip_streak("unit", "u1")
+        for _ in range(2):
+            row = {"verdict": "pass", "saved": True, "seal": "🔐 SKV | #1·abcd | ok"}
+            mark_skipped_step1(row, had_first=False, has_draft=True, agent="unit", session="u1")
+            self.assertNotIn("step1_skipped", row)
+            self.assertTrue(row["seal"])
+        third = {"verdict": "pass", "saved": True, "seal": "🔐 SKV | #3·abcd | ok"}
+        mark_skipped_step1(third, had_first=False, has_draft=True, agent="unit", session="u1")
+        self.assertEqual(third["step1_skipped"], STEP1_SKIPPED)
+        fourth = {"saved": True, "seal": "🔐 SKV | #4·abcd | ok"}
+        mark_skipped_step1(fourth, had_first=False, has_draft=True, agent="unit", session="u1")
+        self.assertEqual(fourth["step1_skipped"], STEP1_SKIPPED)
+        reset_step1_skip_streak("unit", "u1")
+        again = {"saved": True, "seal": "🔐 SKV | #5·abcd | ok"}
+        mark_skipped_step1(again, had_first=False, has_draft=True, agent="unit", session="u1")
+        self.assertNotIn("step1_skipped", again)
+        paired = {"saved": True, "seal": "🔐 SKV | #6·abcd | ok"}
+        mark_skipped_step1(paired, had_first=True, has_draft=True, agent="unit", session="u1")
         self.assertNotIn("step1_skipped", paired)
-        mark_skipped_step1(paired, had_first=False, has_draft=False)
-        self.assertNotIn("step1_skipped", paired)
+        other = {"saved": True, "seal": "🔐 SKV | #7·abcd | ok"}
+        mark_skipped_step1(other, had_first=False, has_draft=True, agent="other", session="u1")
+        self.assertNotIn("step1_skipped", other)
 
     def test_mcp_single_call_saves_and_names_the_skipped_step(self):
         import mcp_skv as m
@@ -45,31 +58,49 @@ class Step1SkippedReminderTests(unittest.TestCase):
              mock.patch.object(tt, "_topics_chat", return_value=False), \
              mock.patch.object(tt, "_t84_pack", side_effect=lambda res, *a, **kw: res), \
              mock.patch.object(m, "_TRACK", {"sk_skip_step1": {"hits": [], "t": 0, "last_user": "", "last_eid": "", "seal": None, "saved_t": 0}}):
-            raw = tt.turn(
-                user_message="Where did the handshake fail?",
-                draft="The SYN-ACK is lost after the guest sends it.",
-                msg_ref="t-skip-1",
-                agent_token="tok",
-            )
-            out = json.loads(raw) if isinstance(raw, str) else raw
-            self.assertEqual(out.get("verdict"), "pass")
-            self.assertTrue(out.get("saved"))
-            self.assertTrue(out.get("seal"))
-            self.assertEqual(out.get("step1_skipped"), STEP1_SKIPPED)
+            def one(ref, draft):
+                raw = tt.turn(
+                    user_message="Where did the handshake fail?",
+                    draft=draft,
+                    msg_ref=ref,
+                    agent_token="tok-skip",
+                    session_id="skip-streak",
+                )
+                return json.loads(raw) if isinstance(raw, str) else raw
 
-            raw2 = tt.turn(user_message="Where did the handshake fail?", msg_ref="t-skip-2", agent_token="tok")
-            ctx = json.loads(raw2) if isinstance(raw2, str) else raw2
+            first = one("t-skip-1", "The SYN-ACK is lost after the guest sends it.")
+            second = one("t-skip-2", "Still lost, second save, still no context step.")
+            third = one("t-skip-3", "Third save in a row with no context step.")
+            for quiet in (first, second):
+                self.assertEqual(quiet.get("verdict"), "pass")
+                self.assertTrue(quiet.get("saved"))
+                self.assertTrue(quiet.get("seal"))
+                self.assertNotIn("step1_skipped", quiet)
+            self.assertTrue(third.get("seal"))
+            self.assertEqual(third.get("step1_skipped"), STEP1_SKIPPED)
+
+            raw_ctx = tt.turn(
+                user_message="Where did the handshake fail?",
+                msg_ref="t-skip-4",
+                agent_token="tok-skip",
+                session_id="skip-streak",
+            )
+            ctx = json.loads(raw_ctx) if isinstance(raw_ctx, str) else raw_ctx
             self.assertEqual(ctx.get("mode"), "context")
             self.assertNotIn("step1_skipped", ctx)
-            raw3 = tt.turn(
+            after = one("t-skip-5", "One save after the context step reset the run.")
+            self.assertTrue(after.get("seal"))
+            self.assertNotIn("step1_skipped", after)
+            paired_ctx = tt.turn(
                 user_message="Where did the handshake fail?",
-                draft="Same loss, now after the context step.",
-                msg_ref="t-skip-2",
-                agent_token="tok",
+                msg_ref="t-skip-6",
+                agent_token="tok-skip",
+                session_id="skip-streak",
             )
-            second = json.loads(raw3) if isinstance(raw3, str) else raw3
-            self.assertTrue(second.get("seal"))
-            self.assertNotIn("step1_skipped", second)
+            paired = one("t-skip-6", "Same loss, now after the context step.")
+            self.assertEqual((json.loads(paired_ctx) if isinstance(paired_ctx, str) else paired_ctx).get("mode"), "context")
+            self.assertTrue(paired.get("seal"))
+            self.assertNotIn("step1_skipped", paired)
 
 
 if __name__ == "__main__":

@@ -361,11 +361,29 @@ STEP1_SKIPPED = (
     "You skipped step 1. Correct order: turn(user_message, msg_ref) to get context "
     "-> answer -> turn(user_message, msg_ref, draft) to save and get the seal."
 )
+STEP1_SKIP_AFTER = 3
+_SKIP_STREAK = {}
 
 
-def mark_skipped_step1(payload, had_first, has_draft):
-    """The save stands. Say so when this msg_ref had no context step before the draft."""
-    if isinstance(payload, dict) and has_draft and not had_first:
+def _skip_key(agent, session):
+    return (str(agent or "").strip(), str(session or "").strip() or "-")
+
+
+def reset_step1_skip_streak(agent, session):
+    """A context step clears this agent/session's run of draft saves."""
+    _SKIP_STREAK[_skip_key(agent, session)] = 0
+
+
+def mark_skipped_step1(payload, had_first, has_draft, agent="", session=""):
+    """The save stands. Remind only after 3 consecutive draft saves with no context step."""
+    if not (isinstance(payload, dict) and has_draft and not had_first):
+        return payload
+    if not payload.get("saved") and not payload.get("seal"):
+        return payload
+    key = _skip_key(agent, session)
+    n = int(_SKIP_STREAK.get(key, 0)) + 1
+    _SKIP_STREAK[key] = n
+    if n >= STEP1_SKIP_AFTER:
         payload["step1_skipped"] = STEP1_SKIPPED
     return payload
 

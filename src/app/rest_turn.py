@@ -1029,6 +1029,12 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         tok = None
     try:
         _cc_step1 = not str(draft or "").strip() and not str(answer or "").strip()
+        if _cc_step1:
+            try:
+                from app.turn_layer import reset_step1_skip_streak as _rst_s1
+                _rst_s1(agent_token, session_id)
+            except Exception:
+                pass
         _cc_detected = False
         _cc_uid = ""
         try:
@@ -1148,7 +1154,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 res["_was_step2"] = True
             if _skipped_step1 and isinstance(res, dict):
                 from app.turn_layer import mark_skipped_step1 as _mark_s1
-                _mark_s1(res, had_first=False, has_draft=True)
+                _mark_s1(res, had_first=False, has_draft=True, agent=agent_token, session=session_id)
             return res
         finally:
             try:
@@ -1762,7 +1768,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
         except Exception:
             pass
-    _skipped_step1 = bool(draft) and not _had_first_turn
+    _skipped_step1 = bool(ok) and bool(draft) and not _had_first_turn
     _had_first_turn = bool(_had_first_turn or (isinstance(saved, dict) and saved.get("updated")))
     c.close()
     _slq, _sls, _slh = [], {}, {}
