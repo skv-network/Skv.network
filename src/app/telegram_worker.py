@@ -992,6 +992,39 @@ def _format_message_text(msg: Any) -> str:
     return text
 
 
+async def _admit_new_chat(owner_id: str, chain_id: str, conn_id: str, tg_conn: dict, peer_id: int) -> dict | None:
+    """Read-only admit for a chat created after the owner turned the switch on. Sending stays off."""
+    if not tg_conn.get("include_new_chats"):
+        return None
+    since = tg_conn.get("include_new_since") or ""
+    if not since:
+        return None
+
+    async def _probe(client):
+        entity = await client.get_entity(peer_id)
+        created = getattr(entity, "date", None)
+        title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or ""
+        username = getattr(entity, "username", None) or ""
+        if created is None:
+            msgs = await client.get_messages(entity, limit=1, reverse=True)
+            created = getattr(msgs[0], "date", None) if msgs else None
+        return created, str(title)[:120], str(username or "")[:64]
+
+    created, title, username = await _with_ephemeral_client(owner_id, tg_conn["vault_secret_name"], _probe)
+    meta = {"peer_id": peer_id, "title": title, "username": username}
+    denied, reason = guard.is_denied_peer(meta)
+    if denied:
+        raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
+    if not store.chat_started_after(created, since):
+        return None
+    store.insert_allowed_chat(
+        owner_id, chain_id, conn_id, peer_id,
+        peer_title=title, peer_username=username, allow_read=True, allow_draft=False,
+        added_via="include_new",
+    )
+    return store.get_allowed_chat(owner_id, chain_id, conn_id, peer_id)
+
+
 async def _read_messages_async(
     owner_id: str,
     chain_id: str,
@@ -1006,8 +1039,10 @@ async def _read_messages_async(
     if denied:
         raise guard.PeerDeniedError(f"Peer {peer_id} is denied by system security policy ({reason})")
 
-    # 2. Whitelist check (Default-Deny)
+    # 2. Whitelist check (Default-Deny). A future chat is admitted only after an explicit opt-in.
     chat = store.get_allowed_chat(owner_id, chain_id, conn_id, peer_id)
+    if not chat or not chat["allow_read"]:
+        chat = await _admit_new_chat(owner_id, chain_id, conn_id, tg_conn, peer_id)
     if not chat or not chat["allow_read"]:
         raise guard.PeerNotWhitelistedError(f"Peer {peer_id} is not in the user's allowed Telegram chats")
     denied2, reason2 = guard.is_denied_peer(
@@ -1130,6 +1165,8 @@ def dispatch_connection_call(
             "frozen": tg_conn["status"] == "frozen" or quota["is_frozen"],
             "frozen_reason": tg_conn["frozen_reason"] or quota["frozen_reason"],
             "whitelisted_count": len(store.list_allowed_chats(user_id, chain_id, conn_id)),
+            "include_new_chats": bool(tg_conn.get("include_new_chats")),
+            "include_new_since": tg_conn.get("include_new_since") or "",
             "trust_tier": quota["trust_tier"],
             "daily_limit": quota["daily_limit"],
             "sent_24h": quota["sent_24h"],

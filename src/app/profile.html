@@ -1021,6 +1021,36 @@
                         <button type="button" class="btn btn-secondary btn-small" onclick="logout()">Sign Out</button>
                     </div>
                 </div>
+
+                <!-- 1c. Personal Telegram, directly under Account -->
+                <div class="profile-section" id="tg-section">
+                    <div class="profile-section-title">Telegram</div>
+                    <p id="tg-status" style="color:#e6edf3;font-size:14px;margin:0 0 8px">Not connected</p>
+                    <p id="tg-count" style="margin:0 0 8px;color:#8b949e;font-size:13px"></p>
+                    <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Selecting a folder checks the chats in it right now. Chats added to that folder later are not included.</p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                        <button type="button" class="btn btn-primary btn-small" id="btn-tg-connect" onclick="tgConnect()">Connect Telegram</button>
+                        <button type="button" class="btn btn-primary btn-small" id="btn-tg-edit" onclick="tgEditChats()" hidden>Edit chats</button>
+                        <button type="button" class="btn btn-secondary btn-small" id="btn-tg-revoke" onclick="tgRevoke()" hidden>Revoke</button>
+                    </div>
+                    <label id="tg-new-wrap" style="display:none;gap:8px;align-items:flex-start;font-size:13px;color:#e6edf3;margin:0 0 8px">
+                        <input type="checkbox" id="tg-include-new" onchange="tgToggleNew(this)">
+                        Include new chats automatically
+                    </label>
+                    <p id="tg-new-note" style="color:#8b949e;font-size:13px;margin:0 0 8px">Off by default. When on, SKV may read a chat created after you confirm. Chats you left unchecked stay off. Sending stays off.</p>
+                    <div id="tg-editor" hidden>
+                        <p style="color:#8b949e;font-size:13px;margin:0 0 8px">Access is only to chats you select. Saving replaces the current list. No new login.</p>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+                            <button type="button" class="btn btn-secondary btn-small" onclick="tgSelectAll()">Select all</button>
+                            <button type="button" class="btn btn-secondary btn-small" onclick="tgClear()">Clear</button>
+                            <select id="tg-folder" class="sub-input" onchange="tgSelectFolder(this)"><option value="">Select by folder</option></select>
+                        </div>
+                        <input id="tg-search" class="form-input" type="search" placeholder="Search chats" oninput="tgFilterChats()" autocomplete="off">
+                        <p id="tg-selected" style="color:#8b949e;font-size:13px"></p>
+                        <div id="tg-list"></div>
+                        <button type="button" class="btn btn-primary btn-small" onclick="tgSaveChats()">Save chats</button>
+                    </div>
+                </div>
                 
                 <!-- 1b. Instant Quick Connect Tabs -->
                 <div class="qc-card" id="quick-connect-section" style="display:none;">
@@ -1050,29 +1080,6 @@
                         <button type="button" class="btn btn-secondary btn-small" id="btn-qc-urltok" style="display:none;" onclick="quickCreateUrlToken()">Create URL token (one click)</button>
                         <p id="qc-start-phrase" style="margin:8px 0 0;font-size:13px;color:#8b949e">After the connector is on, paste this as the first message: <code>I order you to follow the SKV constitution</code></p>
                         <button type="button" class="btn btn-secondary btn-small" onclick="copyQcPhrase(this)">Copy start phrase</button>
-                    </div>
-                </div>
-
-                <!-- 1c. Personal Telegram -->
-                <div class="profile-section" id="tg-section">
-                    <div class="profile-section-title">Telegram</div>
-                    <p id="tg-status" style="color:#8b949e;font-size:13px;margin:0 0 8px">Checking Telegram…</p>
-                    <p id="tg-count" style="margin:0 0 10px"></p>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-                        <button type="button" class="btn btn-primary btn-small" id="btn-tg-edit" onclick="tgEditChats()">Edit chats</button>
-                        <button type="button" class="btn btn-secondary btn-small" id="btn-tg-revoke" onclick="tgRevoke()">Revoke</button>
-                    </div>
-                    <div id="tg-editor" hidden>
-                        <p style="color:#8b949e;font-size:13px;margin:0 0 8px">Access is only to chats you select. Saving replaces the current list. No new login.</p>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
-                            <button type="button" class="btn btn-secondary btn-small" onclick="tgSelectAll()">Select all</button>
-                            <button type="button" class="btn btn-secondary btn-small" onclick="tgClear()">Clear</button>
-                            <select id="tg-folder" class="sub-input" onchange="tgSelectFolder(this)"><option value="">Select by folder</option></select>
-                        </div>
-                        <input id="tg-search" class="form-input" type="search" placeholder="Search chats" oninput="tgFilterChats()" autocomplete="off">
-                        <p id="tg-selected" style="color:#8b949e;font-size:13px"></p>
-                        <div id="tg-list"></div>
-                        <button type="button" class="btn btn-primary btn-small" onclick="tgSaveChats()">Save chats</button>
                     </div>
                 </div>
 
@@ -1705,25 +1712,72 @@
                 row.style.display = !q || (row.dataset.hay || '').indexOf(q) !== -1 ? '' : 'none';
             });
         }
+        function tgShowConnected(on) {
+            const connectBtn = document.getElementById('btn-tg-connect');
+            const editBtn = document.getElementById('btn-tg-edit');
+            const revBtn = document.getElementById('btn-tg-revoke');
+            const wrap = document.getElementById('tg-new-wrap');
+            if (connectBtn) connectBtn.hidden = on;
+            if (editBtn) editBtn.hidden = !on;
+            if (revBtn) revBtn.hidden = !on;
+            if (wrap) wrap.style.display = on ? 'flex' : 'none';
+        }
         async function loadTelegramPanel() {
             const statusEl = document.getElementById('tg-status');
             const countEl = document.getElementById('tg-count');
-            const editBtn = document.getElementById('btn-tg-edit');
-            const revBtn = document.getElementById('btn-tg-revoke');
+            const box = document.getElementById('tg-include-new');
             try {
                 const st = await apiCall('/api/v7/telegram/status?conn_id=telegram_personal');
+                const active = st.status === 'active';
                 const n = st.whitelisted_count ?? 0;
-                if (statusEl) statusEl.textContent = 'Status: ' + (st.status || 'unknown') + (st.username_hint ? ' · ' + st.username_hint : '');
-                if (countEl) countEl.textContent = 'Selected chats: ' + n;
-                if (editBtn) editBtn.disabled = st.status !== 'active';
-                if (revBtn) revBtn.disabled = false;
+                if (statusEl) {
+                    statusEl.textContent = active
+                        ? ('Connected' + (st.username_hint ? ' · ' + st.username_hint : ''))
+                        : 'Not connected';
+                }
+                if (countEl) countEl.textContent = active ? ('Selected chats: ' + n) : '';
+                if (box) box.checked = !!st.include_new_chats;
+                tgShowConnected(active);
             } catch (err) {
-                if (statusEl) statusEl.textContent = err.status === 404 || err.status === 403
-                    ? 'Telegram is not connected on this account.'
+                if (statusEl) statusEl.textContent = 'Not connected';
+                if (countEl) countEl.textContent = (err.status === 404 || err.status === 403)
+                    ? 'Connect Telegram to choose which chats SKV may read.'
                     : (err.message || 'Could not load Telegram status.');
-                if (countEl) countEl.textContent = '';
-                if (editBtn) editBtn.disabled = true;
-                if (revBtn) revBtn.disabled = true;
+                tgShowConnected(false);
+            }
+        }
+        async function tgConnect() {
+            if (!window.confirm('Connect Telegram for this account? You will open a one-time setup page. Nothing is read until you pick chats.')) return;
+            try {
+                const data = await apiCall('/api/v7/connections', 'POST', {
+                    conn_id: 'telegram_personal',
+                    service: 'Telegram',
+                    protocol: 'telegram',
+                    auth_type: 'mtproto',
+                    purpose: 'Personal Telegram, on-demand read',
+                    user_confirmed: true
+                });
+                if (data.setup_url) {
+                    window.location.href = data.setup_url;
+                    return;
+                }
+                showAlert('profile', 'error', 'No setup link was returned. Telegram may already be connected.');
+            } catch (err) {
+                showAlert('profile', 'error', err.message || 'Could not start Telegram setup.');
+            }
+        }
+        async function tgToggleNew(box) {
+            const on = !!box.checked;
+            if (on && !window.confirm('Include chats created after this moment? On-demand read only. Chats you left unchecked stay off. Sending stays off.')) {
+                box.checked = false;
+                return;
+            }
+            try {
+                await apiCall('/api/v7/telegram/new-chats', 'POST', { conn_id: 'telegram_personal', enabled: on });
+                showAlert('profile', 'success', on ? 'New chats can be read after this moment.' : 'New chats stay off.');
+            } catch (err) {
+                box.checked = !on;
+                showAlert('profile', 'error', err.message || 'Could not save the new-chat setting.');
             }
         }
         function tgRenderList(dialogs, folders, selectedIds) {

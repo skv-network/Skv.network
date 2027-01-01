@@ -61,3 +61,23 @@ class TestTgSelectChats(unittest.TestCase):
         self.assertIn("/api/v7/telegram/whitelist", html)
         self.assertIn("Give SKV on-demand read access to ", html)
         self.assertIn("No new login.", html)
+        self.assertLess(html.index('id="account-section"'), html.index('id="tg-section"'))
+        self.assertLess(html.index('id="tg-section"'), html.index('id="quick-connect-section"'))
+        self.assertEqual(html.count('id="tg-section"'), 1)
+        self.assertIn(">Connect Telegram<", html)
+        self.assertIn(">Not connected<", html)
+        self.assertIn("Include new chats automatically", html)
+        self.assertIn("Chats added to that folder later are not included.", html)
+        self.assertIn("/api/v7/telegram/new-chats", html)
+        self.assertIn("Include chats created after this moment?", html)
+
+    def test_new_chat_needs_a_time_after_the_opt_in(self):
+        from datetime import datetime, timezone
+        from app.telegram_store import chat_started_after
+        since = "2027-01-01T00:00:00Z"
+        later = datetime(2027, 1, 2, tzinfo=timezone.utc)
+        earlier = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        self.assertTrue(chat_started_after(later, since))
+        self.assertFalse(chat_started_after(earlier, since))
+        self.assertFalse(chat_started_after(None, since))
+        self.assertFalse(chat_started_after(later, ""))

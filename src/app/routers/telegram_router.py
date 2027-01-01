@@ -468,6 +468,26 @@ async def tg_api_status(request: Request, conn_id: str = "telegram_personal"):
         raise _map_tg_error(exc)
 
 
+class NewChatsReq(BaseModel):
+    conn_id: str = "telegram_personal"
+    enabled: bool = False
+
+
+@router.post("/api/v7/telegram/new-chats")
+async def tg_api_new_chats(req: NewChatsReq, request: Request):
+    """Owner session only. Off by default. Turning on stamps this moment and does not add old chats."""
+    _need()
+    proof = verify_human_actor(request)
+    store.require_allowlisted(proof.owner_id)
+    chain, tg = _resolved_tg(proof.owner_id, request, req.conn_id)
+    if not tg:
+        raise HTTPException(404, "Telegram connection is not configured")
+    try:
+        return store.set_include_new_chats(proof.owner_id, chain, req.conn_id, bool(req.enabled))
+    except Exception as exc:
+        raise _map_tg_error(exc)
+
+
 @router.get("/api/v7/telegram/dialogs")
 async def tg_api_dialogs(request: Request, conn_id: str = "telegram_personal"):
     """List dialogs with the saved session. Owner session key only. Does not send a login code."""

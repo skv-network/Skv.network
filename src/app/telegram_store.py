@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import time
+from datetime import datetime, timezone
 from typing import Callable
 
 from app import vault
@@ -78,6 +79,15 @@ def ensure_schema(c) -> None:
         PRIMARY KEY (owner_id, chain_id, conn_id)
     )""")
     c.execute("CREATE INDEX IF NOT EXISTS ix_tg_conn_uid_hash ON tg_connections(tg_user_id_hash)")
+    cols = {row[1] for row in c.execute("PRAGMA table_info(tg_connections)")}
+    if "include_new_chats" not in cols:
+        c.execute(
+            "ALTER TABLE tg_connections ADD COLUMN include_new_chats INTEGER NOT NULL DEFAULT 0"
+        )
+    if "include_new_since" not in cols:
+        c.execute(
+            "ALTER TABLE tg_connections ADD COLUMN include_new_since TEXT NOT NULL DEFAULT ''"
+        )
     c.execute("""CREATE TABLE IF NOT EXISTS tg_allowed_chats (
         owner_id            TEXT NOT NULL,
         chain_id            TEXT NOT NULL,
@@ -343,7 +353,8 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
         row = c.execute(
             "SELECT owner_id, chain_id, conn_id, tg_user_id_hash, tg_username_hint, vault_secret_name, "
             "device_model, proxy_profile, consent_version, consent_at, consent_ip_hash, status, "
-            "frozen_reason, frozen_at, revoked_at, created_at, updated_at "
+            "frozen_reason, frozen_at, revoked_at, created_at, updated_at, "
+            "include_new_chats, include_new_since "
             "FROM tg_connections WHERE owner_id=? AND chain_id=? AND conn_id=?",
             (owner_id, chain_id or "", conn_id),
         ).fetchone()
@@ -369,7 +380,87 @@ def get_tg_connection(owner_id: str, chain_id: str, conn_id: str = "telegram_per
         "revoked_at": row[14],
         "created_at": row[15],
         "updated_at": row[16],
+        "include_new_chats": int(row[17] or 0),
+        "include_new_since": row[18] or "",
     }
+
+
+def chat_started_after(stamp, since_iso: str) -> bool:
+    """True only when stamp is a real time at or after since_iso. A missing stamp is false."""
+    if stamp is None or not since_iso:
+        return False
+    if isinstance(stamp, datetime):
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        started = stamp.timestamp()
+    elif isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        started = float(stamp)
+    else:
+        return False
+    try:
+        since = datetime.strptime(since_iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return False
+    return started >= since
+
+
+def set_include_new_chats(owner_id: str, chain_id: str, conn_id: str, enabled: bool) -> dict:
+    """Opt in to future chats. Turning on stamps the moment. Off does not widen the list."""
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        row = c.execute(
+            "SELECT include_new_chats, include_new_since FROM tg_connections "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (owner_id, chain_id or "", conn_id),
+        ).fetchone()
+        if not row:
+            raise KeyError("Telegram connection is not configured")
+        since = row[1] or ""
+        if enabled:
+            since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        c.execute(
+            "UPDATE tg_connections SET include_new_chats=?, include_new_since=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+            (1 if enabled else 0, since if enabled else (row[1] or ""), owner_id, chain_id or "", conn_id),
+        )
+        c.commit()
+    finally:
+        c.close()
+    return {"ok": True, "include_new_chats": bool(enabled), "include_new_since": since if enabled else (row[1] or "")}
+
+
+def insert_allowed_chat(
+    owner_id: str,
+    chain_id: str,
+    conn_id: str,
+    peer_id: int,
+    *,
+    peer_title: str = "",
+    peer_username: str = "",
+    peer_type: str = "user",
+    allow_read: bool = True,
+    allow_draft: bool = False,
+    added_via: str = "include_new",
+) -> None:
+    """Add one chat. Does not delete the rest of the list. Sending stays off unless allow_draft is set."""
+    c = vault._db()
+    try:
+        ensure_schema(c)
+        c.execute(
+            "INSERT OR IGNORE INTO tg_allowed_chats "
+            "(owner_id, chain_id, conn_id, peer_id, peer_type, peer_title, peer_username, "
+            "folder_id, is_existing_contact, allow_read, allow_draft, added_via) "
+            "VALUES (?,?,?,?,?,?,?,NULL,0,?,?,?)",
+            (
+                owner_id, chain_id or "", conn_id, int(peer_id), peer_type or "user",
+                (peer_title or "")[:120], (peer_username or "").lstrip("@")[:64],
+                1 if allow_read else 0, 1 if allow_draft else 0, added_via,
+            ),
+        )
+        c.commit()
+    finally:
+        c.close()
 
 
 def find_tg_connection(owner_id: str, chain_id: str = "", conn_id: str = "telegram_personal") -> dict | None:
