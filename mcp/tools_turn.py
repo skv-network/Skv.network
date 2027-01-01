@@ -1097,7 +1097,15 @@ def _turn_core_render(state):
     except Exception:
         pass
     _HAD_FIRST_TURN.set(bool(state.get("had_first_turn") or r.get("updated")))
-    return _dumps_turn(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
+    out = _diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited)
+    if isinstance(out, dict):
+        from app.turn_layer import mark_skipped_step1 as _mark_s1
+        _mark_s1(
+            out,
+            had_first=bool(state.get("had_first_turn")),
+            has_draft=bool(str(state.get("draft") or state.get("answer") or "").strip()),
+        )
+    return _dumps_turn(out)
 
 
 def turn_stats(days: float = 1.0) -> str:

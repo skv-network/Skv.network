@@ -1098,10 +1098,12 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
         try:
             gu = ""
             _had_first_turn = False
+            _skipped_step1 = False
             _dup_step1 = False
             if isinstance(res, dict):
                 gu = res.pop("_gap_user", "") or ""
                 _had_first_turn = bool(res.pop("_had_first_turn", False))
+                _skipped_step1 = bool(res.pop("_skipped_step1", False))
                 _dup_step1 = bool(res.pop("_dup_step1", False))
                 if gu:
                     _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
@@ -1144,6 +1146,9 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                     print("[rest_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)
             if _is_step2 and isinstance(res, dict):
                 res["_was_step2"] = True
+            if _skipped_step1 and isinstance(res, dict):
+                from app.turn_layer import mark_skipped_step1 as _mark_s1
+                _mark_s1(res, had_first=False, has_draft=True)
             return res
         finally:
             try:
@@ -1757,6 +1762,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
         except Exception:
             pass
+    _skipped_step1 = bool(draft) and not _had_first_turn
     _had_first_turn = bool(_had_first_turn or (isinstance(saved, dict) and saved.get("updated")))
     c.close()
     _slq, _sls, _slh = [], {}, {}
@@ -1826,6 +1832,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         pass
     if isinstance(out, dict):
         out["_had_first_turn"] = _had_first_turn
+        out["_skipped_step1"] = _skipped_step1
     return out
 
 

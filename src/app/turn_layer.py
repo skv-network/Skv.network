@@ -357,6 +357,17 @@ SECOND_TURN_STRIP_KEYS = (
 _END_REF_RE = re.compile(r"(?i)[-_:]end$")
 STEP1_REF_WINDOW_SEC = 14400   # 4h window for msg_ref matching
 STEP1_TEXT_WINDOW_SEC = 900    # 15m window for text-only matching
+STEP1_SKIPPED = (
+    "You skipped step 1. Correct order: turn(user_message, msg_ref) to get context "
+    "-> answer -> turn(user_message, msg_ref, draft) to save and get the seal."
+)
+
+
+def mark_skipped_step1(payload, had_first, has_draft):
+    """The save stands. Say so when this msg_ref had no context step before the draft."""
+    if isinstance(payload, dict) and has_draft and not had_first:
+        payload["step1_skipped"] = STEP1_SKIPPED
+    return payload
 
 
 def base_msg_ref(msg_ref: str) -> str:
