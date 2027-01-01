@@ -68,6 +68,19 @@ async def llms_txt():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(os.path.dirname(__file__), "..", "downloads", "llms.txt"), media_type="text/plain; charset=utf-8")
 
+def _connect_ai_file():
+    return os.path.join(os.path.dirname(__file__), "..", "downloads", "connect.txt")
+
+@router.get("/connect.txt")
+async def connect_txt():
+    from fastapi.responses import FileResponse
+    return FileResponse(_connect_ai_file(), media_type="text/plain; charset=utf-8")
+
+@router.get("/connect.md")
+async def connect_md():
+    from fastapi.responses import FileResponse
+    return FileResponse(_connect_ai_file(), media_type="text/markdown; charset=utf-8")
+
 @router.get("/robots.txt")
 async def robots():
     from fastapi.responses import FileResponse

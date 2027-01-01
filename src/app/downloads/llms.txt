@@ -7,6 +7,7 @@
 - Free key: https://skv.network/profile
 - What is live: https://skv.network/features
 - Setup guide: https://skv.network/connect
+- Assistant walkthrough, plain text, no JavaScript: https://skv.network/connect.txt (same text at https://skv.network/connect.md)
 - No key yet: `initialize` and `tools/list` work without a key. Public demo sandbox (shared, wiped daily, no private data): https://skv.network/mcp/k/demo/
 - REST / OpenAPI (for GPT Actions etc.): https://skv.network/api/v7/agent/openapi.json
 - Agent guide: https://skv.network/downloads/skv-agent-guide.md

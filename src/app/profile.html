@@ -1012,6 +1012,7 @@
                         <span id="qc-key-status" style="font-size:12px;color:#10b981;"></span>
                     </div>
                     <p class="qc-sub">Pick your AI client and copy the pre-filled config. No need to hunt through /guide or /connect.</p>
+                    <button type="button" class="btn btn-primary btn-small" id="btn-copy-ai" onclick="copySkvAiPrompt(this)">Скопируй своему ИИ / Copy to your AI</button>
                     <div id="qc-key-helper" class="qc-key-row" style="display:none;">
                         <span>Using an existing key?</span>
                         <input id="qc-manual-key" type="text" placeholder="Paste sk_... or skurl_... to pre-fill" oninput="onQcManualKeyInput(this.value)">
@@ -1717,6 +1718,18 @@
             if (noteEl) noteEl.textContent = note;
             preEl.textContent = snippet;
             if (urlBtn) urlBtn.style.display = showUrlBtn ? 'inline-block' : 'none';
+        }
+
+        function copySkvAiPrompt(btn) {
+            const text = 'Помоги мне подключить память SKV. Прочитай инструкцию https://skv.network/connect.txt и веди меня по шагам.\nHelp me connect SKV memory. Read https://skv.network/connect.txt and walk me through the steps.';
+            const done = () => {
+                const old = btn.textContent;
+                btn.textContent = 'Copied ✓';
+                setTimeout(() => { btn.textContent = old; }, 2000);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(done);
+            } else { done(); }
         }
 
         function copyQcSnippet(btn) {

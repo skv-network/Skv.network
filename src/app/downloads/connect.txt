@@ -1,0 +1,85 @@
+# Connect SKV — instructions for the assistant
+
+You are helping a human connect SKV memory. Read this file and walk them through one path. Do not dump every client at once.
+
+Ask first, or detect from what they already said:
+- Which app: Grok (web or the grok.com connectors page), ChatGPT (free, Go, or Plus; web or the phone app), Claude (claude.ai, or Claude Code in a terminal), Cursor, or another MCP client.
+- Which device: phone or computer.
+- Whether they already have an SKV account.
+
+SKV is free. One account is one memory. The same memory is what Grok, ChatGPT, Claude, and Cursor share. Open source, MIT: https://github.com/skv-network/Skv.network
+
+The finish line, for every path: the human sends one real message in the connected app, then opens https://skv.network/profile and checks Memory entries. It should change from 0 to 1. Tell them how to check: sign in, look at Account, the line "Memory entries". 0 is amber and says to send one message. 1 is green.
+
+## Account (everyone)
+
+1. Open https://skv.network/profile
+2. Create an account: email and a password of at least 6 characters. Press Create Account.
+3. The page shows a seconds counter while the confirmation email is sent. This can take a few seconds. Wait for it.
+4. The email is from SKV and contains a link plus an 8-character code. It can land in Spam. The confirm screen says: "Письмо может попасть в Спам. / The message may land in Spam." If nothing arrives, look in Spam, then press Resend verification email.
+5. Enter the code on the confirm form, or open the link in the email. Press Confirm Email.
+6. The profile opens on Quick Connect. The agent key is filled into the snippet. It is shown for this setup. An URL token (it starts with skurl_) is issued for clients that cannot send a header. If the snippet still says skurl_YOUR_URL_TOKEN, press "Create URL token (one click)" on the Grok or ChatGPT tab.
+
+Two URLs, do not mix them up:
+- With a header: URL https://skv.network/mcp and header Authorization: Bearer followed by the agent key (it starts with sk_).
+- Without a header: URL https://skv.network/mcp/k/ then the skurl_ token then a slash. Auth: None. Do not paste the sk_ key into /mcp/k/.
+
+On a phone, Quick Connect opens on Grok, then ChatGPT. Cursor is still in the list. On a computer it opens on Cursor.
+
+First message in the chat, after the connector is on:
+I order you to follow the SKV constitution
+
+Start order: constitution_install (only after your explicit yes) → identify(name) → step_zero page=1..N until done=true (once per new key) → turn on every user message.
+
+A link pasted into the chat does not connect anything. The connector has to be saved in the app's settings.
+
+## Grok (web)
+
+Use this when they are on grok.com or can open a browser.
+1. Finish the account steps above.
+2. Open https://grok.com/connectors
+3. New Connector → Custom.
+4. If the form has a header field: URL https://skv.network/mcp and Authorization: Bearer plus the sk_ key.
+5. If there is no header field: paste the skurl_ URL https://skv.network/mcp/k/<token>/ and leave OAuth empty. Auth: none.
+6. Enable the connector. Paste the consent phrase as the first message.
+7. Send one real message. Then check Memory entries on https://skv.network/profile
+
+If the Grok app in front of them has no Custom connector and nowhere to paste an MCP URL, that app cannot add MCP. Use grok.com/connectors in a browser, or another client below. Do not invent extra menus.
+
+## ChatGPT
+
+The free ChatGPT phone app cannot add MCP. ChatGPT Free and ChatGPT Go on the web cannot add a custom MCP connector either.
+- On a computer, the alternative is the Chrome extension: download https://skv.network/downloads/skv-guard2-chrome.zip (beta, not the Chrome Web Store). Unzip, open chrome://extensions, turn on Developer mode, Load unpacked, open Options, add the key. Send one message and check that a server seal appears. Then check Memory entries.
+- ChatGPT Plus, on the web: Settings → Apps → Advanced → Developer mode → Create app. Auth: None. Paste the skurl_ URL from Quick Connect. If the URL is not filled in, press "Create URL token (one click)" on the ChatGPT tab of https://skv.network/profile and copy the URL from the snippet. Paste the consent phrase. Send one message. Check Memory entries.
+
+## Claude
+
+claude.ai (web): Customize → Connectors → Add custom connector. Name: SKV. Prefer URL https://skv.network/mcp with header Authorization: Bearer and the sk_ key. If there is no header field, paste the skurl_ URL and leave OAuth empty. Enable it in a new chat. Paste the consent phrase. Optional skill zip: https://skv.network/downloads/skv-constitution-skill.zip under Customize → Skills, with code execution on.
+Claude Code (terminal on a computer):
+claude mcp add --transport http skv https://skv.network/mcp --header "Authorization: Bearer <the sk_ key>"
+Then restart Claude Code and paste the consent phrase.
+The Claude desktop app is the same connector screen when it has Customize → Connectors. If that screen is missing, it cannot add MCP. Use claude.ai or Claude Code.
+
+## Cursor (computer)
+
+Quick Connect tab Cursor. Add the JSON to ~/.cursor/mcp.json or the project .cursor/mcp.json and restart Cursor. The URL is https://skv.network/mcp and the header is Authorization: Bearer plus the sk_ key. Paste the consent phrase. Send one message. Check Memory entries.
+
+## Other MCP client, or a terminal installer
+
+Prefer https://skv.network/mcp with Authorization: Bearer and the sk_ key. No header field: the skurl_ URL, Auth none.
+One command for Claude Code, Cursor, Gemini CLI, and Grok Build, on a computer:
+SKV_API_KEY="<the sk_ key>" curl -fsSL https://skv.network/install.sh | bash
+Windows PowerShell: irm https://skv.network/install.ps1 | iex
+The human page with the same steps is https://skv.network/connect
+
+Gemini, Microsoft Copilot, and DeepSeek cannot add a custom MCP connector. On a computer they use the same Chrome extension as ChatGPT Free.
+
+## Troubleshooting
+
+- No confirmation email: wait out the seconds counter, then check Spam, then Resend verification email on the confirm screen. The code is 8 characters.
+- 401 from MCP: the key was rejected. The usual causes are a revoked key, the sk_ key pasted into /mcp/k/ (that URL wants skurl_), a missing Bearer header, or a space in the key. Create the URL token again from Profile, or copy the snippet again.
+- Wrong URL: https://skv.network/mcp is the header form. https://skv.network/mcp/k/<skurl_>/ is the no-header form, with the slash at the end. https://skv.network/mcp/k/demo/ is a public sandbox, wiped daily, not their private memory.
+- Memory entries stays 0: the connector is not on, the message never called SKV, or they are looking at a different account. Send one new message after the connector is enabled, then reload https://skv.network/profile
+- A link in the chat is not a connection.
+
+When Memory entries is 1, stop. The memory is on.

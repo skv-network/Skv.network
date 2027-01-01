@@ -112,6 +112,27 @@ def test_fix2_profile_quick_connect_tabs_and_password_hint():
     assert "Письмо может попасть в Спам" in html
     assert 'id="reg-wait"' in html
     assert "Sending the confirmation email" in html
+    assert "Скопируй своему ИИ / Copy to your AI" in html
+    assert "https://skv.network/connect.txt" in html
+    home = (APP_DIR / "home.html").read_text(encoding="utf-8")
+    assert "Скопируй своему ИИ / Copy to your AI" in home
+    guide = (APP_DIR / "downloads" / "connect.txt").read_text(encoding="utf-8")
+    for bit in (
+        "Ask first",
+        "Memory entries",
+        "grok.com/connectors",
+        "free ChatGPT phone app cannot add MCP",
+        "Create URL token (one click)",
+        "Письмо может попасть в Спам",
+        "https://skv.network/mcp/k/",
+        "401",
+    ):
+        assert bit in guide, bit
+    pages = (SRC / "app" / "routers" / "pages.py").read_text(encoding="utf-8")
+    assert '@router.get("/connect.txt")' in pages
+    assert '@router.get("/connect.md")' in pages
+    llms = (APP_DIR / "downloads" / "llms.txt").read_text(encoding="utf-8")
+    assert "https://skv.network/connect.txt" in llms
 
     # Password hint matches backend validation (min 6, no contradictory "At least 8")
     assert "At least 8 characters (min 6)" not in html

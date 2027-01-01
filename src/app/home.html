@@ -661,6 +661,7 @@
             <div class="hero-buttons">
                 <a href="/profile#signup" class="btn btn-purple">Get a Free Key</a>
                 <a href="/connect" class="btn btn-gray">Quick Connect</a>
+                <button type="button" class="btn btn-purple" id="btn-copy-ai" onclick="copySkvAiPrompt(this)">Скопируй своему ИИ / Copy to your AI</button>
             </div>
             <div class="trust-strip" role="note" aria-label="Trust summary">
                 Free · Open-Source (MIT) on <a href="__SKV_GITHUB_URL__" target="_blank" rel="noopener">GitHub</a> · Private by default · 1-click full ZIP export
@@ -884,6 +885,18 @@
     </footer>
     <script>
         (function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();
+
+        function copySkvAiPrompt(btn) {
+            const text = 'Помоги мне подключить память SKV. Прочитай инструкцию https://skv.network/connect.txt и веди меня по шагам.\nHelp me connect SKV memory. Read https://skv.network/connect.txt and walk me through the steps.';
+            const done = () => {
+                const old = btn.textContent;
+                btn.textContent = 'Copied ✓';
+                setTimeout(() => { btn.textContent = old; }, 2000);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(done);
+            } else { done(); }
+        }
 
         function copyPhrase(btn) {
             const text = document.getElementById('phrase').textContent;
