@@ -66,6 +66,14 @@ def visible_for_profile(profile=None):
 # Appended to turn only when the constitution binding is loaded.
 TURN_HEARTBEAT = " Constitution heartbeat: const_ack=true on constitution_manifest."
 
+# Shown on every public tools/list description (stdio and the HTTP MCP). A lost
+# SYN-ACK sticks to one connection; a new connection often takes another path.
+# turn is idempotent on msg_ref, so the retry does not write a second copy.
+RETRY_LINE = (
+    "If the call fails with fetch failed or Aborted, retry once or twice on a new connection. "
+    "The same msg_ref does not save a second copy."
+)
+
 # tools/list copy. Start-order tools must contain "step_zero" and no Cyrillic.
 SHORT = {
     "turn": "Two-step per user message: 1) turn(user_message) for context; 2) turn(user_message, draft) to save and get the seal (lightweight, no search). msg_ref, agent_token, recap. compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
@@ -185,6 +193,8 @@ def annotations(name):
 def public_description(name, heartbeat=False, suggest="", tag=""):
     """Same sentence tools/list shows: short copy, optional heartbeat, suggest, tag."""
     text = SHORT[name]
+    if RETRY_LINE not in text:
+        text = (text.rstrip() + " " + RETRY_LINE).strip()
     if name == "turn" and heartbeat and TURN_HEARTBEAT.strip() not in text:
         text += TURN_HEARTBEAT
     hint = (suggest or "").strip()

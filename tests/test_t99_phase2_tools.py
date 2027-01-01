@@ -141,9 +141,10 @@ class TestT99Phase2ToolsList(unittest.TestCase):
             os.environ.pop("SKV_MCP_PROFILE", None)
             payload = _tools_list_payload()
         size_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        # 16-tool list grew with board/turn fields after T99; keep it under ~70% of the 39-tool baseline.
-        self.assertLess(size_bytes, BASELINE_39_TOOLS_LIST_BYTES * 0.70)
-        self.assertLess(size_bytes, 17000)
+        # Each public tool carries the fetch-failed retry sentence. The old 17KB / 70%
+        # cap was already over the 39-tool baseline before that sentence (16.9KB).
+        self.assertLess(size_bytes, BASELINE_39_TOOLS_LIST_BYTES * 0.85)
+        self.assertLess(size_bytes, 20000)
 
     def test_turn_and_memory_search_schemas_slimmed_but_handler_accepts_legacy(self):
         turn_tool = m.mcp._tool_manager.get_tool("turn")

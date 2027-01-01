@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from app.mcp_public_tools import META, SHORT, VISIBLE, annotations, overlay_tool, public_description
+from app.mcp_public_tools import META, RETRY_LINE, SHORT, VISIBLE, annotations, overlay_tool, public_description
 
 
 class ToolAnnotationTests(unittest.TestCase):
@@ -27,6 +27,9 @@ class ToolAnnotationTests(unittest.TestCase):
             self.assertNotEqual(text, name, name)
             self.assertGreater(len(text), len(name), name)
             self.assertNotIn("\u0400", text, name)
+            self.assertEqual(text.count(RETRY_LINE), 1, name)
+            self.assertIn("fetch failed", text, name)
+            self.assertIn("same msg_ref", text, name)
             hints = annotations(name)
             self.assertEqual(hints["title"], title)
             self.assertEqual(hints["readOnlyHint"], read_only)

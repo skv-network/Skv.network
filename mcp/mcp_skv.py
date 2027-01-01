@@ -4580,6 +4580,15 @@ _tools_cubes.bind(globals())
 _tools_room.bind(globals())
 _tools_memory.bind(globals())
 _tools_turn.bind(globals())
+try:
+    from app.mcp_public_tools import RETRY_LINE as _RETRY_LINE
+except Exception:
+    _RETRY_LINE = ""
+_RETRY_LINE = (_RETRY_LINE or "").strip()
+if _RETRY_LINE:
+    for _rn in VISIBLE:
+        if _RETRY_LINE not in (SHORT_DESC.get(_rn) or ""):
+            SHORT_DESC[_rn] = ((SHORT_DESC.get(_rn) or "").rstrip() + " " + _RETRY_LINE).strip()
 _slim_tools()
 _apply_public_meta()
 _install_wrappers()
