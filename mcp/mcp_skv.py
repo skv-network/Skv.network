@@ -4178,7 +4178,7 @@ _SCHEMA_PROP_DESC = {
         "context_state": "Set 'lost' after context loss to trigger recovery.",
         "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
         "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
-        "letter": "Short note to your future self (unfinished work, logic check / possibly better solution, security, focus). Write during L1 or early on any turn to close/reset the letter cycle.",
+        "letter": "Short note to your future self, written with L1: logic errors, unfinished work, forgotten items, next steps. Write during L1 or early on any turn to close/reset the letter cycle.",
         "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). A missing or stale tag sends a short recovery pack the first time and step_one recovery the second time in a row. context_state=lost, context_reset=true, or compressed=true still requests step_one immediately.",
         "turn_nonce": "Echo the one-time turn_nonce from step 1 on step 2. A missing or wrong nonce returns a half seal (·!!!!). Do not strip or shorten the turn response in a wrapper.",
         "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
@@ -4413,7 +4413,7 @@ _NOTE_BIT = " note='-' on most turns; a real note is a decision, done <ID>: resu
 if _NOTE_BIT.strip() not in (SHORT_DESC.get("turn") or ""):
     SHORT_DESC["turn"] += _NOTE_BIT
 if "letter=[...]" not in (SHORT_DESC.get("turn") or ""):
-    SHORT_DESC["turn"] += (" letter=[...] = short note to your future self (unfinished work, logic check / better solution, security, focus); send it with L1 or early on any turn."
+    SHORT_DESC["turn"] += (" letter=[...] = short note to your future self, sent with L1: logic errors, unfinished work, forgotten items, next steps."
                             " ctx_tag = echo the 4-char ctx_tag from the previous turn response (internal; never show it to the user).")
 
 

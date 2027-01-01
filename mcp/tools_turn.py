@@ -792,6 +792,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                  "No fact outside the user's message, this turn's tool results, memory [ev:] or general knowledge."]
     # Ids stay on the cubes field. A changing id list made the checklist hash flip every turn.
     checklist.append("The answer follows the relevant cubes or says why not; then vote or duty=vote_nothing.")
+    checklist.append("Do not run VERIFY/CORRECT on this answer. That review is the L1 and the letter: logic errors, unfinished work, forgotten items, next steps.")
     # Compact mode removed: always return full readable facts/hits.
     compact = False
     cg = None

@@ -1605,7 +1605,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                  "Every fact about the user or the past in the draft rests on an [ev:id] from facts, or is said to be unknown.",
                  "Newest fact wins; superseded entries are history.",
                  "No fact outside the user message, this turn's results, memory [ev:] or general knowledge.",
-                 "The answer follows the relevant cubes or says why not; then vote or duty=vote_nothing."]
+                 "The answer follows the relevant cubes or says why not; then vote or duty=vote_nothing.",
+                 "Do not run VERIFY/CORRECT on this answer. That review is the L1 and the letter: logic errors, unfinished work, forgotten items, next steps."]
     # Compact mode removed: always return full readable facts/hits.
     _light_ctx_prefix = (
         "Context looks compacted: call step_zero(light=true); "

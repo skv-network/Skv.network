@@ -94,8 +94,9 @@ def format_l1_turn_text(raw_body: str, ev_agent: str = "") -> str:
 
 OPEN_TAILS_HOW = (
     "First close each point of the previous letter: done / carried / dropped, then write a new letter "
-    "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — unfinished promises, logic check / possibly better solution, "
-    "risks/security, user rules from these 15 steps, focus for the next ~15). "
+    "(turn(..., l1_summary=..., letter=[\"p1\",...]): up to 5 short points — "
+    "logic errors, unfinished work, forgotten items, next steps). "
+    "This L1 and letter replace the per-answer VERIFY/CORRECT pass. "
     "Nothing forgotten vs board/tails: OPEN_TAILS: <item or T-id> | ... inside l1_summary; omit if nothing."
 )
 
@@ -112,6 +113,8 @@ def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) 
         + "Read the raw turns below and prev_l1 (for continuity). "
         "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts, "
         "at most 5%% of the raw text (code fences excluded). "
+        "With the letter, this L1 replaces the per-answer VERIFY/CORRECT pass: "
+        "name logic errors, unfinished work, forgotten items, and next steps. "
         "Do not copy code into L1: write what changed + file/function + commit hash; code lives in git. "
         "Separate distinct projects or [<agent_id>]-tagged agents into separate STAGE blocks. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "

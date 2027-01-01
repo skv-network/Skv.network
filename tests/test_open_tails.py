@@ -65,6 +65,9 @@ class TestOpenTails(unittest.TestCase):
         self.assertIn("OPEN_TAILS:", sp.OPEN_TAILS_HOW)
         self.assertIn("letter", sp.OPEN_TAILS_HOW.lower())
         self.assertIn("T-id", sp.OPEN_TAILS_HOW)
+        for phrase in ("logic errors", "unfinished work", "forgotten items", "next steps"):
+            self.assertIn(phrase, sp.OPEN_TAILS_HOW)
+            self.assertIn(phrase, sp.l1_instruction(10, "e1,e2"))
 
         l2_inst = sp.l2_instruction(10, "l1:1,l1:2")
         self.assertIn("CLOSED_TAILS:", l2_inst)
