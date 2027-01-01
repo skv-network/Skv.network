@@ -182,6 +182,13 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
             _tp.stamp_turn(conn, user_id, event_id, _tp_raw, query)
         except Exception as exc:
             print(f"[topics] stamp skipped: {type(exc).__name__}", flush=True)
+        try:
+            from app import worker_turn as _wt
+            _wt.auto_stamp_worker_turn(
+                conn, user_id, event_id, actor_clean, query=query, chain_id=chain_clean
+            )
+        except Exception as exc:
+            print(f"[worker_turn] auto_stamp skipped: {type(exc).__name__}", flush=True)
         _fts_insert(conn.cursor(), event_id, dialogue)
         if prepared:
             try:

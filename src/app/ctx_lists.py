@@ -259,9 +259,16 @@ def _build(user, message, search_as, associations, search_fn, allow_ids):
     # Status/recent shortcut.  If the turn is a short status-style line and the
     # flag is on, recent dialogue rows are the whole context block.  The helper
     # never raises; a failure simply falls through to the normal path.
+    # Workers never use the unfiltered recent-tail shortcut.
+    _worker_on = False
+    try:
+        from app.worker_turn import is_worker_active as _is_worker
+        _worker_on = bool(_is_worker())
+    except Exception:
+        _worker_on = False
     try:
         status_recent_flag = (os.environ.get("SKV_CTX_STATUS_RECENT", "1") or "1").strip().lower()
-        status_recent_on = status_recent_flag in ("1", "on", "true", "yes")
+        status_recent_on = (not _worker_on) and (status_recent_flag in ("1", "on", "true", "yes"))
         if status_recent_on and ctx_label.is_status(message, search_as):
             path = os.path.join(_STORE, _account(user) + ".db")
             recent = ctx_label.recent_rows(path, 5)
@@ -305,6 +312,16 @@ def _build(user, message, search_as, associations, search_fn, allow_ids):
                 have.add(row["event_id"])
                 if len(kept) >= 8:
                     break
+    if _worker_on:
+        try:
+            from app import worker_turn as _wt
+            _w = _wt.current_worker() or {}
+            _proj = str(_w.get("project") or "")
+            _ch = str(_w.get("chain_id") or "")
+            list_a = _wt.filter_hits_for_worker(list_a, uid=user, active_project=_proj, chain_id=_ch)
+            kept = _wt.filter_hits_for_worker(kept, uid=user, active_project=_proj, chain_id=_ch)
+        except Exception:
+            pass
     return list_a, kept
 
 
@@ -338,30 +355,38 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     )
 
     # Label candidates and optionally append a couple of L1 candidates to list B.
+    # Workers skip L1/L2 summary candidates.
+    _worker_on = False
+    try:
+        from app.worker_turn import is_worker_active as _is_worker
+        _worker_on = bool(_is_worker())
+    except Exception:
+        _worker_on = False
     path = os.path.join(_STORE, _account(user) + ".db")
     try:
         if list_a or list_b:
             list_a = ctx_label.label_rows(path, list_a)
             list_b = ctx_label.label_rows(path, list_b)
-            query = " ".join(p for p in (msg, sa, assoc) if p).strip()
-            extra = ctx_label.l1_candidates(path, query, k=2) + ctx_label.l2_candidates(path, query, k=1)
-            try:   # L1 index: vector hits on the same query vector (flag SKV_CTX_L1_VEC, default on)
-                if (os.environ.get("SKV_CTX_L1_VEC", "1") or "1").strip().lower() in ("1", "on", "true", "yes") and _LAST_VEC is not None and _index_ready(user):
-                    from app import semantic
-                    for eid, score in semantic.search_l1(user, _LAST_VEC, k=2) or []:
-                        if str(eid).startswith("l1:") and float(score) >= 0.45:
-                            r1 = ctx_label.l1_row_by_id(path, eid, float(score))
-                            if r1:
-                                extra.append(r1)
-            except Exception:
-                pass
-            if extra:
-                existing = {row["event_id"] for row in list_b if isinstance(row, dict) and row.get("event_id")}
-                for row in extra:
-                    eid = row.get("event_id")
-                    if eid and eid not in existing:
-                        list_b.append(row)
-                        existing.add(eid)
+            if not _worker_on:
+                query = " ".join(p for p in (msg, sa, assoc) if p).strip()
+                extra = ctx_label.l1_candidates(path, query, k=2) + ctx_label.l2_candidates(path, query, k=1)
+                try:   # L1 index: vector hits on the same query vector (flag SKV_CTX_L1_VEC, default on)
+                    if (os.environ.get("SKV_CTX_L1_VEC", "1") or "1").strip().lower() in ("1", "on", "true", "yes") and _LAST_VEC is not None and _index_ready(user):
+                        from app import semantic
+                        for eid, score in semantic.search_l1(user, _LAST_VEC, k=2) or []:
+                            if str(eid).startswith("l1:") and float(score) >= 0.45:
+                                r1 = ctx_label.l1_row_by_id(path, eid, float(score))
+                                if r1:
+                                    extra.append(r1)
+                except Exception:
+                    pass
+                if extra:
+                    existing = {row["event_id"] for row in list_b if isinstance(row, dict) and row.get("event_id")}
+                    for row in extra:
+                        eid = row.get("event_id")
+                        if eid and eid not in existing:
+                            list_b.append(row)
+                            existing.add(eid)
     except Exception:
         pass
 
