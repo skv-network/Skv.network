@@ -586,76 +586,6 @@ async def delete_entry(cube_id: str):
         raise HTTPException(status_code=500, detail="Database error"[:200])
 
 
-def tokenize(text: str) -> set:
-    """Разбивает текст на слова, убирая пунктуацию"""
-    import re
-    return set(re.findall(r'\w+', text.lower()))
-
-def score_keyword_match(query: str, cube: dict) -> float:
-    """Возвращает релевантность 0.0-1.0"""
-    q_words = tokenize(query)
-    if not q_words:
-        return 0.0
-    
-    title = cube.get("title", "")
-    triggers = cube.get("triggers", cube.get("trigger_intent", []))
-    cube_text = f"{title} {' '.join(triggers)}".lower()
-    c_words = tokenize(cube_text)
-    
-    # Доля слов запроса, найденных в кубике
-    overlap = len(q_words.intersection(c_words))
-    base_score = overlap / len(q_words)
-    
-    # Бонус за точное вхождение фразы
-    phrase_bonus = 0.0
-    if query.lower() in title.lower():
-        phrase_bonus = 0.5
-    elif any(query.lower() in t.lower() for t in triggers):
-        phrase_bonus = 0.3
-    
-    return min(1.0, base_score + phrase_bonus)
-
-
-def tokenize(text: str) -> set:
-    import re
-    return set(re.findall(r'\b\w+\b', text.lower()))
-
-def score_keyword_match(query: str, cube: dict) -> float:
-    q = query.lower().strip()
-    stop_words = {"how", "to", "the", "a", "an", "for", "and", "or", "in", "on", "at", "of", "is", "it", "by", "from", "with", "what", "when", "where", "why", "can", "do", "does", "i", "my", "me", "we", "you", "your"}
-    q_words = [word for word in q.split() if len(word) > 2 and word not in stop_words]
-    
-    if not q_words:
-        return 0.0
-    
-    title = cube.get("title", "").lower()
-    triggers = [t.lower() for t in cube.get("triggers", cube.get("trigger_intent", []))]
-    all_text = f"{title} {' '.join(triggers)}"
-    
-    # Сильные совпадения
-    if any(q in t for t in triggers):
-        return 1.0
-    if q in title:
-        return 0.95
-    
-    # Подсчёт важных слов
-    matched = 0
-    for word in q_words:
-        if word in title or any(word in trigger for trigger in triggers):
-            matched += 1
-    
-    coverage = matched / len(q_words)
-    
-    if coverage >= 0.8:
-        return 0.85
-    if coverage >= 0.6:
-        return 0.65
-    if coverage >= 0.5 and any(w in all_text for w in ["leaking", "pipe", "faucet", "sink", "repair", "fix"]):
-        return 0.55
-    
-    return 0.0
-
-
 @router.get("/api/v1/entries/{cube_id}")
 async def get_entry(cube_id: str):
     """Return cube data by id (backward compatible)."""
@@ -792,39 +722,6 @@ async def _search_cubes_impl(query: str = "", response: Response = None):
             results = search_deliverable_cubes(query, raw_query=raw_query, limit=3)
         except Exception:
             results = []
-        if results:
-            found = {"results": results, "count": len(results), "query": query}
-            if cache:
-                cache.set(cache_key, found, ttl=300)
-            return _done(found)
-        q_lower = query.lower()
-        kw_candidates = []
-        for cube_id, cube in cubes_library.items():
-            s = score_keyword_match(q_lower, cube)
-            if s >= 0.65:
-                kw_candidates.append((s, cube_id, cube))
-        kw_candidates.sort(key=lambda x: -x[0])
-        if kw_candidates and kw_candidates[0][0] >= 0.7:
-            for s, cube_id, cube in kw_candidates[:50]:
-                results.append({"id": cube["id"], "cube_id": cube_id, "title": cube.get("title", ""), "triggers": cube.get("triggers", [])})
-        if len(results) == 0 and _qdrant_available():
-            try:
-                from qdrant_client import QdrantClient
-                from app.routers.v4_middleware import get_embedding
-                qv = get_embedding(query)
-                client = QdrantClient(host="skv_qdrant", port=6333)
-                qdrant_results = client.query_points(collection_name="skv_rules_v2", query=qv, limit=10, score_threshold=0.65)
-                for r in qdrant_results.points:
-                    payload = r.payload
-                    results.append({
-                        "id": str(r.id),
-                        "cube_id": payload.get("metadata", {}).get("title", str(r.id)),
-                        "title": payload.get("metadata", {}).get("title", str(r.id)),
-                        "triggers": payload.get("triggers", payload.get("trigger_intent", [])),
-                        "vector_score": round(float(getattr(r, "score", 0.0) or 0.0), 4),
-                    })
-            except Exception as e:
-                print(f"[SEARCH] Qdrant error: {e}", flush=True)
     result = {"results": results, "count": len(results), "query": query}
     if cache:
         cache.set(cache_key, result, ttl=300)

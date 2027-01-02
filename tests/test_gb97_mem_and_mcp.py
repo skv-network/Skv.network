@@ -65,8 +65,9 @@ class TestGB97MemAndMcp(unittest.TestCase):
         with open(entries_path, encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("def _qdrant_available(", src)
-        self.assertIn("if len(results) == 0 and _qdrant_available():", src)
         self.assertIn("if not _qdrant_available():", src)
+        self.assertNotIn("score_keyword_match", src)
+        self.assertNotIn("if len(results) == 0 and _qdrant_available():", src)
 
     def test_mcp_skv_passes_timeout_keep_alive(self):
         mcp_path = os.path.join(REPO_ROOT, "mcp", "mcp_skv.py")

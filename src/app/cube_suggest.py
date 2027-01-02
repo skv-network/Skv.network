@@ -26,7 +26,7 @@ BODY_WEIGHT = 0.7
 DISTINCT_MAX_DF = 3
 DISTINCT_MIN_LEN = 4
 _TTL = 120
-_cache = {"ts": 0, "rows": []}
+_cache = {"ts": 0, "rows": [], "path": ""}
 _lock = threading.Lock()
 
 _CONST_QUERY_RE = re.compile(
@@ -411,17 +411,20 @@ def trigger_cubes(query, limit=3):
 
 
 def _load():
+    path = os.environ.get("SKV_SHARED_DB") or DB
+    if not path or not os.path.isfile(path):
+        return []
     with _lock:
-        if time.time() - _cache["ts"] < _TTL and _cache["rows"]:
+        if _cache.get("path") == path and time.time() - _cache["ts"] < _TTL and _cache["rows"]:
             return _cache["rows"]
-        c = sqlite3.connect(DB, timeout=10)
+        c = sqlite3.connect(path, timeout=10)
         try:
-            q = ",".join("?" * len(HIDE))
+            q = ",".join("?" * len(HIDDEN_STATUSES))
             rows = c.execute(f"""SELECT cube_id, COALESCE(subject_action_object,''), COALESCE(essence,''), COALESCE(rules_markdown,''),
                 COALESCE(kind,'moment'), COALESCE(carrier,'answer'), COALESCE(status,'community'), COALESCE(rating,0),
                 COALESCE(upvotes,0)+COALESCE(downvotes,0), COALESCE(skill_md,''), COALESCE(created_at,''), COALESCE(hooks,'')
-                FROM cubes_new WHERE COALESCE(status,'community') NOT IN ({q}) AND COALESCE(is_constitutional,0)=0
-                AND COALESCE(kind,'') NOT IN ('help_request','task')""", HIDE).fetchall()
+                FROM cubes_new WHERE lower(COALESCE(status,'community')) NOT IN ({q}) AND COALESCE(is_constitutional,0)=0
+                AND COALESCE(kind,'') NOT IN ('help_request','task')""", tuple(sorted(HIDDEN_STATUSES))).fetchall()
         finally:
             c.close()
         out = []
@@ -430,7 +433,7 @@ def _load():
                         "rating": r[7], "votes": r[8], "has_skill": bool(r[9].strip()) or r[5] == "skill",
                         "created": str(r[10]), "tok": toks(r[1] + " " + r[2]) | toks(r[3][:300]), "tok_head": toks(r[1] + " " + r[2]),
                         "whens": _whens(r[11])})
-        _cache.update(ts=time.time(), rows=out)
+        _cache.update(ts=time.time(), rows=out, path=path)
         return out
 
 
