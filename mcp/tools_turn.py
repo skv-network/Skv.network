@@ -1156,8 +1156,12 @@ def _turn_core_write(state):
         _worker_seal = False
     try:
         from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
-        _nonce_s = str((_open_ctx or {}).get("nonce") or "")
-        _half = not (isinstance(_open_ctx, dict) and _nonce_ok(_nonce_s, (_echo_state() or {}).get("nonce")))
+        _nonce_s = str((_open_ctx or _matched or {}).get("nonce") or "")
+        _echoed_nonce = str((_echo_state() or {}).get("nonce") or "").strip()
+        if _worker_seal:
+            _nonce_valid = bool(isinstance(_open_ctx, dict) and _nonce_ok(_nonce_s, _echoed_nonce))
+        else:
+            _nonce_valid = _nonce_ok(_nonce_s, _echoed_nonce) if (_nonce_s and _echoed_nonce) else None
         _judged = _judge_seal(
             step1=bool(state.get("had_first_turn")), uid=_caller_id() or "", actor=state.get("agent_token") or "",
             session=state.get("session_id") or "mcp", issued=str((_open_ctx or {}).get("issued") or ""),
@@ -1166,9 +1170,9 @@ def _turn_core_write(state):
             l1_pending=int((_open_ctx or {}).get("l1_pending") or 0),
             l2_pending=int((_open_ctx or {}).get("l2_pending") or 0),
             has_draft=bool(str(draft or "").strip()),
-            worker=_worker_seal, nonce_ok=not _half,
+            worker=_worker_seal, nonce_ok=_nonce_valid,
         )
-        seal = _paint_seal(seal_n, _seal_code(_caller_id(), seal_n, clean), _judged, half=_half)
+        seal = _paint_seal(seal_n, _seal_code(_caller_id(), seal_n, clean), _judged)
     except Exception:
         seal = SEAL_CODE_FMT.format(n=seal_n, c=_seal_code(_caller_id(), seal_n, clean))
     if pc.get("seal_mark") and not _worker_seal:

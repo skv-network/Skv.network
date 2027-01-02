@@ -1932,8 +1932,11 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     no_read = bool(ext_web and "[SKV memory" not in (user_message or "") and not cited and facts)
     _open_ft = bool(_matched_ft and not _matched_ft.get("consumed"))
     _nonce_s, _issued_s, _mand_n, _l1p, _l2p = ("", "", 0, 0, 0)
-    if _open_ft and _matched_ft.get("id") is not None:
-        _nonce_s, _issued_s, _mand_n, _l1p, _l2p = _ft_extra(c, _matched_ft["id"])
+    if _matched_ft and _matched_ft.get("id") is not None:
+        _ft_n, _ft_i, _ft_m, _ft_l1, _ft_l2 = _ft_extra(c, _matched_ft["id"])
+        _nonce_s = _ft_n
+        if _open_ft:
+            _issued_s, _mand_n, _l1p, _l2p = (_ft_i, _ft_m, _ft_l1, _ft_l2)
     _worker_seal = False
     try:
         from app.worker_turn import is_worker_active as _is_worker
@@ -1942,16 +1945,20 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         _worker_seal = False
     try:
         from app.turn_layer import echo_state as _echo_state, judge_seal as _judge_seal, nonce_matches as _nonce_ok, paint_seal as _paint_seal
-        _half = not (_open_ft and _nonce_ok(_nonce_s, (_echo_state() or {}).get("nonce")))
+        _echoed_nonce = str((_echo_state() or {}).get("nonce") or "").strip()
+        if _worker_seal:
+            _nonce_valid = bool(_open_ft and _nonce_ok(_nonce_s, _echoed_nonce))
+        else:
+            _nonce_valid = _nonce_ok(_nonce_s, _echoed_nonce) if (_nonce_s and _echoed_nonce) else None
         _judged = _judge_seal(
             step1=bool(_had_first_turn), uid=user, actor=agent_token or "", session=session_id or "rest",
             issued=_issued_s if _open_ft else "", had_mandatory=bool(_mand_n) and _open_ft,
             no_read=no_read, unverified=bool(unverified), search_as=search_as, user_message=user_message,
             l1_pending=_l1p if _open_ft else 0, l2_pending=_l2p if _open_ft else 0,
             has_draft=bool(str(draft or answer or "").strip()),
-            worker=_worker_seal, nonce_ok=not _half,
+            worker=_worker_seal, nonce_ok=_nonce_valid,
         )
-        seal = _paint_seal(seal_n, seal_code(user, seal_n, clean), _judged, half=_half)
+        seal = _paint_seal(seal_n, seal_code(user, seal_n, clean), _judged)
     except Exception:
         seal = SEAL_CODE_FMT.format(n=seal_n, c=seal_code(user, seal_n, clean))
     if pc.get("seal_mark") and not ext_src and not _worker_seal:

@@ -689,10 +689,14 @@ def _pending_num(value):
 def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, has_draft=True, worker=False, nonce_ok=None):
     """Core seal: 2 STEPS and SAVED. Other flags appear only when that debt is open.
 
-    2 STEPS is ✓ when step 1 ran and the echoed ctx_tag matches. A wrong or missing tag is ✗.
-    For worker turns (worker=True), 2 STEPS is verified strictly via step1 + cryptographic turn_nonce
-    (no ctx_canary check across headless CLI runs), L1/L2 debt flags are never stamped, and
-    paint_seal emits the explicit [WORKER] badge.
+    This is the single verdict for both the [2 STEPS ✓/✗] badge and the seal code
+    (4-hex vs '!!!!'): ``half`` is True whenever ``steps != "✓"``.
+    - Full mode (worker=False): 2 STEPS is ✓ when step 1 ran, the echoed ctx_tag
+      matches (if a tag is stored), and any echoed turn_nonce does not mismatch.
+      Clients that echo ctx_tag without turn_nonce (e.g. grok-bot) pass cleanly.
+    - Worker mode (worker=True): 2 STEPS is verified strictly via step1 + cryptographic
+      turn_nonce (no ctx_canary check across headless CLI runs), L1/L2 debt flags are
+      never stamped, and paint_seal emits the explicit [WORKER] badge.
     SAVED is ✓ when the user message and the draft are both present to store.
     [L1+LETTER] and [L2] show ✓ when written this turn, ✗ when due and not written, else absent.
     [IDS ✗] shows when used_ids are not a subset, or after N=3 empty used_ids while step 1 showed hits.
@@ -717,7 +721,9 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
                 ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
             except Exception:
                 ctx_bad = False
-        steps = "✓" if step1 and not ctx_bad else "✗"
+        echoed_nonce = str(st.get("nonce") or "").strip()
+        nonce_bad = bool(echoed_nonce and nonce_ok is False)
+        steps = "✓" if (step1 and not ctx_bad and not nonce_bad) else "✗"
     saved = "✓" if str(user_message or "").strip() and has_draft else "✗"
     used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
     issued_ids = parse_used_ids(issued)
@@ -744,15 +750,33 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
             flags.append("[L2 ✗]")
     if (step1 and issued_ids and not subset_ok) or empty_bad:
         flags.append("[IDS ✗]")
-    return {"steps": steps, "saved": saved, "flags": flags, "empty_streak": streak, "worker": bool(worker)}
+    return {
+        "steps": steps,
+        "saved": saved,
+        "flags": flags,
+        "empty_streak": streak,
+        "worker": bool(worker),
+        "half": steps != "✓",
+    }
 
 
-def paint_seal(n, code, judged, half=False):
-    """Core line plus any conditional flags. half=True keeps ·!!!! where the code goes."""
+def paint_seal(n, code, judged, half=None):
+    """Core line plus any conditional flags.
+
+    Code '!!!!' and [2 STEPS ✗] share one consistent verdict: a broken/skipped
+    step always renders '!!!!' with [2 STEPS ✗], and '!!!!' never coexists with
+    [2 STEPS ✓].
+    """
     mark = judged or {}
-    c = "!!!!" if half else (code or "!!!!")
-    steps = mark.get("steps") or ("✗" if half else "✓")
-    saved = mark.get("saved") or ("✗" if half else "✓")
+    if half is None:
+        is_half = bool(mark.get("half")) if "half" in mark else (mark.get("steps") == "✗")
+    else:
+        is_half = bool(half) or (mark.get("steps") == "✗")
+    c = "!!!!" if is_half else (code or "!!!!")
+    if c == "!!!!":
+        is_half = True
+    steps = "✗" if is_half else (mark.get("steps") or "✓")
+    saved = mark.get("saved") or ("✗" if is_half else "✓")
     if mark.get("worker"):
         line = "🔐 SKV | #%03d·%s | [WORKER] [2 STEPS %s] [SAVED %s]" % (int(n), c, steps, saved)
     else:
