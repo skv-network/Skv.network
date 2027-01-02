@@ -162,18 +162,27 @@ def _row(conn, key_id, actor_id):
     ).fetchone()
 
 
-def _cube_since(user_id, since_ts, cube_check=None):
-    """True when the account created a cube after `since_ts` (UTC seconds)."""
+def _cube_since(user_id, since_ts, cube_check=None, actor_id="", shared_db=None):
+    """True when THIS agent (`actor_id`) created a cube after `since_ts` (UTC seconds).
+
+    Never auto-closes one agent's harvest because another agent on the same account
+    (or an unattributed cube with NULL/empty actor) published a cube.
+    """
     if cube_check is not None:
-        return bool(cube_check(user_id, _fmt(since_ts)))
-    if not user_id or not os.path.isfile(SHARED_DB):
+        try:
+            return bool(cube_check(user_id, _fmt(since_ts), actor_id))
+        except TypeError:
+            return bool(cube_check(user_id, _fmt(since_ts)))
+    actor = (actor_id or "").strip().lower()
+    db_path = (shared_db or os.environ.get("SKV_SHARED_DB") or SHARED_DB or "").strip()
+    if not user_id or not actor or not db_path or not os.path.isfile(db_path):
         return False
     try:
-        c = sqlite3.connect("file:%s?mode=ro" % SHARED_DB, uri=True, timeout=5)
+        c = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
         try:
             return c.execute(
-                "SELECT 1 FROM cubes_new WHERE lower(created_by)=? AND created_at>=? LIMIT 1",
-                (user_id.strip().lower(), _fmt(since_ts)),
+                "SELECT 1 FROM cubes_new WHERE lower(created_by)=? AND lower(coalesce(actor,''))=? AND created_at>=? LIMIT 1",
+                (user_id.strip().lower(), actor, _fmt(since_ts)),
             ).fetchone() is not None
         finally:
             c.close()
@@ -268,7 +277,54 @@ def duty_item(note, extra=None):
     return item
 
 
-def turn_note(conn, key_id, actor_id, user_id="", duty="", duty_reason="", now=None, cube_check=None):
+def _row_for_actor(conn, key_id, actor_id):
+    """Read agent_skills_harvest for (key_id, actor_id), falling back to latest row for actor_id if key_id is empty."""
+    actor = (actor_id or "").strip()
+    if not actor:
+        return None
+    if key_id:
+        return conn.execute(
+            "SELECT first_at, last_prompt_at, resolved_at, resolution, prompts FROM agent_skills_harvest WHERE key_id=? AND actor_id=?",
+            (key_id, actor),
+        ).fetchone()
+    return conn.execute(
+        "SELECT first_at, last_prompt_at, resolved_at, resolution, prompts FROM agent_skills_harvest "
+        "WHERE actor_id=? ORDER BY COALESCE(resolved_at, last_prompt_at, first_at, '') DESC LIMIT 1",
+        (actor,),
+    ).fetchone()
+
+
+def context_note(conn, key_id, actor_id, user_id="", now=None, cube_check=None, shared_db=None):
+    """Read-only per-agent harvest check for Step 1 context_duties. Does not mutate state."""
+    actor = (actor_id or "").strip()
+    if not actor:
+        return ""
+    now = time.time() if now is None else now
+    try:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_skills_harvest'"
+        ).fetchone()
+        if not has_tbl:
+            return first_note()
+        row = _row_for_actor(conn, key_id or "", actor)
+    except sqlite3.Error:
+        return ""
+    if row is None:
+        return first_note()
+    last = _parse(row[1])
+    if last is None:
+        return ""
+    if row[2] is None:
+        if _cube_since(user_id, last, cube_check, actor_id=actor, shared_db=shared_db):
+            return ""
+        return again_note(turns_blurb=_turns_blurb(user_id))
+    base = _base(row)
+    if base is not None and now - base >= interval_hours() * 3600:
+        return again_note(turns_blurb=_turns_blurb(user_id))
+    return ""
+
+
+def turn_note(conn, key_id, actor_id, user_id="", duty="", duty_reason="", now=None, cube_check=None, shared_db=None):
     """Handle an explicit skip and the periodic reminder. Returns the note text or ""."""
     now = time.time() if now is None else now
     d = (duty or "").strip().lower()
@@ -285,7 +341,7 @@ def turn_note(conn, key_id, actor_id, user_id="", duty="", duty_reason="", now=N
     last = _parse(row[1])
     if last is None:
         return ""
-    if row[2] is None and _cube_since(user_id, last, cube_check):
+    if row[2] is None and _cube_since(user_id, last, cube_check, actor_id=actor_id, shared_db=shared_db):
         _resolve(conn, key_id, actor_id, now, "cube_publish")
         row = _row(conn, key_id, actor_id)
     base = _base(row)

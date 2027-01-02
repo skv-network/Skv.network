@@ -671,12 +671,20 @@ def author_triage(author_cube):
     """cube_create accepts only after the author cube was the triage. None means proceed."""
     if str(author_cube or "").strip() == AUTHOR_CUBE:
         return None
+    extra = {}
+    try:
+        from app.cubes_v2 import EXPERIENCE_KINDS, author_cube_template
+        extra["allowed_kinds"] = list(EXPERIENCE_KINDS)
+        extra["template"] = author_cube_template(AUTHOR_CUBE)
+    except Exception:
+        pass
     return {
         "ok": False,
         "error": "author cube triage required",
         "author_cube": AUTHOR_CUBE,
         "private_cubes": PRIVATE_CUBES,
         "next": 'cube_get(cube_id="%s") then cube_create(..., author_cube="%s")' % (AUTHOR_CUBE, AUTHOR_CUBE),
+        **extra,
     }
 
 

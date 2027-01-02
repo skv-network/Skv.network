@@ -24,6 +24,43 @@ ALL_LINKS = AGENT_LINKS + LEGACY_LINKS + SERVER_LINKS
 HIDDEN_STATUS = ("deprecated", "archived", "removed", "quarantine", "superseded")
 HIDDEN_SQL = "status NOT IN ('deprecated','archived','removed','quarantine','superseded')"
 LIVE_AUTHOR_CUBE = "cube_2e1639aa7e1e"
+AUTHOR_CUBE_CHAIN = frozenset((
+    "cube_688c0ebbb3be", "cube_9ff3f12ce0ba", "cube_3de96286fc73",
+    "cube_8ca30802c689", LIVE_AUTHOR_CUBE,
+))
+
+
+def is_author_cube(cube_id):
+    cid = str(cube_id or "").strip()
+    return bool(cid) and cid in AUTHOR_CUBE_CHAIN
+
+
+def author_cube_template(cube_id=None):
+    """Authoritative ready-to-fill cube_create template aligned with format_missing and create_kind."""
+    cid = str(cube_id or LIVE_AUTHOR_CUBE).strip() or LIVE_AUTHOR_CUBE
+    kinds = "|".join(EXPERIENCE_KINDS)
+    return (
+        f'author_cube="{cid}" | kind={kinds} (carrier="skill" for skill+hooks)\n'
+        "rules:\n"
+        "When: <trigger/trap>\n"
+        "Do instead: <exact action>\n"
+        "Example: <before -> after>\n"
+        "When NOT: <anti-pattern/exception>\n"
+        "Scope: <where it applies / verify>\n"
+        'evidence: "[ev:<id>] <cost; without vs with cube>"'
+    )
+
+
+def author_cube_pack(cube_id=None):
+    """Compact cube-of-cubes + ready-to-fill template payload for L2 and author guidance."""
+    cid = str(cube_id or LIVE_AUTHOR_CUBE).strip() or LIVE_AUTHOR_CUBE
+    return {
+        "cube_id": cid,
+        "essence": "Author 1 compact cube per L2 from rework, overrides, or recipes (not L1 recaps), or duty=cube_nothing.",
+        "allowed_kinds": list(EXPERIENCE_KINDS),
+        "author_cube": cid,
+        "template": author_cube_template(cid),
+    }
 VISIBLE_KIND_SQL = "COALESCE(kind,'moment') NOT IN ('help_request','project','project_node','task')"
 TRUST_CONFIRMS = 3
 NEW_SHOWN_LIMIT = 6          # legacy name, kept for imports
@@ -148,7 +185,7 @@ def format_missing(essence="", rules="", kind="moment", cube_id="", skill_md="")
     blob = " ".join((essence or "", rules or "", skill_md or "")).lower()
     miss = []
     has_when = bool(re.search(
-        r"\b(when not|when to|when |if |trap|hook|at start|on_task|on_create|obvious|"
+        r"\b(when not|when to|when|trigger|if |trap|hook|at start|on_task|on_create|obvious|"
         r"когда|если|ловушка)\b", blob))
     has_action = bool(re.search(
         r"(^\s*\d+[.)]|instead|\bdo \b|\balways\b|\bmust\b|вместо|делай|всегда|нужно)", blob, re.M))
@@ -171,7 +208,12 @@ def format_missing(essence="", rules="", kind="moment", cube_id="", skill_md="")
 def format_gate_error(missing):
     if not missing:
         return None
-    return "cube format: missing " + ", ".join(missing)
+    return (
+        "cube format: missing " + ", ".join(missing)
+        + ". Allowed kinds: " + "|".join(EXPERIENCE_KINDS)
+        + " (carrier=skill for skills).\n"
+        + author_cube_template()
+    )
 
 
 def normalize_hooks(hooks):

@@ -856,7 +856,8 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
             _dup_step1 = bool(_dup_row)
     _skip_2nd_search = bool(draft) and _had_first
     if _skip_2nd_search:
-        q, hits, facts, cubes = "", [], [], []
+        q, hits, facts = "", [], []
+        cubes = list(_matched_ctx.get("cubes") or []) if isinstance(_matched_ctx, dict) else []
         _topic_q.set("")
     else:
         q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
@@ -955,6 +956,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 "consumed": False,
                 "nonce": _step_nonce,
                 "issued": _issued_csv(facts),
+                "cubes": list(cubes),
                 "mandatory": 0,
             }
             _ctx_seen.append(_nonce_entry)
@@ -963,6 +965,8 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 if isinstance(_x, dict) and _x.get("id") == _dup_row.get("id"):
                     _nonce_entry = _x
                     _step_nonce = str(_x.get("nonce") or "")
+                    if cubes and not _x.get("cubes"):
+                        _x["cubes"] = list(cubes)
                     if not _step_nonce:
                         _step_nonce = _new_nonce()
                         _x["nonce"] = _step_nonce
@@ -1002,7 +1006,21 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 _cd = None
                 if _room_local():
                     from app.duty_now import context_duties as _ctx_duties
-                    _cd = _ctx_duties(_u_sc or _caller_id() or "", chain_id=_ch_sc or "", actor_id=agent_token or "", session_id=session_id or "mcp")
+                    _rwho = _tr().get("room_who") if isinstance(_tr().get("room_who"), dict) else {}
+                    _rinfo = _tr().get("room_info") if isinstance(_tr().get("room_info"), dict) else {}
+                    _ctx_actor = (
+                        str(_rwho.get("actor_id") or "").strip()
+                        if (_rwho.get("ok") and not _rwho.get("implicit"))
+                        else ""
+                    ) or (agent_token or "")
+                    _ctx_key = str(_rinfo.get("key_id") or "").strip()
+                    _cd = _ctx_duties(
+                        _u_sc or _caller_id() or "",
+                        chain_id=_ch_sc or "",
+                        actor_id=_ctx_actor,
+                        key_id=_ctx_key,
+                        session_id=session_id or "mcp",
+                    )
                 else:
                     _cd = _req("GET", "/turn/context_duties", params={"session_id": session_id or "mcp", "agent_token": agent_token or ""})
                 if isinstance(_cd, dict) and _cd.get("ok") is not False:
@@ -1010,6 +1028,8 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         _plain["summary_due"] = _cd["summary_due"]
                     if _cd.get("duties"):
                         _plain["duties"] = list(_plain.get("duties") or []) + list(_cd["duties"])
+                    if _cd.get("cube_harvest") and not _plain.get("cube_harvest"):
+                        _plain["cube_harvest"] = _cd["cube_harvest"]
                     if _cd.get("rate_nudged_now") and not _plain.get("rate_nudged_now"):
                         _plain["rate_nudged_now"] = _cd["rate_nudged_now"]
                         try:
@@ -1340,9 +1360,11 @@ def _turn_core_render(state):
     prof_extra = state["prof_extra"]
     _sls = state["_sls"]
     _br = _board_relevant(user_message, clean, session_id)
+    _omit_empty_cubes = bool(state.get("had_first_turn")) and not cubes
     r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,
          "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False,
-         "seal": seal if ok_saved else None, "cited_ok": cited, "facts": facts, **_nim, "cubes": cubes, "self_check": checklist,
+         "seal": seal if ok_saved else None, "cited_ok": cited, "facts": facts, **_nim,
+         **({} if _omit_empty_cubes else {"cubes": cubes}), "self_check": checklist,
          "duties": duties, **({"summary_due": saved.get("summary_due")} if isinstance(saved, dict) and saved.get("summary_due") else {}), **_br, **prof, "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server-issued seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else None,
          "supersedes": (saved or {}).get("supersedes") if isinstance(saved, dict) else None,
          **({"portfolio": saved["portfolio"]} if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio") else {}),

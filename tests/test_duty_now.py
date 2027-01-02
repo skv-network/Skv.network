@@ -245,8 +245,10 @@ class DutyNow(unittest.TestCase):
         out = D.apply(json.loads(json.dumps(fat)), {"state": {}, "message": "hi"})
         after = len(json.dumps(out, ensure_ascii=False))
         from app.summary_package import OPEN_TAILS_HOW
-        # Duplicate blocks drop; OPEN_TAILS how is added whole (never trimmed).
-        self.assertLess(after, before + len(OPEN_TAILS_HOW) + 80)
+        from app.cubes_v2 import author_cube_pack
+        # Duplicate blocks drop; OPEN_TAILS how and L2 author_cube pack are added whole (never trimmed).
+        extra = len(OPEN_TAILS_HOW) + len(json.dumps(author_cube_pack(), ensure_ascii=False))
+        self.assertLess(after, before + extra + 120)
         self.assertNotIn("profile_check", out)
         self.assertIn("duty_now", out)
 

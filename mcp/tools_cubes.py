@@ -195,7 +195,7 @@ def cube_create(
 ) -> str:
     """Write experience cube — POST /experience/create (SKV-CUBE / CUBE 05 §5).
     Private cubes are closed. cube_publish=false is refused: no private cube is stored.
-    Before this call, read the author cube cube_8ca30802c689 and pass author_cube="cube_8ca30802c689".
+    Before this call, read the author cube cube_2e1639aa7e1e and pass author_cube="cube_2e1639aa7e1e".
     The call is not accepted until that triage is present. Publish goes out after the one-time notice
     when cube_consent status is allowed; scrub personal data. The user can say "don't publish".
     Cubes are never edited in place. To fix any cube (yours or another's) publish a NEW version:
@@ -229,6 +229,13 @@ def cube_create(
         body["supersedes"] = supersedes.strip()
     ctx = _actor_call.get() or {}
     tok = (agent_token or ctx.get("agent_token") or "").strip()
+    if not tok:
+        _bind = globals().get("_bind_agent_token")
+        if callable(_bind):
+            try:
+                tok = str((_bind({}) or {}).get("agent_token") or "").strip()
+            except Exception:
+                tok = ""
     sid = (session_id or ctx.get("session_id") or "").strip()
     if tok:
         body["agent_token"] = tok
@@ -395,6 +402,7 @@ def cube(
     dst: str = "",
     msg_ref: str = "",
     ack: str = "",
+    agent_token: str = "",
     extra: dict | None = None,
 ) -> str:
     """Unified experience-cube router. action=search|get|create|vote|install|confirm|consent|link."""
@@ -416,6 +424,8 @@ def cube(
                 "hooks", "agent_token", "session_id",
             ) if k in ex
         }
+        if agent_token and not kw.get("agent_token"):
+            kw["agent_token"] = agent_token
         return fn("cube_create")(
             topic=topic, essence=essence, rules=rules, evidence=evidence,
             kind=kind or "moment", cube_id=cube_id, author_cube=author_cube,

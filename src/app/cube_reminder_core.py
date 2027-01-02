@@ -119,6 +119,18 @@ def load_core(cube_id, shared_db=None):
     if not r:
         return ""
     text = (core_only(r[0] or "") or "").strip()
+    try:
+        from app.cubes_v2 import author_cube_template
+        tpl = author_cube_template(cube_id)
+        if text and "When NOT:" not in text:
+            combined = text + "\n\n" + tpl
+            if len(combined) <= SKILL_MD_CAP:
+                text = combined
+            else:
+                keep = max(0, SKILL_MD_CAP - len(tpl) - 2)
+                text = (text[:keep].rstrip() + "\n\n" + tpl) if keep > 0 else tpl[:SKILL_MD_CAP]
+    except Exception:
+        pass
     if len(text) > SKILL_MD_CAP:
         text = text[:SKILL_MD_CAP]
     return text

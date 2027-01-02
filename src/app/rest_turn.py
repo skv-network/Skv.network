@@ -615,7 +615,16 @@ def _with_room(key, result, agent_token="", session_id="rest", context_state="no
 
 def _const_heartbeat(result, user, session_id, user_message="", msg_ref="", ack=False, reset=False, wrote=False):
     """T73 heartbeat for REST /agent/turn: constitution{v,hash,rule,stale} + manifest when due. Never fails the turn."""
-    if not isinstance(result, dict) or "verdict" not in result or not user:
+    if not isinstance(result, dict) or not user:
+        return result
+    if "verdict" not in result:
+        if ack and result.get("mode") == "context":
+            try:
+                from app import const_bind as _CB
+                if _CB.enabled():
+                    _CB.ack_scope(user, session_id or "rest")
+            except Exception:
+                pass
         return result
     try:
         from app import const_bind as _CB
@@ -1756,12 +1765,21 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         if not ext_src and not _worker_ctx_on:
             try:
                 from app.duty_now import context_duties as _ctx_duties
-                _cd = _ctx_duties(user, chain_id=_bchain or "", actor_id=agent_token or "", session_id=session_id or "rest")
+                _kinfo = (_lookup_ro(key) or {}) if key else {}
+                _cd = _ctx_duties(
+                    user,
+                    chain_id=_bchain or "",
+                    actor_id=agent_token or "",
+                    key_id=str(_kinfo.get("key_id") or ""),
+                    session_id=session_id or "rest",
+                )
                 if isinstance(_cd, dict):
                     if _cd.get("summary_due") and not body.get("summary_due"):
                         body["summary_due"] = _cd["summary_due"]
                     if _cd.get("duties"):
                         body["duties"] = list(body.get("duties") or []) + list(_cd["duties"])
+                    if _cd.get("cube_harvest") and not body.get("cube_harvest"):
+                        body["cube_harvest"] = _cd["cube_harvest"]
                     if _cd.get("rate_nudged_now") and not body.get("rate_nudged_now"):
                         body["rate_nudged_now"] = _cd["rate_nudged_now"]
             except Exception:
@@ -2042,8 +2060,9 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "").items() if k not in prof})
+    _omit_empty_cubes = bool(_had_first_turn) and not cubes
     r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved anyway"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
-        "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
+        "cited_ok": cited, "facts": facts, **({} if _omit_empty_cubes else {"cubes": cubes}), "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
                         (("SKV memory was not given to the model before this answer (%d matching facts exist). Use Insert SKV memory before sending." % len(facts)) if no_read else None),
         "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,

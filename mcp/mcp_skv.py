@@ -4581,10 +4581,14 @@ def _cb_turn(res, user_message, msg_ref, session_id, ack, reset, wrote):
         if _CB is None or not isinstance(res, str) or not _CB.enabled():
             return res
         o = json.loads(res)
-        if not isinstance(o, dict) or "verdict" not in o:
+        if not isinstance(o, dict):
             return res
         me = _caller_id()
         if not me:
+            return res
+        if "verdict" not in o:
+            if ack and o.get("mode") == "context":
+                _CB.ack_scope(me, session_id or "mcp")
             return res
         import hashlib as _hl
         key = _hl.sha1(((msg_ref or "") + "|" + (user_message or "")[:400]).encode("utf-8", "replace")).hexdigest()[:12]

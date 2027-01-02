@@ -26,23 +26,47 @@ def api_key_from_request(request):
         return ""
 
 
-def resolve_actor(api_key, agent_token="", session_id=""):
+def resolve_actor(api_key, agent_token="", session_id="", user_id=""):
     """Actor id from a real agent_token. Empty when the token is missing or bad."""
     agent_token = (agent_token or "").strip()
     session_id = (session_id or "").strip()
     api_key = (api_key or "").strip()
-    if not agent_token or not api_key:
+    user_id = (user_id or "").strip()
+    if not agent_token or (not api_key and not user_id):
         return ""
     try:
         from app.room.bridge import gate, lookup_key, open_account
-        info = lookup_key(api_key)
-        if not info:
+        info = lookup_key(api_key) if api_key else None
+        if info:
+            conn = open_account(info)
+            try:
+                who = gate(info, conn, agent_token=agent_token, session_id=session_id or "mcp")
+            finally:
+                conn.close()
+        elif user_id:
+            import os, sqlite3
+            from app.memory_v2 import db_path
+            from app.room.identity import token_hash
+            path = db_path(user_id)
+            if not path or not os.path.isfile(path):
+                return ""
+            conn = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=5)
+            try:
+                th = token_hash(agent_token)
+                row = conn.execute(
+                    "SELECT name, id FROM agents WHERE token_hash=? LIMIT 1",
+                    (th,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row or not (row[0] or row[1]):
+                return ""
+            actor = str(row[0] or row[1])[:80]
+            if _WINDOW.match(actor):
+                return ""
+            return actor
+        else:
             return ""
-        conn = open_account(info)
-        try:
-            who = gate(info, conn, agent_token=agent_token, session_id=session_id or "mcp")
-        finally:
-            conn.close()
         if not isinstance(who, dict) or not who.get("ok") or who.get("implicit") or who.get("error"):
             return ""
         actor = str(who.get("actor_id") or "")[:80]

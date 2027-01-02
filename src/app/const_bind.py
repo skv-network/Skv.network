@@ -279,6 +279,50 @@ def on_turn(user, scope, msg_key="", ack=False, reset=False, no_seal=False, miss
             c.close()
 
 
+def ack_scope(user, scope, now=None, db=None):
+    """Record a constitution acknowledgement on a step-1 context call without bumping turn_n."""
+    if not user or not enabled():
+        return False
+    now = time.time() if now is None else now
+    scope = (scope or "")[:40]
+    c = None
+    try:
+        c = _db(db)
+        c.execute("begin immediate")
+        r = c.execute(
+            "select turn_n, last_manifest_turn, last_ack_turn from cb_scope where user=? and scope=?",
+            (user, scope),
+        ).fetchone()
+        if r:
+            turn_n, lm, la = r
+            if lm >= 0 and la < lm:
+                bump(user, "manifest_acked", now=now, conn=c)
+            else:
+                bump(user, "ack_idle", now=now, conn=c)
+            c.execute(
+                "update cb_scope set last_ack_turn=?, ignored=0, pinned=0, last_t=? where user=? and scope=?",
+                (turn_n, now, user, scope),
+            )
+        else:
+            c.execute(
+                "insert or replace into cb_scope(user, scope, turn_n, rr, last_manifest_turn, last_ack_turn, ver, last_t) values(?,?,?,?,?,?,?,?)",
+                (user, scope, 0, 0, 0, 0, registry()["ver"], now),
+            )
+            bump(user, "manifest_acked", now=now, conn=c)
+        c.execute("commit")
+        return True
+    except Exception:
+        try:
+            if c is not None:
+                c.execute("rollback")
+        except Exception:
+            pass
+        return False
+    finally:
+        if c is not None:
+            c.close()
+
+
 def is_stale(user, now=None, db=None):
     """Staleness of the account's most recently active session (no session yet = stale)."""
     c = _db(db)
@@ -303,7 +347,7 @@ def gate(user, tool, ack="", now=None, db=None):
         stale = True if not r else (bool(r[3]) or (r[1] - r[2] >= MANIFEST_EVERY))
         if not stale:
             return None
-        if str(ack or "").strip().lower() == "const":
+        if "const" in [p.strip().lower() for p in str(ack or "").split(",") if p.strip()]:
             if r:
                 c.execute("update cb_scope set last_ack_turn=turn_n, ignored=0, pinned=0, last_t=? where user=? and scope=?", (now, user, r[0]))
             else:

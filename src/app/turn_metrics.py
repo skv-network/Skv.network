@@ -11,7 +11,8 @@ _DDL = (
     "session_id TEXT DEFAULT '', via TEXT DEFAULT 'mcp', compact INTEGER DEFAULT 0, "
     "turn_mode TEXT DEFAULT 'work', topic TEXT DEFAULT 'general', "
     "in_overhead_chars INTEGER DEFAULT 0, out_overhead_chars INTEGER DEFAULT 0, "
-    "total_overhead_chars INTEGER DEFAULT 0, ctx_shown INTEGER DEFAULT 0, ctx_used INTEGER DEFAULT 0)",
+    "total_overhead_chars INTEGER DEFAULT 0, ctx_shown INTEGER DEFAULT 0, ctx_used INTEGER DEFAULT 0, "
+    "cubes_count INTEGER DEFAULT 0, cube_ids TEXT DEFAULT '')",
     "CREATE INDEX IF NOT EXISTS ix_turn_ovh_ts ON turn_overhead_log(ts)",
 )
 _READY = set()
@@ -36,6 +37,11 @@ def _conn(db=None):
                 pass
             for q in _DDL:
                 c.execute(q)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(turn_overhead_log)").fetchall()}
+            if "cubes_count" not in cols:
+                c.execute("ALTER TABLE turn_overhead_log ADD COLUMN cubes_count INTEGER DEFAULT 0")
+            if "cube_ids" not in cols:
+                c.execute("ALTER TABLE turn_overhead_log ADD COLUMN cube_ids TEXT DEFAULT ''")
             c.commit()
             _READY.add(path)
     except Exception:
@@ -97,6 +103,26 @@ def _ctx_shown(resp):
     return len(f) if isinstance(f, (list, tuple)) else 0
 
 
+def _cubes_info(resp):
+    """Return (count, comma-separated cube_ids) delivered in resp."""
+    if not isinstance(resp, dict):
+        return 0, ""
+    raw = resp.get("cubes")
+    if not isinstance(raw, (list, tuple)):
+        return 0, ""
+    ids = []
+    for item in raw:
+        if isinstance(item, dict):
+            cid = str(item.get("cube_id") or item.get("id") or "").strip()
+        elif isinstance(item, str):
+            cid = item.strip()
+        else:
+            cid = ""
+        if cid:
+            ids.append(cid)
+    return len(ids), ",".join(ids)
+
+
 def record_turn(user_id, session_id, via, compact, turn_mode, topic, req_meta, resp_obj, draft_len=0, db=None):
     """Insert one row. Never raises, never blocks the turn."""
     try:
@@ -122,16 +148,19 @@ def record_turn(user_id, session_id, via, compact, turn_mode, topic, req_meta, r
                 mode_val = str(resp.get("mode"))
             else:
                 mode_val = "work"
+        cubes_n, cube_ids = _cubes_info(resp)
         row = (
             int(time.time()), str(user_id or "?"), str(session_id or ""), str(via or "mcp"), 1 if compact else 0,
             mode_val, str(topic or "general"),
             in_n, out_n, in_n + out_n, _ctx_shown(resp), len(_used_ids(req_meta.get("used_ids"))),
+            cubes_n, cube_ids,
         )
         c = _conn(db)
         try:
             c.execute(
                 "INSERT INTO turn_overhead_log(ts,user_id,session_id,via,compact,turn_mode,topic,"
-                "in_overhead_chars,out_overhead_chars,total_overhead_chars,ctx_shown,ctx_used) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "in_overhead_chars,out_overhead_chars,total_overhead_chars,ctx_shown,ctx_used,"
+                "cubes_count,cube_ids) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 row,
             )
             c.commit()

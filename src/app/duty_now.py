@@ -366,13 +366,51 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
                 store_rate_nudged(rate_just)
         except Exception:
             pass
-    try:
-        from app import cube_harvest as _ch
-        ch = _ch.due(user, "turn")
-        if isinstance(ch, dict) and ch.get("cube_harvest"):
-            duties.append(ch["cube_harvest"])
-    except Exception:
-        pass
+    _resolved_actor = ""
+    _resolved_key = str(key_id or "").strip()
+    if actor_id and path and os.path.isfile(path):
+        try:
+            _rc = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
+            try:
+                _cand = str(actor_id).strip()
+                # If caller passed an agent_token instead of actor_id, resolve it via room agents table.
+                try:
+                    from app.room.identity import token_hash as _room_th
+                    _th = _room_th(_cand)
+                    _ar = _rc.execute(
+                        "SELECT name, key_id FROM agents WHERE token_hash=? LIMIT 1",
+                        (_th,),
+                    ).fetchone()
+                    if _ar and _ar[0]:
+                        _resolved_actor = str(_ar[0]).strip()
+                        if not _resolved_key and _ar[1]:
+                            _resolved_key = str(_ar[1]).strip()
+                except Exception:
+                    pass
+                if not _resolved_actor:
+                    _resolved_actor = _cand
+                from app.room import skills_harvest as _sh
+                _hnote = _sh.context_note(
+                    _rc, _resolved_key, _resolved_actor, user_id=user, shared_db=sp or None,
+                )
+                if _hnote:
+                    _hitem = _sh.duty_item(_hnote)
+                    if _hitem:
+                        duties.append(_hitem)
+                        out["cube_harvest"] = _hitem
+            finally:
+                _rc.close()
+        except Exception:
+            pass
+    if not _resolved_actor:
+        try:
+            from app import cube_harvest as _ch
+            ch = _ch.due(user, "turn")
+            if isinstance(ch, dict) and ch.get("cube_harvest"):
+                duties.append(ch["cube_harvest"])
+                out["cube_harvest"] = ch["cube_harvest"]
+        except Exception:
+            pass
     if duties:
         out["duties"] = duties
     return out
@@ -601,6 +639,15 @@ def _l1_material(pkg):
     return out
 
 
+def _l2_author_cube_pack(explicit=""):
+    """Short cube-of-cubes + full ready-to-fill template attached to every L2 duty."""
+    try:
+        from app.cubes_v2 import author_cube_pack
+        return author_cube_pack(author_cube(explicit))
+    except Exception:
+        return None
+
+
 def _l2_material(due):
     if not isinstance(due, dict):
         return None
@@ -619,6 +666,9 @@ def _l2_material(due):
     out = {"l1_summaries": rows, "source_l1_ids": ids, "instruction": instruction}
     if prev:
         out["prev_l2"] = prev
+    ac = _l2_author_cube_pack()
+    if ac:
+        out["author_cube"] = ac
     return out
 
 
@@ -922,6 +972,10 @@ def _render(item, state, queued, author=""):
             draft["mandatory"] = True
             draft["source_l1_ids"] = list(item.get("source_event_ids") or [])
             draft["instruction"] = str(item.get("do") or "")
+        if kind == "l2":
+            _l2_ac = _l2_author_cube_pack(author)
+            if _l2_ac:
+                draft["author_cube"] = _l2_ac
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
@@ -1510,9 +1564,23 @@ def apply(resp, ctx=None):
         if isinstance(resp.get("l1_material"), dict) and _l1_old_debt(due_now):
             state["l1_backlog_at"] = int(state.get("turn") or 0)
         _enforce_one_heavy(resp, state, ctx, _prev_backlog)
+        # Keep a due per-agent cube_harvest alive on step 2 even when duties are stripped.
+        _due_harvest = None
+        if _acc != "cube":
+            if isinstance(resp.get("cube_harvest"), dict) and resp["cube_harvest"].get("due"):
+                _due_harvest = resp["cube_harvest"]
+            else:
+                for _d in (resp.get("duties") or []):
+                    if isinstance(_d, dict) and (_d.get("duty") == "cube_harvest" or _d.get("id") == "cube_harvest") and _d.get("due", True):
+                        _due_harvest = _d
+                        break
+        else:
+            resp.pop("cube_harvest", None)
         if not ctx.get("verbose"):
             for key in _DROP:
                 resp.pop(key, None)
+        if _due_harvest is not None:
+            resp["cube_harvest"] = _due_harvest
         if own_state:
             _save(ctx.get("state_db") or "", ctx.get("user") or "", _state_sess, state)
         elif replaced and isinstance(ctx.get("state"), dict):

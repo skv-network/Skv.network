@@ -36,7 +36,7 @@ PROTECTED = (
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "step_one_context", "idle_delta", "housekeeping_ack", "reminders", "focus", "deep_search", "deep_search_call",
     "saved", "updated", "answer_check", "review_needed", "review_reason", "unsealed_gaps", "unsealed_gaps_total", "server_time",
-    "summary_due", "letter_from_past", "letter", "prev_letter", "accesses",
+    "summary_due", "l2_material", "cube_harvest", "letter_from_past", "letter", "prev_letter", "accesses",
 )
 
 _ACCESS_QUERY_RX = re.compile(
@@ -336,7 +336,6 @@ def defer_summary_on_heavy_slot(resp, slot, step_one=False):
 
 SECOND_TURN_STRIP_KEYS = (
     "constitution_full",
-    "constitution_manifest",
     "profile",
     "profile_strict",
     "profile_digest",
@@ -351,7 +350,6 @@ SECOND_TURN_STRIP_KEYS = (
     "facts_seen",
     "facts_note",
     "deep_search_call",
-    "cubes",
     "self_check",
     "recalled",
     "while_away",
@@ -1230,6 +1228,8 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
     if strip_context:
         for k in SECOND_TURN_STRIP_KEYS:
             resp.pop(k, None)
+        if not resp.get("cubes"):
+            resp.pop("cubes", None)
     resp["updated"] = bool(resp.get("updated", False))
     if not resp.get("server_time"):
         from app.server_time import format_server_time

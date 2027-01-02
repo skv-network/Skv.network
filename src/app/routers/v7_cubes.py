@@ -168,14 +168,23 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
     from app import cubes_v2 as _cv2
     _ck = _cv2.create_kind(req.kind, req.carrier or "")
     if not _ck["ok"]:
-        raise HTTPException(status_code=422, detail=_ck["error"])
+        raise HTTPException(status_code=422, detail={
+            "error": _ck["error"],
+            "allowed_kinds": list(_cv2.EXPERIENCE_KINDS),
+            "template": _cv2.author_cube_template(),
+        })
     _kind = _ck["kind"]
     _kind_hint = _ck.get("hint") or ""
     if not want:
         _fmt_miss = _cv2.format_missing(req.essence, req.rules_markdown, _kind, want, getattr(req, "skill_md", "") or "")
         if _fmt_miss:
-            raise HTTPException(status_code=400, detail={"error": _cv2.format_gate_error(_fmt_miss),
-                                "missing": _fmt_miss, "hint": "R4: trigger/when or trap, exact action, Example, When NOT, Scope"})
+            raise HTTPException(status_code=400, detail={
+                "error": _cv2.format_gate_error(_fmt_miss),
+                "missing": _fmt_miss,
+                "allowed_kinds": list(_cv2.EXPERIENCE_KINDS),
+                "template": _cv2.author_cube_template(),
+                "hint": "Use kind in moment|fact|culture|lifehack|warning|code (carrier=skill for skills) and include all 5 sections: When, Do instead, Example, When NOT, Scope.",
+            })
     # normalize optional skill fields (same cube object; not a parallel system)
     try:
         _hooks_json = _cv2.normalize_hooks(req.hooks)
@@ -399,7 +408,17 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
         try:
             from app import cube_actor as _ca
             _akey = _ca.api_key_from_request(request)
-            _actor = _ca.resolve_actor(_akey, getattr(req, "agent_token", "") or "", req.session_id or "")
+            _req_tok = (getattr(req, "agent_token", "") or "").strip()
+            if not _req_tok and request is not None:
+                try:
+                    _req_tok = (request.headers.get("x-agent-token") or "").strip()
+                except Exception:
+                    _req_tok = ""
+            _actor = _ca.resolve_actor(_akey, _req_tok, req.session_id or "", user_id=uid)
+            if not _actor and request is not None:
+                _st_actor = str(getattr(getattr(request, "state", None), "actor_id", "") or "").strip()
+                if _st_actor:
+                    _actor = _st_actor[:80]
             if _actor:
                 _cv2.set_actor(conn, cube_id, _actor)
         except Exception as _e:
@@ -420,6 +439,8 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
                 print("[cube_actor] announce skipped: %s" % type(_e).__name__, flush=True)
         _out = {"status": "ok", "cube_id": cube_id, "kind": _kind, "shared": True, "carrier": _carrier,
                 "has_skill": _carrier == "skill" or bool(_skill_md or _hooks_json)}
+        if _actor:
+            _out["actor"] = _actor
         if _kind_hint:
             _out["hint"] = _kind_hint
         if sup:
@@ -756,6 +777,11 @@ async def get_cube(cube_id: str, user_id: str = "", request: Request = None, pag
     if not row:
         raise HTTPException(404, "Cube not found")
     out = {"cube_id": row[0], "essence": row[1], "rules": row[2], "status": row[3], "kind": row[4] or "moment", "shared": shared}
+    if _cv2.is_author_cube(row[0]):
+        _tpl = _cv2.author_cube_template(row[0])
+        if _tpl and "When NOT:" not in (out.get("rules") or ""):
+            out["rules"] = ((out.get("rules") or "").rstrip() + "\n\n" + _tpl).strip()
+        out["author_template"] = _cv2.author_cube_pack(row[0])
     if topic:
         out["topic"] = topic
     skill_md = row[5] or ""
