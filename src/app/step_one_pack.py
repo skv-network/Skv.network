@@ -601,6 +601,18 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
         "profile": clean_profile_lines(proj_profile),
     }
 
+    accesses_compact = {"count": 0, "version": "", "items": [], "omitted_count": 0, "text": ""}
+    if user:
+        try:
+            from app import access_registry as _ar
+            _ac = _ar.open_account(user)
+            try:
+                accesses_compact = _ar.render_compact(_ac, user, max_rows=15, max_chars=1000)
+            finally:
+                _ac.close()
+        except Exception:
+            pass
+
     return {
         "raw_turns": raw_turns,
         "l1_summaries": l1_summaries,
@@ -610,6 +622,7 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
         "board": board_view if board_view is not None else {},
         "profile": cleaned_profile,
         "active_project": active_project_summary,
+        "accesses": accesses_compact,
     }
 
 

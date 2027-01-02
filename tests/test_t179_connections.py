@@ -144,10 +144,14 @@ class TestT179Connections(unittest.TestCase):
             user_confirmed=True,
         )
 
-        # Chain isolation: line_b cannot see or call line_a's connection
-        self.assertEqual(conn_mod.list_connections("u@test.com", "line_b"), [])
+        # Cross-line sharing within the same owner: line_b sees line_a's connection
+        line_b_conns = conn_mod.list_connections("u@test.com", "line_b")
+        self.assertEqual([c["conn_id"] for c in line_b_conns], ["jira"])
+
+        # Strict cross-user isolation: another user cannot see or call u@test.com's connection
+        self.assertEqual(conn_mod.list_connections("other@test.com", "line_a"), [])
         with self.assertRaises(KeyError):
-            vi.inject_connection("u@test.com", "line_b", "jira", "read ticket", path="/rest/api/3/issue")
+            vi.inject_connection("other@test.com", "line_a", "jira", "read ticket", path="/rest/api/3/issue")
 
         # Host-hijack path rejected
         with self.assertRaises(vi.DomainNotAllowed):

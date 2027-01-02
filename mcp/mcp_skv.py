@@ -1134,6 +1134,7 @@ def _compact_bootstrap(d: dict) -> str:
             "memory_map": _cap(mm, 500),
         },
         "board": _shrink(d.get("board"), 2600),
+        "accesses": _shrink(d.get("accesses"), 900),
         "attached_skills": skills,
         "next": d.get("next"),
         "memory_line": d.get("memory_line"),
@@ -1143,7 +1144,7 @@ def _compact_bootstrap(d: dict) -> str:
         "more": "Compact pack. Full raw/skills/constitution: memory_bootstrap(detail=1, page=1..N); constitution_get(page=..); skills_get(name).",
         "step_zero": "done: memory (call 1) + board (call 2) are both in this result. Every turn: 1) turn(user_message) for context, 2) draft, then turn(user_message, draft) to save + seal.",
     }
-    return _dumps_keep(out, ["continuity.raw_tail", "reminders", "continuity.l1", "continuity.memory_map", "continuity.critical", "board.text"])
+    return _dumps_keep(out, ["continuity.raw_tail", "reminders", "continuity.l1", "continuity.memory_map", "continuity.critical", "board.text", "accesses.text"])
 
 
 
@@ -3634,7 +3635,7 @@ def _board_part() -> dict:
 
 
 def _service_access_records(uid: str) -> list:
-    """This key's service-access rows for the pack. Another line is not listed."""
+    """Owner-scoped service-access rows for the startup pack (shared across user's lines)."""
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
     if src not in sys.path:
         sys.path.insert(0, src)
@@ -3642,13 +3643,12 @@ def _service_access_records(uid: str) -> list:
         from app import access_registry as _ar
         from app.api_keys import chain_for_token
         info = chain_for_token(_active_key())
-        owner = (info[0] if info else "") or ""
-        chain = (info[1] if info else "") or ""
-        if not owner or not chain or (uid and owner.lower() != str(uid).lower()):
+        owner = (info[0] if info else "") or uid or ""
+        if not owner or (uid and owner.lower() != str(uid).lower()):
             return _ar.pack_records(None, "", "")
         conn = _ar.open_account(owner)
         try:
-            return _ar.pack_records(conn, owner, chain)
+            return _ar.pack_records(conn, owner)
         finally:
             conn.close()
     except Exception:
@@ -3686,7 +3686,7 @@ def _access_lines_for_step_zero(acc, cap: int) -> str:
 
 
 def _local_access_payload() -> dict:
-    """Read the registry in this process when the API response has no accesses object."""
+    """Read the owner-scoped registry in this process when the API response has no accesses object."""
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
     if src not in sys.path:
         sys.path.insert(0, src)
@@ -3695,12 +3695,11 @@ def _local_access_payload() -> dict:
         from app.api_keys import chain_for_token
         info = chain_for_token(_active_key())
         owner = (info[0] if info else "") or ""
-        chain = (info[1] if info else "") or ""
-        if not owner or not chain:
-            return {"records": [], "ids": [], "omitted": [], "absent": "no_line", "text": _ar.NO_LINE}
+        if not owner:
+            return {"records": [], "ids": [], "omitted": [], "absent": "no_owner", "text": _ar.NO_LINE}
         conn = _ar.open_account(owner)
         try:
-            rows = _ar.list_line(conn, owner, chain)
+            rows = _ar.list_owner(conn, owner)
         finally:
             conn.close()
         if not rows:
@@ -4339,15 +4338,117 @@ def vault_inject(
     auth_field: str = "",
     secret_value: str = "",
     user_confirmed: bool = False,
+    access_id: str = "",
+    status: str = "",
+    ttl_s: int = 300,
 ) -> str:
-    """Use Vault secrets or service connections without seeing secret values.
-    action=call (default): direct (name+url) or registered connection (connection+path); headers supported.
-    action=list: list connections on this memory line.
-    action=register: register connection (Mode A returns one-time /v/setup/<token> link; Mode B chat-direct secret requires owner opt-in + user_confirmed=true).
-    action=disable: disable a connection."""
+    """Use Vault secrets, service connections, and Access Registry without exposing secret values.
+    action=call (default): direct (name+url) or connection (connection+path); headers & ack supported.
+    action=list: inventory of connections, vault secret names, and access_registry rows (no values).
+    action=vault_list: list Vault secret names and metadata.
+    action=store|setup: Mode A one-time /v/setup/<token> link (default) or Mode B opt-in direct store.
+    action=reveal: mint a one-time owner-only /s/<token> reveal link (require_login=True, ~5m TTL).
+    action=register|disable: manage HTTPS/MCP/Telegram service connections.
+    action=access_list|access_add|access_check: manage non-secret Access Registry rows."""
     act = (action or "call").strip().lower()
     if act == "list":
-        return json.dumps(_req("GET", "/connections"), ensure_ascii=False)
+        conns = _req("GET", "/connections")
+        vlist = _req("GET", "/vault")
+        alist = _req("GET", "/board/accesses")
+        out = {
+            "connections": (conns.get("connections") if isinstance(conns, dict) else conns) or [],
+            "vault_secrets": (vlist.get("secrets") if isinstance(vlist, dict) else []) or [],
+            "accesses": alist if isinstance(alist, dict) else {},
+        }
+        return json.dumps(out, ensure_ascii=False)
+    if act == "vault_list":
+        return json.dumps(_req("GET", "/vault"), ensure_ascii=False)
+    if act in ("store", "setup"):
+        vname = (name or connection or "").strip()
+        svc = (service or vname).strip()
+        if not vname:
+            return json.dumps({"ok": False, "error": "name is required"}, ensure_ascii=False)
+        if not (secret_value or "").strip():
+            doms = (base_url or url or "").strip() or None
+            payload = _uid_body({
+                "name": vname,
+                "service": svc,
+                "purpose": purpose or "",
+                "kind": (auth_type or "secret") if auth_type != "bearer" else "secret",
+                "allowed_domains": doms,
+            })
+            return json.dumps(_req("POST", "/vault/setup", payload), ensure_ascii=False)
+        # Mode B opt-in check
+        settings = _req("GET", "/connections/settings")
+        if not (isinstance(settings, dict) and settings.get("chat_direct_secrets_enabled")):
+            return json.dumps({
+                "ok": False,
+                "error": "Chat-direct secrets (Mode B) are disabled by default. Call without secret_value for a one-time /v/setup/<token> link, or enable Mode B in Profile settings.",
+            }, ensure_ascii=False)
+        if not user_confirmed:
+            return json.dumps({
+                "ok": False,
+                "error": "Mode B requires user_confirmed=true after explicit user confirmation.",
+            }, ensure_ascii=False)
+        put_res = _req("POST", "/vault", _uid_body({
+            "name": vname,
+            "value": secret_value,
+            "kind": auth_type or "secret",
+            "note": purpose or f"{svc} secret",
+            "allowed_domains": (base_url or url or "").strip() or None,
+        }))
+        if isinstance(put_res, dict) and not put_res.get("error"):
+            try:
+                _req("POST", "/board/accesses", _uid_body({
+                    "action": "add",
+                    "service": svc,
+                    "purpose": purpose or f"{svc} secret",
+                    "locator": f"[vault:{vname}]",
+                    "scope": (path or base_url or "")[:120],
+                    "basis": "secret saved in Vault",
+                }))
+            except Exception:
+                pass
+        return json.dumps(put_res, ensure_ascii=False)
+    if act == "reveal":
+        vname = (name or connection or "").strip()
+        if not vname:
+            return json.dumps({"ok": False, "error": "name is required"}, ensure_ascii=False)
+        return json.dumps(
+            _req("POST", "/vault/reveal", _uid_body({
+                "name": vname,
+                "ttl_s": int(ttl_s or 300),
+                "require_login": True,
+            })),
+            ensure_ascii=False,
+        )
+    if act == "access_list":
+        return json.dumps(_req("GET", "/board/accesses"), ensure_ascii=False)
+    if act == "access_add":
+        loc = (connection or "").strip()
+        if not loc and name:
+            loc = name.strip() if name.strip().startswith("[") else f"[vault:{name.strip()}]"
+        return json.dumps(
+            _req("POST", "/board/accesses", _uid_body({
+                "action": "add",
+                "service": (service or name or "").strip(),
+                "purpose": purpose or "",
+                "locator": loc,
+                "scope": path or "",
+                "basis": body or "",
+            })),
+            ensure_ascii=False,
+        )
+    if act == "access_check":
+        return json.dumps(
+            _req("POST", "/board/accesses", _uid_body({
+                "action": "check",
+                "access_id": (access_id or name or "").strip(),
+                "status": (status or "").strip(),
+                "basis": body or purpose or "",
+            })),
+            ensure_ascii=False,
+        )
     if act == "disable":
         cid = (connection or name or "").strip()
         if not cid:
@@ -4374,11 +4475,13 @@ def vault_inject(
             "method": method or "",
             "body": body or "",
             "headers": headers or {},
+            "ack": ack or "",
         })
         return json.dumps(_req("POST", "/connections/call", payload), ensure_ascii=False)
     return json.dumps(
         _req("POST", "/vault/inject", _uid_body({
-            "name": name, "purpose": purpose, "method": method, "url": url, "body": body, "headers": headers or {},
+            "name": name, "purpose": purpose, "method": method, "url": url,
+            "body": body, "headers": headers or {}, "ack": ack or "",
         })),
         ensure_ascii=False,
     )
@@ -4516,12 +4619,24 @@ def _cb_probe_install(cid):
 def _cb_wrap(fn, name):
     """T73: soft gate before irreversible tools, rule line + is_data after mapped tools. Pass-through when SKV_CONST_BIND=0."""
     import functools
+    import inspect
+    sig = None
+    try:
+        sig = inspect.signature(fn)
+    except Exception:
+        sig = None
     @functools.wraps(fn)
     def w(*a, **k):
         if name in _CB.GATED and _CB.enabled():
             try:
-                if _CB.gate_needed(name, k, _cb_probe_install if name in ("cube_install", "cube_act") else None):
-                    g = _CB.gate(_caller_id(), name, k.get("ack") or "")
+                bound_args = dict(k)
+                if sig is not None and a:
+                    try:
+                        bound_args = dict(sig.bind_partial(*a, **k).arguments)
+                    except Exception:
+                        pass
+                if _CB.gate_needed(name, bound_args, _cb_probe_install if name in ("cube_install", "cube_act") else None):
+                    g = _CB.gate(_caller_id(), name, bound_args.get("ack") or "")
                     if g is not None:
                         return _dumps(g)
             except Exception:

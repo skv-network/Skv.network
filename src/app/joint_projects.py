@@ -264,6 +264,28 @@ def bound_project(token):
         c.close()
 
 
+def request_token(request) -> str:
+    """Extract Bearer or X-API-Key token from a FastAPI/Starlette Request."""
+    if request is None:
+        return ""
+    try:
+        auth = request.headers.get("authorization") or ""
+        xkey = request.headers.get("x-api-key") or ""
+    except Exception:
+        return ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return xkey.strip()
+
+
+def is_bound_project_request(request) -> bool:
+    """Return True when the request authenticates with a joint-project key."""
+    tok = request_token(request)
+    if not tok:
+        return False
+    return bool(bound_project(tok))
+
+
 def record(token, event_ids):
     """Called by the middleware after a successful write by a project key."""
     ids = [str(e) for e in (event_ids or []) if e]

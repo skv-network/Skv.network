@@ -20,11 +20,12 @@ index. It does not copy, rewrite, or delete existing rows.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from app.memory_v2 import mask_text
 
@@ -66,6 +67,9 @@ def ensure(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS ix_access_registry_line ON access_registry(owner_id, chain_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_access_registry_owner ON access_registry(owner_id, service)"
     )
 
 
@@ -127,29 +131,31 @@ def _row(r: Sequence) -> Dict[str, str]:
     return out
 
 
-def add(conn: sqlite3.Connection, owner_id: str, chain_id: str, *,
+def add(conn: sqlite3.Connection, owner_id: str, chain_id: str = "account", *,
         service: str, purpose: str, locator: str, scope: str = "", basis: str = "",
         **_ignored) -> Dict[str, str]:
-    """Insert or refresh one row. owner_id and chain_id come from the server.
+    """Insert or refresh one row for owner_id (shared across all memory lines of the same user).
 
-    A second add with the same owner, line, service and locator updates the
-    description and keeps the id. Extra keys, including an agent-supplied
-    owner, are ignored.
+    A second add with the same owner, service (case-insensitive) and locator updates the
+    description and keeps the id. Extra keys, including an agent-supplied owner, are ignored.
     """
-    if not (owner_id or "").strip() or not (chain_id or "").strip():
-        raise ValueError("server must set owner and memory line")
+    if not (owner_id or "").strip():
+        raise ValueError("server must set owner")
     fields = _clean_fields(service, purpose, locator, scope, basis)
     ensure(conn)
-    owner_id, chain_id = owner_id.strip(), chain_id.strip()
+    owner_id = owner_id.strip()
+    chain_id = (chain_id or "account").strip() or "account"
     cur = conn.execute(
-        "SELECT access_id FROM access_registry WHERE owner_id=? AND chain_id=? AND service=? AND locator=?",
-        (owner_id, chain_id, fields["service"], fields["locator"]),
+        "SELECT access_id FROM access_registry "
+        "WHERE owner_id=? AND lower(service)=lower(?) AND locator=? "
+        "ORDER BY updated_at DESC, access_id ASC LIMIT 1",
+        (owner_id, fields["service"], fields["locator"]),
     ).fetchone()
     now = _now()
     if cur:
         conn.execute(
-            "UPDATE access_registry SET purpose=?, scope=?, basis=?, updated_at=? WHERE access_id=?",
-            (fields["purpose"], fields["scope"], fields["basis"], now, cur[0]),
+            "UPDATE access_registry SET purpose=?, scope=?, basis=?, updated_at=? WHERE access_id=? AND owner_id=?",
+            (fields["purpose"], fields["scope"], fields["basis"], now, cur[0], owner_id),
         )
         access_id = cur[0]
     else:
@@ -168,7 +174,10 @@ def add(conn: sqlite3.Connection, owner_id: str, chain_id: str, *,
 
 def check(conn: sqlite3.Connection, owner_id: str, chain_id: str, access_id: str,
           status: str, basis: str) -> Dict[str, str]:
-    """Record a check. ok also moves the last successful confirmation."""
+    """Record a check for owner_id (any memory line of owner_id may verify)."""
+    if not (owner_id or "").strip():
+        raise ValueError("server must set owner")
+    owner_id = owner_id.strip()
     if status not in ("ok", "failed"):
         raise ValueError("check status must be ok or failed")
     why = rejection(basis or "")
@@ -179,8 +188,8 @@ def check(conn: sqlite3.Connection, owner_id: str, chain_id: str, access_id: str
         raise ValueError("basis is required")
     ensure(conn)
     row = conn.execute(
-        "SELECT confirmed_at FROM access_registry WHERE access_id=? AND owner_id=? AND chain_id=?",
-        (access_id, owner_id, chain_id),
+        "SELECT confirmed_at FROM access_registry WHERE access_id=? AND owner_id=?",
+        (access_id, owner_id),
     ).fetchone()
     if not row:
         raise KeyError(access_id)
@@ -188,8 +197,8 @@ def check(conn: sqlite3.Connection, owner_id: str, chain_id: str, access_id: str
     confirmed = now if status == "ok" else row[0]
     conn.execute(
         "UPDATE access_registry SET status=?, checked_at=?, confirmed_at=?, basis=?, updated_at=? "
-        "WHERE access_id=? AND owner_id=? AND chain_id=?",
-        (status, now, confirmed, basis, now, access_id, owner_id, chain_id),
+        "WHERE access_id=? AND owner_id=?",
+        (status, now, confirmed, basis, now, access_id, owner_id),
     )
     conn.commit()
     return get(conn, owner_id, chain_id, access_id)
@@ -197,29 +206,81 @@ def check(conn: sqlite3.Connection, owner_id: str, chain_id: str, access_id: str
 
 def get(conn: sqlite3.Connection, owner_id: str, chain_id: str, access_id: str) -> Dict[str, str]:
     ensure(conn)
+    if not (owner_id or "").strip():
+        raise KeyError(access_id)
     row = conn.execute(
         "SELECT access_id, service, purpose, locator, status, checked_at, confirmed_at, scope, basis, "
         "owner_id, chain_id, created_at, updated_at FROM access_registry "
-        "WHERE access_id=? AND owner_id=? AND chain_id=?",
-        (access_id, owner_id, chain_id),
+        "WHERE access_id=? AND owner_id=?",
+        (access_id, owner_id.strip()),
     ).fetchone()
     if not row:
         raise KeyError(access_id)
     return _row(row)
 
 
-def list_line(conn: sqlite3.Connection, owner_id: str, chain_id: str) -> List[Dict[str, str]]:
-    """Rows of one owner and one memory line. No chain means no rows."""
+def list_owner(conn: sqlite3.Connection, owner_id: str) -> List[Dict[str, str]]:
+    """All access rows of one owner, shared across all memory lines. Deduplicates legacy per-chain pairs."""
     ensure(conn)
-    if not (owner_id or "").strip() or not (chain_id or "").strip():
+    if not (owner_id or "").strip():
         return []
     rows = conn.execute(
         "SELECT access_id, service, purpose, locator, status, checked_at, confirmed_at, scope, basis, "
         "owner_id, chain_id, created_at, updated_at FROM access_registry "
-        "WHERE owner_id=? AND chain_id=? ORDER BY service, access_id",
-        (owner_id.strip(), chain_id.strip()),
+        "WHERE owner_id=? ORDER BY lower(service), updated_at DESC, access_id",
+        (owner_id.strip(),),
     ).fetchall()
-    return [_row(r) for r in rows]
+    seen = set()
+    out = []
+    for r in rows:
+        item = _row(r)
+        key = (item["service"].lower(), item["locator"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def list_line(conn: sqlite3.Connection, owner_id: str, chain_id: str = "") -> List[Dict[str, str]]:
+    """Backward-compatible wrapper returning all rows of owner_id."""
+    return list_owner(conn, owner_id)
+
+
+def render_compact(
+    conn: sqlite3.Connection,
+    owner_id: str,
+    max_rows: int = 12,
+    max_chars: int = 900,
+) -> Dict[str, Any]:
+    """Compact non-secret representation for bootstrap, step_one, and turn."""
+    rows = list_owner(conn, owner_id)
+    if not rows:
+        return {"count": 0, "version": "", "items": [], "omitted_count": 0, "text": ""}
+    sig = "|".join(
+        f"{r['access_id']}:{r['service']}:{r['status']}:{r['locator']}:{r['updated_at']}"
+        for r in rows
+    )
+    version = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:8]
+    items: List[str] = []
+    total_chars = 0
+    for r in rows[: max(0, int(max_rows))]:
+        purpose = (r.get("purpose") or "")[:60]
+        line = f"{r['access_id']} | {r['service']} | {r['status']} | {r['locator']} | {purpose}"
+        add_len = len(line) + (1 if items else 0)
+        if items and total_chars + add_len > max_chars:
+            break
+        if not items and len(line) > max_chars:
+            line = line[:max_chars]
+        items.append(line)
+        total_chars += add_len
+    return {
+        "count": len(rows),
+        "version": version,
+        "items": items,
+        "omitted_count": max(0, len(rows) - len(items)),
+        "text": "\n".join(items),
+    }
 
 
 def agent_delete(*_args, **_kwargs):
@@ -251,10 +312,10 @@ def render_records(rows: Sequence[dict], omitted: Optional[Sequence[str]] = None
     return "\n".join(lines)
 
 
-def render_line(conn: sqlite3.Connection, owner_id: str, chain_id: str) -> str:
-    if not (chain_id or "").strip():
+def render_line(conn: sqlite3.Connection, owner_id: str, chain_id: str = "") -> str:
+    if not (owner_id or "").strip():
         return ""
-    rows = list_line(conn, owner_id, chain_id)
+    rows = list_owner(conn, owner_id)
     if not rows:
         return NOTE + "\n" + EMPTY_LINE
     return render_records(rows)
@@ -290,14 +351,14 @@ def task_ref(access_id: str) -> str:
     return "access:" + (access_id or "")
 
 
-def pack_records(conn: sqlite3.Connection, owner_id: str, chain_id: str) -> List[dict]:
+def pack_records(conn: sqlite3.Connection, owner_id: str, chain_id: str = "") -> List[dict]:
     """Whole records for a startup document. Absence is an explicit record."""
-    if not (owner_id or "").strip() or not (chain_id or "").strip():
-        body = "ABSENT: this key has no memory line; registry rows were not listed."
-        return [{"id": "service_accesses:no_line", "layer": "service_access", "body": body}]
-    rows = list_line(conn, owner_id, chain_id)
+    if not (owner_id or "").strip():
+        body = "ABSENT: owner is missing; registry rows were not listed."
+        return [{"id": "service_accesses:no_owner", "layer": "service_access", "body": body}]
+    rows = list_owner(conn, owner_id)
     if not rows:
-        body = "ABSENT: no access rows on this memory line."
+        body = "ABSENT: no access rows for this account."
         return [{"id": "service_accesses:empty", "layer": "service_access", "body": body}]
     out = []
     for r in rows:

@@ -843,16 +843,15 @@ def render(uid, tokens=500, chain_id=None, project="", status=""):
 
 
 def _access_text(uid, chain_id):
-    """Registry text for one memory line.
+    """Registry text for an owner (shared across all memory lines of uid).
 
     chain_id None means the caller did not ask (recall stays task-only).
-    An empty string means the key has no line: say so, and list nothing.
     """
     if chain_id is None:
         return ""
     try:
         from app import access_registry as _ar
-        if not str(chain_id).strip():
+        if not str(uid or "").strip():
             return _ar.NO_LINE
         from app import shelves as _shelves
         c = _shelves.connect(uid)

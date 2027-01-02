@@ -673,15 +673,27 @@ def _key_line(request, user_id: str = ""):
     return (owner or uid), chain
 
 
-def _access_view(uid: str, chain: str) -> dict:
+def _is_joint_project_request(request) -> bool:
+    try:
+        from app import joint_projects as _jp
+        return _jp.is_bound_project_request(request)
+    except Exception:
+        return False
+
+
+def _access_view(uid: str, chain: str = "", request=None) -> dict:
     from app import access_registry as _ar
     from app import shelves as _sh
-    if not chain:
-        return {"records": [], "count": 0, "ids": [], "omitted": [], "absent": "no_line",
+    if request is not None and _is_joint_project_request(request):
+        return {"records": [], "count": 0, "ids": [], "omitted": [], "absent": "joint_project",
+                "text": "ABSENT: joint project keys cannot access personal Access Registry.",
+                "permission": "listing is not permission to act"}
+    if not (uid or "").strip():
+        return {"records": [], "count": 0, "ids": [], "omitted": [], "absent": "no_owner",
                 "text": _ar.NO_LINE, "permission": "listing is not permission to act"}
     conn = _sh.connect(uid)
     try:
-        rows = _ar.list_line(conn, uid, chain)
+        rows = _ar.list_owner(conn, uid)
     finally:
         conn.close()
     if not rows:
@@ -751,7 +763,7 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
         _proj = project.strip().lower()
         its = [i for i in its if (i.get("project") or "inbox").strip().lower() == _proj]
     out = {"items": its, "text": _board.render(uid, 2000, chain, project=project, status=status), "statuses": list(_board.STATUSES),
-           "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain)}
+           "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain, request=request)}
     _hint = _board.cross_chain_project_hint(all_items, its, project)
     if _hint:
         out["hint"] = _hint
@@ -800,19 +812,30 @@ def turn_context_duties(request: Request, session_id: str = "", agent_token: str
 
 @router.get("/board/focus")
 def board_focus(request: Request, user_id: str = ""):
-    """Tasks in progress, tasks waiting, and this key's access registry."""
+    """Tasks in progress, tasks waiting, and this owner's access registry."""
     from app import board as _board
     uid, chain = _key_line(request, user_id)
     if not uid:
         raise HTTPException(401, "API key required")
     out = _board.focus(uid, chain_id=chain)
-    out["accesses"] = _access_view(uid, chain)
+    out["accesses"] = _access_view(uid, chain, request=request)
     return out
+
+
+@router.get("/board/accesses")
+def board_accesses_get(request: Request, user_id: str = ""):
+    """Lightweight owner-scoped Access Registry listing (shared across all memory lines of the user)."""
+    uid, chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    if _is_joint_project_request(request):
+        raise HTTPException(403, "Joint project keys cannot access personal Vault or Access Registry")
+    return _access_view(uid, chain)
 
 
 class AccessRegistryRequest(BaseModel):
     user_id: str = ""
-    action: str = "add"   # add | check. delete is refused.
+    action: str = "add"   # list | add | check. delete is refused.
     access_id: str = ""
     service: str = ""
     purpose: str = ""
@@ -824,32 +847,34 @@ class AccessRegistryRequest(BaseModel):
 
 @router.post("/board/accesses")
 def board_accesses(req: AccessRegistryRequest, request: Request):
-    """Add or check one access row. owner and memory line come from the API key."""
+    """List, add/update, or check one access row. Owner comes from the API key."""
     from app import access_registry as _ar
     from app import shelves as _sh
     uid, chain = _key_line(request, req.user_id)
     if not uid:
         raise HTTPException(401, "API key required")
+    if _is_joint_project_request(request):
+        raise HTTPException(403, "Joint project keys cannot access personal Vault or Access Registry")
     action = (req.action or "add").strip().lower()
     if action in ("delete", "remove", "clear"):
         raise HTTPException(403, "an agent cannot delete access registry rows; a server administrator can remove the table")
-    if not chain:
-        raise HTTPException(422, "this key has no memory line")
+    if action == "list":
+        return {"ok": True, **_access_view(uid, chain)}
     conn = _sh.connect(uid)
     try:
         if action == "add":
-            row = _ar.add(conn, uid, chain, service=req.service, purpose=req.purpose,
+            row = _ar.add(conn, uid, chain or "account", service=req.service, purpose=req.purpose,
                           locator=req.locator, scope=req.scope, basis=req.basis)
         elif action == "check":
-            row = _ar.check(conn, uid, chain, req.access_id, req.status, req.basis)
+            row = _ar.check(conn, uid, chain or "account", req.access_id, req.status, req.basis)
         else:
-            raise HTTPException(422, "action must be add or check")
+            raise HTTPException(422, "action must be list, add, or check")
     except HTTPException:
         raise
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except KeyError:
-        raise HTTPException(404, "access row not on this memory line")
+        raise HTTPException(404, "access row not found for this account")
     except ValueError as e:
         raise HTTPException(422, str(e))
     finally:

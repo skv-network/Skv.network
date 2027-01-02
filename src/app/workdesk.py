@@ -221,12 +221,27 @@ def desk_summary(uid, chain_id=None, max_chars=1400, conn=None, compact=False, n
                     ag.append("%s %s%s" % (_clean(name, 20), st or "active", (" %dm" % age) if age is not None else ""))
                 if ag:
                     parts.append("agents: " + "; ".join(ag))
-            if "access_registry" in _tables(c) and ch:
+            if "access_registry" in _tables(c) and uid:
+                from app import access_registry as _ar
                 rows = c.execute(
-                    "SELECT service, status FROM access_registry WHERE owner_id=? AND chain_id=? ORDER BY service LIMIT 8",
-                    (uid, ch)).fetchall()
-                if rows:
-                    parts.append("access: " + "; ".join("%s:%s" % (_clean(s, 20), _clean(st, 10)) for s, st in rows))
+                    "SELECT access_id, service, status, locator FROM access_registry "
+                    "WHERE owner_id=? ORDER BY lower(service), updated_at DESC, access_id LIMIT 16",
+                    (uid,),
+                ).fetchall()
+                seen_acc = set()
+                acc_parts = []
+                for aid, svc, st, loc in rows:
+                    key = ((svc or "").lower(), loc or "")
+                    if key in seen_acc:
+                        continue
+                    seen_acc.add(key)
+                    loc_s = (loc or "").strip()
+                    safe_loc = loc_s if _ar._LOCATOR.match(loc_s) else ""
+                    acc_parts.append("%s %s:%s%s" % (_clean(aid, 16), _clean(svc, 20), _clean(st, 10), safe_loc))
+                    if len(acc_parts) >= 8:
+                        break
+                if acc_parts:
+                    parts.append("access: " + "; ".join(acc_parts))
         finally:
             if owned:
                 c.close()

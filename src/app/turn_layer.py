@@ -36,7 +36,11 @@ PROTECTED = (
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "step_one_context", "idle_delta", "housekeeping_ack", "reminders", "focus", "deep_search", "deep_search_call",
     "saved", "updated", "answer_check", "review_needed", "review_reason", "unsealed_gaps", "unsealed_gaps_total", "server_time",
-    "summary_due", "letter_from_past", "letter", "prev_letter",
+    "summary_due", "letter_from_past", "letter", "prev_letter", "accesses",
+)
+
+_ACCESS_QUERY_RX = re.compile(
+    r"(?i)\b(доступ\w*|ключ\w*|парол\w*|токен\w*|сейф\w*|подключен\w*|vault|secret\w*|api[_ -]?key\w*|credential\w*|token\w*|ssh|login)\b"
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -1648,6 +1652,29 @@ def apply_payload(resp, ctx=None):
                 text = constitution_compact() or ""
                 if text:
                     resp["constitution_full"] = text
+            except Exception:
+                pass
+    if not ctx.get("is_step2"):
+        _acc_uid = str(ctx.get("user") or "").strip()
+        if _acc_uid and "accesses" not in resp:
+            try:
+                from app import access_registry as _ar
+                _ac = _ar.open_account(_acc_uid)
+                try:
+                    _compact = _ar.render_compact(_ac, _acc_uid, max_rows=12, max_chars=900)
+                finally:
+                    _ac.close()
+                if _compact.get("items"):
+                    _st_acc = ctx.get("state")
+                    _prev_ver = _st_acc.get("accesses_ver") if isinstance(_st_acc, dict) else None
+                    _ver = _compact.get("version") or ""
+                    _changed = bool(_ver) and _ver != _prev_ver
+                    _q_blob = f"{ctx.get('user_message') or ''} {ctx.get('search_as') or ''}"
+                    _kw_hit = bool(_ACCESS_QUERY_RX.search(_q_blob))
+                    if step_one or bool(ctx.get("board_due")) or _changed or _kw_hit:
+                        resp["accesses"] = _compact["items"]
+                        if isinstance(_st_acc, dict):
+                            _st_acc["accesses_ver"] = _ver
             except Exception:
                 pass
     polish_json(resp)

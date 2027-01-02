@@ -87,3 +87,7 @@ test_recap_seal_increment
 test_embed_public_key
 test_gb96_pool_ctx
 test_gb97_mem_and_mcp
+test_vault
+test_vault_reveal_isolation
+test_access_delivery_and_nudges
+test_secret_scrub_and_mcp_vault

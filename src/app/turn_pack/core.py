@@ -1871,6 +1871,7 @@ def _finish(resp, ctx):
                 turn_no, base_turn=layer_base, step_one=bool(first), restart=cadence_restart,
             )
             profile_due = bool(slot.get("profile"))
+            board_due = bool(slot.get("board"))
             project_due = bool(slot.get("project"))
             defer_summary_on_heavy_slot(resp, slot, step_one=bool(first))
             if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
@@ -1883,6 +1884,7 @@ def _finish(resp, ctx):
             st["layer_base"] = turn_no
         st["last_compressed"] = bool(compressed)
         profile_due = bool(first)
+        board_due = bool(first)
         project_due = bool(first)
     # Deduplicate unchanged l2_package across turns in the same session (re-send on step_one, change, or every 5 turns).
     _sd_cur = resp.get("summary_due")
@@ -2275,7 +2277,12 @@ def _finish(resp, ctx):
             "now": ctx.get("now"),
             "step_one": bool(step_one),
             "cadence_restart": bool(cadence_restart),
+            "board_due": bool(locals().get("board_due", False)),
             "project_due": bool(project_due),
+            "state": st,
+            "user_message": ctx.get("user_message") or "",
+            "search_as": ctx.get("search_as") or "",
+            "is_step2": bool(_is_step2),
             "compressed": _eff_compressed or bool(compressed_at),
             "context_reset": _ctx_reset,
             "first": first,

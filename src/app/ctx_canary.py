@@ -438,13 +438,27 @@ def build_light_pack(uid, actor="", chain="", duty=None):
         board = compact_open_board_items(uid, chain_id=chain or "", limit=8) or []
     except Exception:
         board = []
-    return {
+    accesses = []
+    if uid:
+        try:
+            from app import access_registry as _ar
+            _ac = _ar.open_account(uid)
+            try:
+                accesses = _ar.render_compact(_ac, uid, max_rows=8, max_chars=400).get("items") or []
+            finally:
+                _ac.close()
+        except Exception:
+            accesses = []
+    pack = {
         "letter": _last_letter(uid, actor, chain),
         "board": board,
         "last_l1": _last_l1(uid, chain),
         "turns": _last_turns(uid, chain, 5),
         "duty": _compact_duty(duty),
     }
+    if accesses:
+        pack["accesses"] = accesses
+    return pack
 
 
 def _apply_light(obj, uid, actor, chain, session=""):

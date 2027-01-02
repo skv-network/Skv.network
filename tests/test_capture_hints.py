@@ -111,9 +111,9 @@ class TestCaptureHints(unittest.TestCase):
             st,
             turn_no=1,
         )
-        self.assertIn("CONN_SKV", h)
+        self.assertIn("access_add", h)
         self.assertIn("Product Hunt", h)
-        self.assertIn("no URLs/emails/secrets", h)
+        self.assertIn("vault_inject", h)
         self.assertLessEqual(len(h), 140)
 
         # publish

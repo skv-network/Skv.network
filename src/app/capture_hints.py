@@ -77,10 +77,12 @@ _URL_RE = re.compile(r"https://[^\s<>\"')\]]+", re.I)
 _CAP_SERVICE_RE = re.compile(r"\b([A-Z][A-Za-z0-9]*(?:[ ._-][A-Z][A-Za-z0-9]*){0,2})\b")
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ._-]{1,36}$")
 _SAFE_VAULT_REF = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
+_VAULT_REF_IN_TEXT = re.compile(r"\[vault:([a-z0-9][a-z0-9_.\-]{0,63})\]")
 _STOP_SERVICES = {
     "SKV", "API", "URL", "HTTP", "HTTPS", "JSON", "SQL", "MCP", "CLI", "REST", "OAUTH",
     "MODE", "CONN", "VAULT", "CRITICAL", "PROFILE", "BOARD", "HTML", "CSS", "SSH",
     "I", "We", "The", "This", "That", "New", "My", "Our", "Yes", "No", "OK",
+    "STRICTLY", "MANDATORY", "INSPECT", "OWNER", "SHARED", "WIRE", "CHECK", "WRITE", "PRINT",
 }
 _AUTH_QUERY_KEYS = {"api_key", "apikey", "token", "access_token", "secret", "auth", "password", "pass", "key", "sig", "signature"}
 _STATIC_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".woff", ".woff2", ".ttf", ".map")
@@ -200,17 +202,59 @@ def _host_from_url(url: str) -> tuple[str, str, bool]:
     return clean_host, norm_hp, True
 
 
-def _detect_vault(text: str, vaulted_names: list[str], sensitive_sent: bool) -> Optional[tuple[str, str, str, bool]]:
+def _has_access_locator(user_id: str, locator: str, user_db: str = "") -> bool:
+    if not (user_id or "").strip() or not locator:
+        return False
+    conn = None
+    try:
+        db_path = user_db or _user_db_path(user_id)
+        conn = _open_ro(db_path)
+        if conn is None:
+            return False
+        if not _table_exists(conn, "access_registry"):
+            return False
+        row = conn.execute(
+            "SELECT 1 FROM access_registry WHERE owner_id=? AND locator=? LIMIT 1",
+            (user_id.strip(), locator),
+        ).fetchone()
+        return bool(row)
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _detect_vault(
+    text: str,
+    vaulted_names: list[str],
+    sensitive_sent: bool,
+    user_id: str = "",
+    user_db: str = "",
+) -> Optional[tuple[str, str, str, bool]]:
     """Return (kind, norm_entity, hint, bypass_cooldown) or None."""
     if sensitive_sent:
         return None
     for raw_name in vaulted_names or []:
         nm = str(raw_name or "").strip()
         if nm and _SAFE_VAULT_REF.match(nm):
-            hint = f"capture: secret auto-vaulted as [vault:{nm}]; rename in Vault or register API via vault_inject (never paste in chat/CONN)."
+            if not _has_access_locator(user_id, f"[vault:{nm}]", user_db=user_db):
+                svc = nm.split("_", 1)[0][:20] or nm[:20]
+                hint = f'capture: [vault:{nm}] not in Access Registry — add via vault_inject(action="access_add", service="{svc}", purpose="...", name="{nm}").'
+                if len(hint) > MAX_HINT_CHARS:
+                    hint = f'capture: [vault:{nm[:24]}] not in Access Registry — register via vault_inject(action="access_add", name="{nm[:24]}").'
+                return ("vault", f"1a:{nm.lower()}", hint, True)
+    for m in _VAULT_REF_IN_TEXT.finditer(text or ""):
+        nm = m.group(1).strip()
+        if nm and not _has_access_locator(user_id, f"[vault:{nm}]", user_db=user_db):
+            svc = nm.split("_", 1)[0][:20] or nm[:20]
+            hint = f'capture: [vault:{nm}] not in Access Registry — add via vault_inject(action="access_add", service="{svc}", purpose="...", name="{nm}").'
             if len(hint) > MAX_HINT_CHARS:
-                hint = f"capture: secret auto-vaulted as [vault:{nm[:32]}]; rename in Vault or use vault_inject (never chat/CONN)."
-            return ("vault", f"1a:{nm.lower()}", hint, True)
+                hint = f'capture: [vault:{nm[:24]}] not in Access Registry — register via vault_inject(action="access_add", name="{nm[:24]}").'
+            return ("vault", f"1a:{nm.lower()}", hint, False)
     if "[vault:" in text:
         return None
     for clause in _clauses(text):
@@ -221,7 +265,7 @@ def _detect_vault(text: str, vaulted_names: list[str], sensitive_sent: bool) -> 
             b = min(len(clause), vm.end() + 60)
             win = clause[a:b]
             if _VAULT_NOUN.search(win) and not _PLACEHOLDER.search(win):
-                hint = "capture: new credential mentioned; keep secret in Vault ([vault:name] or vault_inject Mode A), never in CONN or critical."
+                hint = "capture: new credential mentioned; keep secret in Vault ([vault:name] or vault_inject Mode A) and register in Access Registry."
                 return ("vault", "1b:credential", hint, False)
     return None
 
@@ -266,7 +310,7 @@ def _detect_conn(text: str, note_is_conn: bool, proj_tag: str) -> Optional[tuple
                 cand = cm.group(1).strip()
                 if cand.upper() in _STOP_SERVICES or cand in _STOP_SERVICES:
                     continue
-                if len(cand) < 2:
+                if len(cand) < 2 or cand.lower().endswith("ly"):
                     continue
                 cleaned = _clean_service_label(cand)
                 if cleaned:
@@ -278,10 +322,10 @@ def _detect_conn(text: str, note_is_conn: bool, proj_tag: str) -> Optional[tuple
         norm = re.sub(r"[^a-z0-9а-яё]+", "", service.lower())
         if not norm:
             continue
-        hint = f'capture: new service "{service}"? Update CONN_{proj_tag} via turn(note="conn: {service} (SKV)") — names/owners only, no URLs/emails/secrets.'
+        hint = f'capture: new access "{service}"? Register via vault_inject(action="access_add", service="{service}", purpose="...", name="...").'
         if len(hint) > MAX_HINT_CHARS:
             s_short = service[:24].strip()
-            hint = f'capture: new service "{s_short}"? Update CONN_{proj_tag} via turn(note="conn: {s_short}") — names/owners only, no URLs/emails/secrets.'
+            hint = f'capture: new access "{s_short}"? Register via vault_inject(action="access_add", service="{s_short}", purpose="...", name="...").'
         return ("conn", norm, hint)
     return None
 
@@ -428,15 +472,15 @@ def _is_already_recorded(
                     blob = f"{d.get('title') or ''} {d.get('body') or ''}"
                     if norm_entity in re.sub(r"[^a-z0-9а-яё]+", "", blob.lower()):
                         return True
-            # 3) access_registry (scoped to chain_id if column exists)
+            # 3) access_registry (owner-scoped across all memory lines of user_id)
             if _table_exists(conn, "access_registry"):
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(access_registry)").fetchall()}
-                if "chain_id" in cols and chain_id:
+                if "owner_id" in cols and user_id:
                     arows = conn.execute(
-                        "SELECT * FROM access_registry WHERE chain_id=? LIMIT 50", (chain_id,)
+                        "SELECT * FROM access_registry WHERE owner_id=? LIMIT 100", (user_id,)
                     ).fetchall()
                 else:
-                    arows = conn.execute("SELECT * FROM access_registry LIMIT 50").fetchall()
+                    arows = conn.execute("SELECT * FROM access_registry LIMIT 100").fetchall()
                 for r in arows:
                     blob = " ".join(str(x or "") for x in r)
                     if norm_entity in re.sub(r"[^a-z0-9а-яё]+", "", blob.lower()):
@@ -646,7 +690,12 @@ def suggest(
         proj_tag = _active_proj_tag(resp)
         candidates: list[tuple[str, str, str, str, bool]] = []
 
-        v = _detect_vault(clean_text, vaulted_names, sensitive_sent)
+        user_id = str(ctx.get("user") or "")
+        chain_id = str(ctx.get("chain") or "")
+        own_event_id = str(resp.get("event_id") or "")
+        user_db = str(ctx.get("user_db") or "")
+
+        v = _detect_vault(clean_text, vaulted_names, sensitive_sent, user_id=user_id, user_db=user_db)
         if v:
             candidates.append((v[0], v[1], v[2], "", v[3]))
         if not in_cooldown:
@@ -663,11 +712,6 @@ def suggest(
             )
             if d:
                 candidates.append((d[0], d[1], d[2], d[3], False))
-
-        user_id = str(ctx.get("user") or "")
-        chain_id = str(ctx.get("chain") or "")
-        own_event_id = str(resp.get("event_id") or "")
-        user_db = str(ctx.get("user_db") or "")
 
         for kind, norm_entity, hint, raw_tail, bypass_cd in candidates:
             if in_cooldown and not bypass_cd:
