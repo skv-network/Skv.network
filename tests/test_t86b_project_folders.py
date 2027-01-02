@@ -150,7 +150,10 @@ class TestT86B(unittest.TestCase):
             versions.append(got["board_version"])
             flags.append(got["board_unchanged"])
             self.assertEqual(got["active_project"], "skv")
-            self.assertLess(len(got["project_folder"].encode()), 180)
+            if n in (1, 11):
+                self.assertLess(len(got["project_folder"].encode()), 180)
+            else:
+                self.assertNotIn("project_folder", got)
             self.assertTrue(got["saved"])
             self.assertIsNotNone(got["seal"])
         self.assertFalse(flags[0])

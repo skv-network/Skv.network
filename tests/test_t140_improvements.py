@@ -175,32 +175,41 @@ class TestStaggeredCadence(unittest.TestCase):
         self.assertTrue(res_pm.get("ok"), res_pm)
         P.apply(uid, "u::e1", "", "", [{"op": "add", "kind": "rule", "scope": "project:skv", "text": "Always run pytest sequentially on VPS"}], actor_id="a")
 
-        # Turn 1 (step_one): both board and project layers attached
+        # Turn 1 (step zero): both board and project layers attached
         t1 = board.slice_for(uid, "s1", "skv", actor_id="a")
         self.assertFalse(t1["board_unchanged"])
         self.assertIn("board", t1)
+        self.assertIn("project_folder", t1)
+        self.assertIn("project_map", t1)
         self.assertIn("project_map_skeleton", t1)
         self.assertIn("project_profile", t1)
 
-        # Turns 2..9 (cycle turns 1..8): lean (no full board, no project_map_skeleton)
+        # Turns 2..9 (cycle steps 1..8): lean (no full board, no project folder/map/skeleton)
         for turn_i in range(2, 10):
             ti = board.slice_for(uid, "s1", "skv", actor_id="a")
             self.assertTrue(ti["board_unchanged"], f"turn {turn_i} should be lean")
             self.assertNotIn("board", ti)
+            self.assertNotIn("project_folder", ti)
+            self.assertNotIn("project_map", ti)
+            self.assertNotIn("project_map_text", ti)
             self.assertNotIn("project_map_skeleton", ti)
-            self.assertIn("project_folder", ti)
 
-        # Turn 10 (cycle turn 9): full board ONLY (not project_map_skeleton)
+        # Turn 10 (cycle step 9): full board ONLY (not project folder/map/skeleton)
         t10 = board.slice_for(uid, "s1", "skv", actor_id="a")
         self.assertFalse(t10["board_unchanged"])
         self.assertIn("board", t10)
+        self.assertNotIn("project_folder", t10)
+        self.assertNotIn("project_map", t10)
+        self.assertNotIn("project_map_text", t10)
         self.assertNotIn("project_map_skeleton", t10)
 
-        # Turn 11 (cycle turn 10): full active project view + project_map_skeleton + project_profile
+        # Turn 11 (cycle step 10): full active project view + folder + map + skeleton + rules
         t11 = board.slice_for(uid, "s1", "skv", actor_id="a")
         self.assertTrue(t11["board_unchanged"])
         self.assertNotIn("board", t11)
         self.assertIn("project_view", t11)
+        self.assertIn("project_folder", t11)
+        self.assertIn("project_map", t11)
         self.assertIn("project_map_skeleton", t11)
         self.assertIn("project_profile", t11)
 

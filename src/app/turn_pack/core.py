@@ -1834,7 +1834,7 @@ def _finish(resp, ctx):
                 st["layer_base"] = turn_no
                 st["last_step_one_at"] = _now_ts
             layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
-            slot = cadence_slot(turn_no, base_turn=layer_base, step_one=False, restart=cadence_restart)
+            slot = cadence_slot(turn_no, base_turn=layer_base, step_zero=False, restart=cadence_restart)
             profile_due = False
             project_due = False
             if _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
@@ -1867,12 +1867,12 @@ def _finish(resp, ctx):
                     resp.pop("idle_delta", None)
             layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
             slot = cadence_slot(
-                turn_no, base_turn=layer_base, step_one=bool(first), restart=cadence_restart,
+                turn_no, base_turn=layer_base, step_zero=bool(first), restart=cadence_restart,
             )
             profile_due = bool(slot.get("profile"))
             board_due = bool(slot.get("board"))
             project_due = bool(slot.get("project"))
-            defer_summary_on_heavy_slot(resp, slot, step_one=bool(first))
+            defer_summary_on_heavy_slot(resp, slot, step_zero=bool(first))
             if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
                 suppress_same_turn_summary_due(resp)
     except Exception:

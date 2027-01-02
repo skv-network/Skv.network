@@ -505,7 +505,7 @@ def _board_rel(user, msg, answer="", chain_id=None):
         return {}
 
 
-def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id="", compressed=False):
+def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id="", compressed=False, count_turn=True):
     """Relevant profile rows + duties (in-process; empty when the layer is off). Never fails the turn."""
     try:
         from app.worker_turn import is_worker_active as _is_worker
@@ -521,7 +521,7 @@ def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id="", 
             proj = _b.session_project(user, session_id or "rest") or ""
         except Exception:
             proj = ""
-        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "", chain_id=chain_id or "", compressed=bool(compressed)) or {}
+        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "", chain_id=chain_id or "", compressed=bool(compressed), count_turn=bool(count_turn)) or {}
     except Exception:
         return {}
 
@@ -1741,7 +1741,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         except Exception:
             pass
         c.close()
-        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "", compressed=bool(compressed or context_reset)),
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "", compressed=bool(compressed or context_reset), count_turn=(not _dup_step1)),
                 "next_seal": half_seal(_preview_seal_n(key, user)),
                 "turn_nonce": _step_nonce,
                 "next": _light_ctx_prefix + HALF_SEAL_NEXT}
@@ -2053,7 +2053,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             duties = [_obj] + duties
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
-    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "").items() if k not in prof})
+    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "", count_turn=(not _had_first_turn)).items() if k not in prof})
     _omit_empty_cubes = bool(_had_first_turn) and not cubes
     r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved anyway"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
         "cited_ok": cited, "facts": facts, **({} if _omit_empty_cubes else {"cubes": cubes}), "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,

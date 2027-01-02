@@ -440,7 +440,7 @@ def profile_precheck(req: ProfilePrecheck, request: Request):
 
 
 @router.get("/profile/relevant")
-def profile_relevant(request: Request, user_id: str = "", q: str = "", answer: str = "", session: str = "", compact: str = "", diet: str = "", active_project: str = "", compressed: str = ""):
+def profile_relevant(request: Request, user_id: str = "", q: str = "", answer: str = "", session: str = "", compact: str = "", diet: str = "", active_project: str = "", compressed: str = "", count_turn: str = "1"):
     """Profile rows relevant to this turn (<=5 rows / 800 B), open profile duties, advisory profile_warning."""
     from app import profile as _prof
     uid, chain = _key_line(request, user_id)
@@ -453,7 +453,8 @@ def profile_relevant(request: Request, user_id: str = "", q: str = "", answer: s
             proj = _b.session_project(uid, session[:80]) or ""
         except Exception:
             proj = ""
-    return _prof.relevant(uid, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=proj, chain_id=chain, compressed=bool(compressed))
+    _ct = str(count_turn if count_turn not in (None, "") else "1").strip().lower() not in ("0", "false", "no", "off")
+    return _prof.relevant(uid, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=proj, chain_id=chain, compressed=bool(compressed), count_turn=_ct)
 
 
 @router.get("/profile/block")

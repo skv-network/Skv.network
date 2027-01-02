@@ -2356,15 +2356,15 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
         st = _sess_load(uid, session_id, chain_id=eff_chain or None)
         n = (int(st["turn_n"]) + 1) if count_turn else max(1, int(st["turn_n"]) or 1)
         seen = int(st["seen"])
-        # First unseen session still sends every layer. A later compaction restarts
-        # the counter at this turn (cycle 0) and does not dump board or project.
+        # Step zero (first unseen session) sends every layer. Step one (compaction)
+        # restarts the 10-step counter at this step (cycle 0) without dumping board/project.
         if count_turn:
-            is_step_one = not seen
+            is_step_zero = not seen
             compaction = bool(compressed) and bool(seen)
         else:
-            is_step_one = bool(compressed) and not seen
+            is_step_zero = False
             compaction = bool(compressed) and bool(seen)
-        layer_base = n if (is_step_one or compaction) else int(st.get("layer_base") or st.get("layer_shown") or 1)
+        layer_base = n if (is_step_zero or compaction) else int(st.get("layer_base") or st.get("layer_shown") or 1)
         switched = bool(seen) and (st["active_project"] or "") != (project or "")
 
         caller = (actor_id or session_id or "").strip()
@@ -2382,14 +2382,14 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
 
         try:
             from app.turn_layer import cadence_slot
-            slot = cadence_slot(n, base_turn=layer_base, step_one=is_step_one, restart=compaction)
+            slot = cadence_slot(n, base_turn=layer_base, step_zero=is_step_zero, restart=compaction)
         except Exception:
-            slot = {"profile": is_step_one, "board": is_step_one and not compaction, "project": is_step_one and not compaction, "cycle_turn": 0}
+            slot = {"profile": is_step_zero, "board": is_step_zero and not compaction, "project": is_step_zero and not compaction, "cycle_turn": 0}
 
         redo = {part for part in str(st.get("redo") or "").split(",") if part}
-        push_board = is_step_one or switched or bool(slot.get("board")) or external_board_change or ("board" in redo)
-        push_project = is_step_one or switched or bool(slot.get("project")) or external_proj_change or ("project" in redo)
-        if defer_heavy and not is_step_one:
+        push_board = is_step_zero or switched or bool(slot.get("board")) or external_board_change or ("board" in redo)
+        push_project = is_step_zero or switched or bool(slot.get("project")) or external_proj_change or ("project" in redo)
+        if defer_heavy and not is_step_zero:
             if push_board:
                 redo.add("board")
             if push_project:
@@ -2414,20 +2414,9 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
 
         out = {
             "board_version": ver,
-            "project_folder": project_folder_line(uid, project, chain_id=chain_id),
             "active_project": project or "",
             "pinned": bool(st.get("pinned")),
         }
-        try:
-            from app import project_map as _pm
-            mline = _pm.turn_indicator_uid(uid, project)
-            if mline:
-                out["project_map"] = mline
-        except Exception:
-            pass
-        _mcard = active_map_card(uid, project, chain_id=chain_id)
-        if _mcard:
-            out["project_map_text"] = _mcard
 
         _worker_on = False
         try:
@@ -2438,6 +2427,17 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
         if _worker_on:
             # Workers get project folder, map card, project-scoped rules, and short coder protocol only.
             # Never dump full folder_view (connections, promo notes, archive_count).
+            out["project_folder"] = project_folder_line(uid, project, chain_id=chain_id)
+            try:
+                from app import project_map as _pm
+                mline = _pm.turn_indicator_uid(uid, project)
+                if mline:
+                    out["project_map"] = mline
+            except Exception:
+                pass
+            _mcard = active_map_card(uid, project, chain_id=chain_id)
+            if _mcard:
+                out["project_map_text"] = _mcard
             out["board_unchanged"] = True
             try:
                 from app import profile as _pf
@@ -2466,6 +2466,17 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
             out["board_unchanged"] = True
 
         if push_project:
+            out["project_folder"] = project_folder_line(uid, project, chain_id=chain_id)
+            try:
+                from app import project_map as _pm
+                mline = _pm.turn_indicator_uid(uid, project)
+                if mline:
+                    out["project_map"] = mline
+            except Exception:
+                pass
+            _mcard = active_map_card(uid, project, chain_id=chain_id)
+            if _mcard:
+                out["project_map_text"] = _mcard
             if not push_board:
                 out["project_view"] = folder_view(uid, project, compact=compact, chain_id=chain_id, now=now)
             try:

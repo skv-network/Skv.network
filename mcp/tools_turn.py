@@ -988,7 +988,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
             _s1_prof = {}
         else:
             _s1_board = _board_relevant(user_message, "", session_id)
-            _s1_prof = _profile_rel(user_message, "", session_id, False, compressed=bool(compressed or context_reset))
+            _s1_prof = _profile_rel(user_message, "", session_id, False, compressed=bool(compressed or context_reset), count_turn=(not bool(_dup_row)))
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_s1_board, **_s1_prof,
                        **({} if _rsx else {"next_seal": _half_seal(_last_seal() + 1)}), "turn_nonce": _step_nonce, "next": _half_next, **_rsx})
         if not _single and not _worker_s1:
@@ -1331,7 +1331,7 @@ def _turn_core_pack(state):
     if isinstance(saved, dict):
         for d in saved.get("profile_duties") or []:
             duties.append(d)
-    _pr = _profile_rel(user_message, clean, session_id, compact)
+    _pr = _profile_rel(user_message, clean, session_id, compact, count_turn=(not bool(state.get("had_first_turn"))))
     prof_extra = {k: _pr.pop(k) for k in ("profile_digest", "profile_strict") if k in _pr}
     prof_extra["profile_version"] = _pr.get("profile_version")
     prof.update({k: v for k, v in _pr.items() if k != "profile_duties"})

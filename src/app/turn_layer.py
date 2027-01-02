@@ -235,16 +235,17 @@ def layers_due(turn_n, last_shown, step_one=False):
     return (n - shown) >= LAYER_EVERY
 
 
-def cadence_slot(turn_n, base_turn=0, step_one=False, restart=False):
-    """Staggered 10-turn periodic cadence:
-      - step_one: all layers (profile + board + project), first unseen session only
-      - restart: compaction turn, cycle 0, no layer (the counter starts over)
-      - cycle turn 8: full profile
-      - cycle turn 9: full board (all open notes, tasks, resources)
-      - cycle turn 10: full active project + project_map_skeleton + project rules
-      - cycle turns 1..7: lean normal turn
+def cadence_slot(turn_n, base_turn=0, step_one=False, restart=False, step_zero=False):
+    """Staggered 10-step periodic cadence:
+      - step_zero (alias step_one): all layers (profile + board + project), first unseen session only
+      - restart (step one / compaction): cycle 0, no layer (the counter starts over)
+      - cycle step 8: full profile
+      - cycle step 9: full board (all open notes, tasks, resources)
+      - cycle step 10: active project folder + project map + project rules
+      - cycle steps 1..7: lean normal turn
     """
-    if step_one and not restart:
+    is_step_zero = bool(step_zero or step_one)
+    if is_step_zero and not restart:
         return {"profile": True, "board": True, "project": True, "cycle_turn": 0}
     if restart:
         return {"profile": False, "board": False, "project": False, "cycle_turn": 0}
@@ -269,23 +270,23 @@ def cadence_slot(turn_n, base_turn=0, step_one=False, restart=False):
     }
 
 
-def layer_due_for(layer, turn_n, base_turn=0, step_one=False):
-    """Return True if a specific layer ('profile'|'board'|'project') is due on this turn."""
-    slot = cadence_slot(turn_n, base_turn=base_turn, step_one=step_one)
+def layer_due_for(layer, turn_n, base_turn=0, step_one=False, step_zero=False):
+    """Return True if a specific layer ('profile'|'board'|'project') is due on this step."""
+    slot = cadence_slot(turn_n, base_turn=base_turn, step_zero=step_zero, step_one=step_one)
     return bool(slot.get(str(layer or "").strip().lower(), False))
 
 
-def is_heavy_cadence_slot(slot, step_one=False):
-    """True on periodic heavy-layer turns 8 (profile), 9 (board), 10 (project)."""
-    if step_one or not isinstance(slot, dict):
+def is_heavy_cadence_slot(slot, step_one=False, step_zero=False):
+    """True on periodic heavy-layer steps 8 (profile), 9 (board), 10 (project)."""
+    if step_zero or step_one or not isinstance(slot, dict):
         return False
     return bool(slot.get("profile") or slot.get("board") or slot.get("project"))
 
 
-def summary_window_open(turn_n, base_turn=0, step_one=False):
-    """True when L1/L2 summary_due / l1_overdue may be attached (cycle turns 1..7, not 8..10)."""
-    slot = cadence_slot(turn_n, base_turn=base_turn, step_one=step_one)
-    return not is_heavy_cadence_slot(slot, step_one=step_one)
+def summary_window_open(turn_n, base_turn=0, step_one=False, step_zero=False):
+    """True when L1/L2 summary_due / l1_overdue may be attached (cycle steps 1..7, not 8..10)."""
+    slot = cadence_slot(turn_n, base_turn=base_turn, step_zero=step_zero, step_one=step_one)
+    return not is_heavy_cadence_slot(slot, step_zero=step_zero, step_one=step_one)
 
 
 def _is_summary_duty(item):
@@ -327,9 +328,9 @@ def suppress_same_turn_summary_due(resp):
     return changed
 
 
-def defer_summary_on_heavy_slot(resp, slot, step_one=False):
-    """Part A (T140 follow-up): on turns 8, 9, 10 defer summary_due and l1_overdue/summary_due duties to turns 1..7."""
-    if not isinstance(resp, dict) or not is_heavy_cadence_slot(slot, step_one=step_one):
+def defer_summary_on_heavy_slot(resp, slot, step_one=False, step_zero=False):
+    """Part A (T140 follow-up): on steps 8, 9, 10 defer summary_due and l1_overdue/summary_due duties to steps 1..7."""
+    if not isinstance(resp, dict) or not is_heavy_cadence_slot(slot, step_zero=step_zero, step_one=step_one):
         return False
     return suppress_same_turn_summary_due(resp)
 
@@ -337,9 +338,12 @@ def defer_summary_on_heavy_slot(resp, slot, step_one=False):
 SECOND_TURN_STRIP_KEYS = (
     "constitution_full",
     "profile",
+    "profile_full",
     "profile_strict",
     "profile_digest",
     "project_profile",
+    "project_folder",
+    "project_view",
     "board",
     "project_map",
     "project_map_text",
@@ -1611,28 +1615,23 @@ def apply_payload(resp, ctx=None):
     resp["facts"] = cap_facts(merged, n=FACT_N, keep=keep)
     if "cubes" in resp:
         resp["cubes"] = pick_cubes(resp.get("cubes"))
-    try:
-        from app import project_map as _pm
-        uid = ctx.get("user") or ""
-        raw_proj = str(resp.get("active_project") or "").strip()
-        proj = raw_proj or ("" if is_secondary else "inbox")
-        if uid and proj and "project_map" not in resp:
-            line = _pm.turn_indicator_uid(uid, proj)
-            if line:
-                resp["project_map"] = line
-    except Exception:
-        pass
+    is_step_zero = bool(ctx.get("first") or ctx.get("step_zero"))
     project_due = bool(ctx.get("project_due"))
-    if step_one or project_due:
+    if (is_step_zero or project_due) and not restart:
         try:
             from app import project_map as _pm
             uid = ctx.get("user") or ""
             raw_proj = str(resp.get("active_project") or "").strip()
             proj = raw_proj or ("" if is_secondary else "inbox")
-            if uid and proj and "project_map_skeleton" not in resp:
-                sk = _pm.skeleton_uid(uid, proj)
-                if sk:
-                    resp["project_map_skeleton"] = sk
+            if uid and proj:
+                if "project_map" not in resp:
+                    line = _pm.turn_indicator_uid(uid, proj)
+                    if line:
+                        resp["project_map"] = line
+                if "project_map_skeleton" not in resp:
+                    sk = _pm.skeleton_uid(uid, proj)
+                    if sk:
+                        resp["project_map_skeleton"] = sk
         except Exception:
             pass
     if step_one:

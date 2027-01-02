@@ -1565,7 +1565,7 @@ def _compact_gate(user, session, cubes, checklist, db):
         c2.execute("insert or replace into cst values(?,?,?,?,?)", (user, session, cv, kv, _t.time())); c2.commit(); c2.close()
     return out, commit
 
-def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool, compressed: bool = False) -> dict:
+def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool, compressed: bool = False, count_turn: bool = True) -> dict:
     """Relevant profile rows (<=5 / 800 B) + open profile duties (with active_project isolation). Never fails the turn."""
     try:
         sess = session_id or "mcp"
@@ -1576,6 +1576,7 @@ def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool,
             "compact": "1" if compact else "",
             "diet": "1",
             "compressed": "1" if compressed else "",
+            "count_turn": "1" if count_turn else "0",
         }
         if USER:
             p["user_id"] = USER
