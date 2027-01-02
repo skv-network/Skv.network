@@ -29,6 +29,12 @@ def _resp():
     }
 
 
+def _gateable_resp():
+    body = _resp()
+    body["summary_due"]["l2_rows"] = [{"id": "l1:1", "text": "L1 summary text for stage one"}]
+    return body
+
+
 class DutyNow(unittest.TestCase):
     def tearDown(self):
         D._REQ.set(None)
@@ -53,14 +59,14 @@ class DutyNow(unittest.TestCase):
     def test_gate_starts_on_the_fourth_miss_and_keeps_seal(self):
         state = {}
         for n in range(3):
-            out = D.apply(_resp(), {"state": state, "message": "continue"})
+            out = D.apply(_gateable_resp(), {"state": state, "message": "continue"})
             self.assertNotIn("context_gate", out, n)
             self.assertEqual(len(out["facts"]), 2)
             self.assertNotIn("duties", out)
             self.assertNotIn("summary_due", out)
             self.assertNotIn("summary_build", out)
             self.assertEqual(out["duty_now"]["kind"], "l2")
-        out = D.apply(_resp(), {"state": state, "message": "continue"})
+        out = D.apply(_gateable_resp(), {"state": state, "message": "continue"})
         self.assertEqual(out["context_gate"], "GATED")
         self.assertEqual(out["facts"], [{"kind": "prohibition", "fact": "never share secrets"}])
         self.assertEqual(out["cubes"], [])
@@ -100,16 +106,16 @@ class DutyNow(unittest.TestCase):
         state = {"miss": {"l2": 4}, "turn": 4, "urgent_turn": 0, "gate_kind": "l2"}
         tok = D.set_request(urgent_context="1")
         try:
-            out = D.apply(_resp(), {"state": state, "message": "need the facts"})
+            out = D.apply(_gateable_resp(), {"state": state, "message": "need the facts"})
             self.assertEqual(out.get("urgent_context"), "used")
             self.assertNotIn("context_gate", out)
             self.assertEqual(len(out["facts"]), 2)
-            out = D.apply(_resp(), {"state": state, "message": "need the facts"})
+            out = D.apply(_gateable_resp(), {"state": state, "message": "need the facts"})
             self.assertEqual(out.get("urgent_context"), "spent")
             self.assertEqual(out["context_gate"], "GATED")
         finally:
             D.reset_request(tok)
-        stopped = D.apply(_resp(), {"state": state, "message": "стоп"})
+        stopped = D.apply(_gateable_resp(), {"state": state, "message": "стоп"})
         self.assertNotIn("context_gate", stopped)
         self.assertEqual(len(stopped["facts"]), 2)
 
@@ -198,7 +204,7 @@ class DutyNow(unittest.TestCase):
 
     def test_gate_hides_the_memory_block(self):
         state = {"miss": {"l2": 3}, "turn": 3, "urgent_turn": 0, "gate_kind": "l2"}
-        body = _resp()
+        body = _gateable_resp()
         body["ctx"] = {"events": ["old day"], "note": "never leak the vault"}
         body["recall"] = ["yesterday"]
         body["cube_picks"] = [{"id": "cube_x"}]

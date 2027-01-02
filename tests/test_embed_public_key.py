@@ -130,6 +130,8 @@ class PublicEmbedKeyTests(unittest.TestCase):
                 pass
 
         ns["_conn"] = lambda uid: Conn()
+        load_function("src/app/recall_later/queue.py", "drive_chain_from_request", ns)
+        load_function("src/app/recall_later/queue.py", "call_with_drive_chain", ns)
         submit = load_function("src/app/recall_later/queue.py", "submit", ns)
         spontaneous = types.ModuleType("app.spontaneous_recall")
         spontaneous.scrub = lambda s: s

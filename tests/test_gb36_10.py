@@ -555,6 +555,7 @@ class TestGb36C10(unittest.TestCase):
             raw = mcp_skv.turn(
                 message, session_id="c14-test", compact=True,
                 search_as=listed, associations=associations,
+                ctx_tag=out.get("ctx_tag") or "",
             )
             out = json.loads(raw)
             ctx = out.get("ctx") or {}

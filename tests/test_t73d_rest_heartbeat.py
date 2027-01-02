@@ -199,8 +199,13 @@ class TurnInnerWiring(unittest.TestCase):
         os.environ["SKV_TURN_PACK_DB"] = os.path.join(self.tmp, "tp.db")
         # board / profile.relevant / room already fail soft
         os.environ.pop("SKV_CONST_BIND", None)
+        from app import turn_layer as TL
+        TL._SKIP_STREAK.clear()
+        self._skip_store_patch = mock.patch("app.turn_layer._skip_store", return_value=None)
+        self._skip_store_patch.start()
 
     def tearDown(self):
+        self._skip_store_patch.stop()
         self._prof.stop()
         if self._old_tpdb is None:
             os.environ.pop("SKV_TURN_PACK_DB", None)
@@ -240,16 +245,31 @@ class TurnInnerWiring(unittest.TestCase):
         self.assertNotIn("constitution_manifest", r)
 
     def test_ack_const_and_const_ack_and_reset(self):
-        RT.turn("sk_x", "m1", "a1", session_id="sessA", search_as="-")
-        r2 = RT.turn("sk_x", "m2", "a2", session_id="sessA", search_as="-")
+        def two_step(msg, draft, **kw):
+            s1 = RT.turn("sk_x", msg, session_id=kw.get("session_id", "rest"), search_as="-")
+            return RT.turn(
+                "sk_x", msg, draft,
+                turn_nonce=s1.get("turn_nonce") or "",
+                ctx_tag=s1.get("ctx_tag") or "",
+                search_as="-",
+                **kw,
+            )
+        r1 = two_step("m1", "a1", session_id="sessA")
+        self.assertIn("constitution", r1)
+        r2 = two_step("m2", "a2", session_id="sessA")
+        self.assertIn("constitution", r2)
         self.assertNotIn("constitution_manifest", r2)
-        r3 = RT.turn("sk_x", "m3", "a3", session_id="sessA", context_reset=True, search_as="-")
-        self.assertIn("constitution_manifest", r3)
-        r4 = RT.turn("sk_x", "m4", "a4", session_id="sessA", const_ack=True, search_as="-")
+        m_before_reset = list(CB.metrics("t73d@test", 1, db=self.db).values())[0]["manifest_shown"]
+        r3 = two_step("m3", "a3", session_id="sessA", context_reset=True)
+        self.assertIn("constitution", r3)
+        m_after_reset = list(CB.metrics("t73d@test", 1, db=self.db).values())[0]["manifest_shown"]
+        self.assertEqual(m_after_reset, m_before_reset + 1)
+        r4 = two_step("m4", "a4", session_id="sessA", const_ack=True)
         self.assertFalse(r4["constitution"]["stale"])
-        r5 = RT.turn("sk_x", "m5", "a5", session_id="sessB", ack="const", search_as="-")
-        self.assertIn("constitution_manifest", r5)  # new session
+        r5 = two_step("m5", "a5", session_id="sessB", ack="const")
+        self.assertIn("constitution", r5)
         d = list(CB.metrics("t73d@test", 1, db=self.db).values())[0]
+        self.assertGreaterEqual(d["manifest_shown"], m_after_reset + 1)  # new session
         self.assertGreaterEqual(d["manifest_acked"], 1)
 
     def test_kill_switch_leaves_turn_working(self):
