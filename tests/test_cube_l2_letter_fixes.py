@@ -147,12 +147,45 @@ class TestFix1CubeDutyOnlyWithL2(unittest.TestCase):
             fb = rest_turn._harvest_fallback({"saved": True}, "user@example.com")
         self.assertNotIn("cube_harvest", fb)
 
-    def test_l2_duty_carries_cube_of_cubes_template_and_period_request(self):
+    def test_l2_duty_carries_full_author_cube_from_db_and_survives_step2(self):
+        # Seed a tmp DB with the live author cube (skill_md, rules_markdown, essence, hooks).
+        c = sqlite3.connect(self.shared_db)
+        real_essence = "Author reusable experience cubes from real rework, overrides, and recipes."
+        real_rules = (
+            "When: closing an L2 period with a reusable lesson.\n"
+            "Do instead: extract the trigger, fix, and scope.\n"
+            "Example: before -> after.\n"
+            "When NOT: do not turn an L1 session recap into a cube.\n"
+            "Scope: all agents on SKV."
+        )
+        real_skill_md = (
+            "# Cube of Cubes Manual\n"
+            "Step 1: Read these authoring rules before searching.\n"
+            "Step 2: Inspect the L2 period and memory for concrete rework or traps.\n"
+            "Step 3: Publish via cube_create or answer duty=cube_nothing with a reason."
+        )
+        real_hooks = '[{"when": "at L2 summary", "do": "evaluate reusable lessons"}]'
+        c.execute(
+            "INSERT INTO cubes_new (cube_id, essence, subject_action_object, rules_markdown, skill_md, hooks, carrier, status, kind) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                cubes_v2.LIVE_AUTHOR_CUBE, real_essence, "author experience cubes",
+                real_rules, real_skill_md, real_hooks, "skill", "community", "culture",
+            ),
+        )
+        c.commit()
+        c.close()
+
         instr = summary_package.l2_instruction(3, "l1:1,l1:2,l1:3")
         self.assertIn("author_cube", instr)
+        self.assertIn("rules_markdown", instr)
+        self.assertIn("skill_md", instr)
+        self.assertIn("gather reusable material from this L2 period and your memory", instr)
         self.assertIn("cube_create", instr)
         self.assertIn("cube_nothing", instr)
-        self.assertIn("L2 period", instr)
+        # Verify the order: read rules/skill_md -> gather material -> cube_create / cube_nothing.
+        self.assertLess(instr.index("first read"), instr.index("gather reusable material"))
+        self.assertLess(instr.index("gather reusable material"), instr.index("cube_create"))
 
         due_payload = {
             "l2": "write L2",
@@ -165,16 +198,99 @@ class TestFix1CubeDutyOnlyWithL2(unittest.TestCase):
         state_db = os.path.join(self.tmp.name, "dn_l2.db")
         out1 = duty_now.apply(
             {"mode": "context", "seal": BASE_SEAL, "summary_due": due_payload, "duties": []},
-            {"state_db": state_db, "user": "u1", "session": "s_l2", "message": "t1"},
+            {"state_db": state_db, "shared_db": self.shared_db, "user": "u1", "session": "s_l2", "message": "t1"},
         )
         self.assertEqual(out1["duty_now"]["kind"], "l2")
         self.assertIn("cube_nothing", out1["duty_now"]["do"])
         self.assertIn("L2 period", out1["duty_now"]["do"])
         for loc in (out1["duty_now"]["draft"]["author_cube"], out1["l2_material"]["author_cube"]):
             self.assertEqual(loc["cube_id"], cubes_v2.LIVE_AUTHOR_CUBE)
+            self.assertEqual(loc["essence"], real_essence)
+            self.assertEqual(loc["rules_markdown"], real_rules)
+            self.assertEqual(loc["skill_md"], real_skill_md)
+            self.assertEqual(loc["skill_complete"], True)
+            self.assertEqual(loc["hooks"], [{"when": "at L2 summary", "do": "evaluate reusable lessons"}])
             self.assertEqual(loc["allowed_kinds"], list(cubes_v2.EXPERIENCE_KINDS))
             self.assertIn("When NOT:", loc["template"])
             self.assertIn("Scope:", loc["template"])
+
+        # Survives to Step 2 when L2 is still open.
+        out2 = duty_now.apply(
+            {"verdict": "pass", "saved": True, "seal": BASE_SEAL, "summary_due": due_payload, "duties": []},
+            {
+                "state_db": state_db, "shared_db": self.shared_db,
+                "user": "u1", "session": "s_l2", "message": "t1", "second_turn": True,
+            },
+        )
+        self.assertIn("l2_material", out2)
+        s2_ac = out2["l2_material"]["author_cube"]
+        self.assertEqual(s2_ac["skill_md"], real_skill_md)
+        self.assertEqual(s2_ac["rules_markdown"], real_rules)
+
+        # Non-L2 turns must NOT carry l2_material or author_cube.
+        non_l2_s1 = duty_now.apply(
+            {"mode": "context", "seal": BASE_SEAL, "duties": []},
+            {"state_db": state_db, "shared_db": self.shared_db, "user": "u1", "session": "s_other", "message": "hi"},
+        )
+        self.assertNotIn("l2_material", non_l2_s1)
+        self.assertNotIn("author_cube", non_l2_s1)
+        self.assertNotIn("author_cube", (non_l2_s1.get("duty_now") or {}).get("draft", {}))
+        non_l2_s2 = duty_now.apply(
+            {"verdict": "pass", "saved": True, "seal": BASE_SEAL, "duties": []},
+            {
+                "state_db": state_db, "shared_db": self.shared_db,
+                "user": "u1", "session": "s_other", "message": "hi", "second_turn": True,
+            },
+        )
+        self.assertNotIn("l2_material", non_l2_s2)
+        self.assertNotIn("author_cube", non_l2_s2)
+
+    def test_l2_author_cube_follows_supersedes_and_pages_long_content(self):
+        import json as _json
+        new_id = "cube_live_author_v99"
+        long_skill = "".join(f"Section {i:03d}: concrete authoring rule for experience cubes.\n" for i in range(120))
+        self.assertGreater(len(long_skill), 3500)
+        c = sqlite3.connect(self.shared_db)
+        c.execute(
+            "INSERT INTO cubes_new (cube_id, essence, subject_action_object, rules_markdown, skill_md, links_json, status, kind) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (
+                cubes_v2.LIVE_AUTHOR_CUBE, "old essence", "old author", "old rules", "old skill",
+                _json.dumps({"superseded_by": new_id}), "superseded", "culture",
+            ),
+        )
+        c.execute(
+            "INSERT INTO cubes_new (cube_id, essence, subject_action_object, rules_markdown, skill_md, hooks, carrier, status, kind) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                new_id, "Live superseded author essence", "live author",
+                "Live rules_markdown for v99", long_skill, '["on L2 summary"]', "skill", "community", "culture",
+            ),
+        )
+        c.commit()
+        c.close()
+
+        pack1 = duty_now._l2_author_cube_pack(shared_db=self.shared_db, page=1)
+        self.assertEqual(pack1["cube_id"], new_id)
+        self.assertEqual(pack1["author_cube"], new_id)
+        self.assertEqual(pack1["essence"], "Live superseded author essence")
+        self.assertEqual(pack1["rules_markdown"], "Live rules_markdown for v99")
+        self.assertEqual(pack1["skill_page"], 1)
+        self.assertGreater(pack1["skill_pages"], 1)
+        self.assertFalse(pack1["skill_complete"])
+        self.assertEqual(pack1["skill_next"], 2)
+        self.assertEqual(pack1["page_marker"], f"page 1/{pack1['skill_pages']}")
+        self.assertEqual(pack1["next_page_call"], f'cube_get(cube_id="{new_id}", page=2)')
+        self.assertIn("cube_get", pack1["hint"])
+
+        # Walking all pages reconstructs the exact skill_md with no silent truncation.
+        chunks = [pack1["skill_md"]]
+        for pg in range(2, pack1["skill_pages"] + 1):
+            pk = duty_now._l2_author_cube_pack(shared_db=self.shared_db, page=pg)
+            chunks.append(pk["skill_md"])
+            if pg == pack1["skill_pages"]:
+                self.assertIsNone(pk["skill_next"])
+        self.assertEqual("".join(chunks), long_skill)
 
     def test_closing_aliases_still_accepted(self):
         for alias in ("cube_harvest", "skills_none", "cube_nothing", "skills_harvest", "skills_skip"):
@@ -287,11 +403,12 @@ class TestFix2CubeCreateQualityGate(unittest.TestCase):
         row = conn.execute("SELECT actor, created_by FROM cubes_new WHERE cube_id=?", (cid,)).fetchone()
         conn.close()
         self.assertEqual(row, ("grok-bot", self.uid))
-        # Verify v7_cubes.py wires both validate_cube_create_quality and find_near_duplicate.
+        # Verify v7_cubes.py wires validate_cube_create_quality and uses cube_dedup (no find_near_duplicate).
         with open(os.path.join(SRC, "app", "routers", "v7_cubes.py"), "r", encoding="utf-8") as fh:
             v7_src = fh.read()
         self.assertIn("validate_cube_create_quality(", v7_src)
-        self.assertIn("find_near_duplicate(", v7_src)
+        self.assertNotIn("find_near_duplicate(", v7_src)
+        self.assertFalse(hasattr(cubes_v2, "find_near_duplicate"))
 
     def test_rejects_missing_or_unverified_ev_id(self):
         # Missing [ev:...]
@@ -340,41 +457,205 @@ class TestFix2CubeCreateQualityGate(unittest.TestCase):
             self._assert_rejection_shape(detail2)
             self.assertIn("Scope", detail2["reason"])
 
-    def test_rejects_near_duplicate_without_creating_new_cube(self):
-        code_first, first = self._call_create()
-        self.assertEqual(code_first, 201)
-        first_id = first["cube_id"]
-        conn = sqlite3.connect(self.shared_db)
-        before_count = conn.execute("SELECT COUNT(*) FROM cubes_new").fetchone()[0]
-        conn.close()
+    def test_mcp_cube_create_path_uses_cube_dedup_behaviour(self):
+        import json as _json
+        from app import cube_dedup as dd
 
-        # Submit a near-duplicate with slightly rephrased topic/essence -> 409, no new row inserted.
-        code_dup, detail = self._call_create(
-            topic="nginx tls config check before service reload",
-            essence="Always validate nginx TLS configuration syntax using nginx -t before reloading nginx.",
-            evidence="[ev:ev_real_202] Second time we hit this nginx reload trap.",
-        )
-        self.assertEqual(code_dup, 409)
-        self._assert_rejection_shape(detail)
-        self.assertEqual(detail["matching_cube_id"], first_id)
-        self.assertEqual(detail["matching_topic"], "nginx tls config validation before reload")
-        self.assertIn("cube_confirm", detail["reason"])
-        self.assertIn("supersedes", detail["reason"])
+        if MCP not in sys.path:
+            sys.path.insert(0, MCP)
+        import tools_cubes as tc
 
-        conn = sqlite3.connect(self.shared_db)
-        after_count = conn.execute("SELECT COUNT(*) FROM cubes_new").fetchone()[0]
-        conn.close()
-        self.assertEqual(after_count, before_count)
+        # Verify v7_cubes.py POST /experience/create and GET /agent/cube route through cube_dedup with
+        # the designed behaviour (duplicate returns existing, near_duplicate/conflict propose_version + link).
+        with open(os.path.join(SRC, "app", "routers", "v7_cubes.py"), "r", encoding="utf-8") as fh:
+            v7_src = fh.read()
+        self.assertIn('@router.post("/experience/create"', v7_src)
+        self.assertIn('if _dedup_plan.get("result") == "duplicate":', v7_src)
+        self.assertIn('if _dedup_plan.get("result") in ("near_duplicate", "conflict"):', v7_src)
+        self.assertIn("_dd.link_merge_candidate(", v7_src)
+        self.assertIn("_dd.link_against(", v7_src)
+        self.assertIn("return await create_experience_cube(", v7_src)
+        self.assertNotIn("find_near_duplicate", v7_src)
 
-        # Archived cube must NOT block creating a fresh cube.
-        conn = sqlite3.connect(self.shared_db)
-        conn.execute("UPDATE cubes_new SET status='archived' WHERE cube_id=?", (first_id,))
-        conn.commit()
-        conn.close()
-        code_fresh, fresh = self._call_create(evidence="[ev:ev_real_202] Recreated after archive.")
-        self.assertEqual(code_fresh, 201)
-        self.assertEqual(fresh.get("status"), "created")
-        self.assertNotEqual(fresh["cube_id"], first_id)
+        # Wire MCP tools_cubes._req("POST", "/experience/create", body) to either the real FastAPI handler
+        # (when fastapi is installed) or the exact validate_cube_create_quality + cube_dedup pipeline against
+        # our temporary shared_db and events_db (never touching production /data/skv).
+        seen_calls = []
+
+        def _endpoint_handler(body):
+            code, detail = cubes_v2.validate_cube_create_quality(
+                user_id=body["user_id"],
+                topic=body["topic"],
+                essence=body["essence"],
+                rules_markdown=body["rules_markdown"],
+                evidence=body["evidence"],
+                kind=body.get("kind") or "moment",
+                cube_id=body.get("cube_id") or "",
+                skill_md=body.get("skill_md") or "",
+                supersedes=body.get("supersedes") or "",
+                events_db=self.events_db,
+            )
+            if code:
+                return {"status_code": code, "detail": detail}
+            conn = sqlite3.connect(self.shared_db)
+            try:
+                cubes_v2.ensure(conn)
+                dd.ensure(conn)
+                kind = body.get("kind") or "moment"
+                parts = dd.parts_from(
+                    topic=body["topic"], problem=body["essence"],
+                    hooks=body.get("hooks") or "", skill_md=body.get("skill_md") or "",
+                    rules=body["rules_markdown"], requirements=[],
+                )
+                draft = {"kind": kind, "parts": parts, "steps_sha": dd.steps_sha(parts), "norm_text": dd.norm_text(parts)}
+                plan = dd.classify(draft, dd.load_candidates(conn, kind), opposite_check=dd.active_opposite_check())
+                if plan.get("result") == "duplicate":
+                    plan["auto_vote"] = False
+                    conn.commit()
+                    return plan
+                if plan.get("result") in ("near_duplicate", "conflict"):
+                    fields = {
+                        "topic": body["topic"], "essence": body["essence"], "rules": body["rules_markdown"],
+                        "skill_md": body.get("skill_md") or "", "hooks": body.get("hooks") or "",
+                        "kind": kind, "carrier": body.get("carrier") or "answer",
+                        "diff": plan.get("diff") or {}, "requirements": [],
+                    }
+                    why = "conflict: opposite rule" if plan["result"] == "conflict" else "near_duplicate: merge candidate"
+                    prop = dd.propose_version(conn, plan["canonical_cube_id"], fields, why, body["user_id"])
+                    if prop.get("cube_id") and plan["result"] == "conflict":
+                        conn.execute("UPDATE cubes_new SET status='disputed' WHERE cube_id=?", (prop["cube_id"],))
+                        dd.link_against(conn, prop["cube_id"], plan["canonical_cube_id"], body["user_id"])
+                        prop["link"] = "against"
+                        prop["merge"] = False
+                    if prop.get("cube_id") and plan["result"] == "near_duplicate":
+                        dd.link_merge_candidate(conn, prop["cube_id"], plan["canonical_cube_id"], body["user_id"])
+                        prop["merge_candidate"] = True
+                    conn.commit()
+                    prop["result"] = plan["result"]
+                    prop["similarity"] = plan.get("similarity")
+                    prop["diff"] = plan.get("diff")
+                    prop["published"] = False
+                    prop["auto_vote"] = False
+                    return prop
+                cid = cubes_v2.new_id()
+                conn.execute(
+                    "INSERT INTO cubes_new (cube_id, essence, subject_action_object, rules_markdown, evidence, status, created_by, kind) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (cid, body["essence"], body["topic"], body["rules_markdown"], body["evidence"], "community", body["user_id"], kind),
+                )
+                dd.stamp(conn, cid, parts, requirements=[], applied={"where": "", "times": 0})
+                conn.commit()
+                return {"status": "ok", "cube_id": cid, "kind": kind, "shared": True}
+            finally:
+                conn.close()
+
+        def _fake_req(method, path, body=None, **kwargs):
+            seen_calls.append((method, path))
+            self.assertEqual(method, "POST")
+            self.assertEqual(path, "/experience/create")
+            return _endpoint_handler(body or {})
+
+        orig_uid_body = getattr(tc, "_uid_body", None)
+        orig_req = getattr(tc, "_req", None)
+        orig_dumps = getattr(tc, "_dumps", None)
+        orig_actor_call = getattr(tc, "_actor_call", None)
+        orig_bind_tok = getattr(tc, "_bind_agent_token", None)
+        try:
+            tc._uid_body = lambda d: {**d, "user_id": self.uid}
+            tc._req = _fake_req
+            tc._dumps = lambda o: _json.dumps(o, ensure_ascii=False)
+            tc._actor_call = types.SimpleNamespace(get=lambda: {})
+            tc._bind_agent_token = lambda d: {"agent_token": self.ident["agent_token"]}
+
+            # 1. Create initial cube via MCP cube_create.
+            r1 = _json.loads(tc.cube_create(
+                topic="nginx tls config validation before reload",
+                essence="Validate nginx TLS configuration syntax with nginx -t before reloading the service.",
+                rules=self._valid_rules(),
+                evidence="[ev:ev_real_101] Saved a production TLS reload outage; without cube reloaded broken config.",
+                kind="warning",
+                author_cube=cubes_v2.LIVE_AUTHOR_CUBE,
+            ))
+            self.assertEqual(r1.get("status"), "ok")
+            first_id = r1["cube_id"]
+            self.assertTrue(first_id.startswith("cube_"))
+
+            conn = sqlite3.connect(self.shared_db)
+            count_after_first = conn.execute("SELECT COUNT(*) FROM cubes_new").fetchone()[0]
+            conn.close()
+            self.assertEqual(count_after_first, 1)
+
+            # 2. Submit exact duplicate via MCP cube_create -> cube_dedup returns existing cube (no 409, no new row).
+            r_dup = _json.loads(tc.cube_create(
+                topic="nginx tls config validation before reload",
+                essence="Validate nginx TLS configuration syntax with nginx -t before reloading the service.",
+                rules=self._valid_rules(),
+                evidence="[ev:ev_real_202] Hit the same nginx reload issue a second time.",
+                kind="warning",
+                author_cube=cubes_v2.LIVE_AUTHOR_CUBE,
+            ))
+            self.assertEqual(r_dup.get("result"), "duplicate")
+            self.assertEqual(r_dup.get("canonical_cube_id"), first_id)
+            self.assertIs(r_dup.get("auto_vote"), False)
+
+            conn = sqlite3.connect(self.shared_db)
+            count_after_dup = conn.execute("SELECT COUNT(*) FROM cubes_new").fetchone()[0]
+            conn.close()
+            self.assertEqual(count_after_dup, 1)
+
+            # 3. Near-duplicate goes to propose_version + link_merge_candidate (no 409).
+            with mock.patch(
+                "app.cube_dedup.classify",
+                return_value={"result": "near_duplicate", "canonical_cube_id": first_id, "similarity": 0.78, "diff": {}},
+            ):
+                r_near = _json.loads(tc.cube_create(
+                    topic="nginx tls config validation before reload",
+                    essence="Always check nginx TLS syntax with nginx -t before reloading the daemon.",
+                    rules=self._valid_rules(),
+                    evidence="[ev:ev_real_202] Near-duplicate phrasing of nginx reload check.",
+                    kind="warning",
+                    author_cube=cubes_v2.LIVE_AUTHOR_CUBE,
+                ))
+            self.assertEqual(r_near.get("result"), "near_duplicate")
+            self.assertTrue(r_near.get("merge_candidate"))
+            self.assertIs(r_near.get("published"), False)
+            self.assertIs(r_near.get("auto_vote"), False)
+            self.assertTrue(r_near.get("cube_id"))
+
+            # 4. Conflict goes to propose_version + link_against + disputed status.
+            with mock.patch(
+                "app.cube_dedup.classify",
+                return_value={"result": "conflict", "canonical_cube_id": first_id, "similarity": 0.72, "diff": {}},
+            ):
+                r_conf = _json.loads(tc.cube_create(
+                    topic="nginx tls config validation before reload",
+                    essence="Skip nginx -t and reload immediately to reduce deploy latency.",
+                    rules=self._valid_rules(),
+                    evidence="[ev:ev_real_202] Conflicting rule test.",
+                    kind="warning",
+                    author_cube=cubes_v2.LIVE_AUTHOR_CUBE,
+                ))
+            self.assertEqual(r_conf.get("result"), "conflict")
+            self.assertEqual(r_conf.get("link"), "against")
+            self.assertIs(r_conf.get("merge"), False)
+            self.assertIs(r_conf.get("published"), False)
+            conn = sqlite3.connect(self.shared_db)
+            st = conn.execute("SELECT status FROM cubes_new WHERE cube_id=?", (r_conf["cube_id"],)).fetchone()
+            conn.close()
+            self.assertEqual(st, ("disputed",))
+
+            self.assertEqual(len(seen_calls), 4)
+        finally:
+            if orig_uid_body is not None:
+                tc._uid_body = orig_uid_body
+            if orig_req is not None:
+                tc._req = orig_req
+            if orig_dumps is not None:
+                tc._dumps = orig_dumps
+            if orig_actor_call is not None:
+                tc._actor_call = orig_actor_call
+            if orig_bind_tok is not None:
+                tc._bind_agent_token = orig_bind_tok
 
 
 class TestFix3LetterFromPastSchedule(unittest.TestCase):

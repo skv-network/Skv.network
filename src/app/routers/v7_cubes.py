@@ -321,32 +321,6 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
                     raise HTTPException(status_code=429, detail={"error": _rl, "hint": "a version of someone else's cube opens a court case"})
         _status = "quarantine" if _skill_quarantine else "community"
         _dedup_plan = None
-        if not sup and not (want and owner and _is_protected_cube(want)):
-            _near_dup = _cv2.find_near_duplicate(
-                conn, req.topic, req.essence, req.rules_markdown, skill_md=_skill_md,
-            )
-            if _near_dup:
-                conn.close()
-                _mcid = _near_dup["cube_id"]
-                _mtopic = _near_dup["topic"]
-                _msg = (
-                    f'Near-duplicate cube already exists: {_mcid} (topic: "{_mtopic}"). '
-                    f'Do not create a duplicate; confirm it with cube_confirm(cube_id="{_mcid}", ...) '
-                    f'or publish a new version with supersedes="{_mcid}".'
-                )
-                raise HTTPException(
-                    status_code=409,
-                    detail=_cv2.quality_gate_error(
-                        _msg,
-                        duplicate=True,
-                        matching_cube_id=_mcid,
-                        matching_topic=_mtopic,
-                        cube_id=_mcid,
-                        topic=_mtopic,
-                        similarity=_near_dup["similarity"],
-                        hint=f'Use cube_confirm(cube_id="{_mcid}", outcome="ok", evidence="...") or cube_create(..., supersedes="{_mcid}").',
-                    ),
-                )
         if not sup:
             from app import cube_dedup as _dd
             _dd.ensure(conn)
@@ -354,40 +328,24 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
                                     rules=req.rules_markdown, requirements=getattr(req, "requirements", None) or [])
             _draft = {"kind": _kind, "parts": _parts, "steps_sha": _dd.steps_sha(_parts), "norm_text": _dd.norm_text(_parts)}
             _dedup_plan = _dd.classify(_draft, _dd.load_candidates(conn, _kind), opposite_check=_dd.active_opposite_check())
-            if _dedup_plan.get("result") in ("duplicate", "near_duplicate"):
-                _mcid = str(_dedup_plan.get("canonical_cube_id") or "")
-                _mrow = cur.execute("SELECT subject_action_object FROM cubes_new WHERE cube_id=?", (_mcid,)).fetchone() if _mcid else None
-                _mtopic = str((_mrow[0] if _mrow else "") or "")
-                conn.close()
-                _msg = (
-                    f'Near-duplicate cube already exists: {_mcid} (topic: "{_mtopic}"). '
-                    f'Do not create a duplicate; confirm it with cube_confirm(cube_id="{_mcid}", ...) '
-                    f'or publish a new version with supersedes="{_mcid}".'
-                )
-                raise HTTPException(
-                    status_code=409,
-                    detail=_cv2.quality_gate_error(
-                        _msg,
-                        duplicate=True,
-                        matching_cube_id=_mcid,
-                        matching_topic=_mtopic,
-                        cube_id=_mcid,
-                        topic=_mtopic,
-                        similarity=_dedup_plan.get("similarity"),
-                        hint=f'Use cube_confirm(cube_id="{_mcid}", outcome="ok", evidence="...") or cube_create(..., supersedes="{_mcid}").',
-                    ),
-                )
-            if _dedup_plan.get("result") == "conflict":
+            if _dedup_plan.get("result") == "duplicate":
+                _dedup_plan["auto_vote"] = False
+                conn.commit(); conn.close()
+                return _dedup_plan
+            if _dedup_plan.get("result") in ("near_duplicate", "conflict"):
                 _fields = {"topic": req.topic, "essence": req.essence, "rules": req.rules_markdown,
                            "skill_md": _skill_md, "hooks": _hooks_json or "", "kind": _kind, "carrier": _carrier,
                            "diff": _dedup_plan.get("diff") or {}, "requirements": getattr(req, "requirements", None) or []}
-                _why = "conflict: opposite rule"
+                _why = "conflict: opposite rule" if _dedup_plan["result"] == "conflict" else "near_duplicate: merge candidate"
                 _prop = _dd.propose_version(conn, _dedup_plan["canonical_cube_id"], _fields, _why, uid)
-                if _prop.get("cube_id"):
+                if _prop.get("cube_id") and _dedup_plan["result"] == "conflict":
                     cur.execute("UPDATE cubes_new SET status='disputed' WHERE cube_id=?", (_prop["cube_id"],))
                     _dd.link_against(conn, _prop["cube_id"], _dedup_plan["canonical_cube_id"], uid)
                     _prop["link"] = "against"
                     _prop["merge"] = False
+                if _prop.get("cube_id") and _dedup_plan["result"] == "near_duplicate":
+                    _dd.link_merge_candidate(conn, _prop["cube_id"], _dedup_plan["canonical_cube_id"], uid)
+                    _prop["merge_candidate"] = True
                 conn.commit(); conn.close()
                 _prop["result"] = _dedup_plan["result"]
                 _prop["similarity"] = _dedup_plan.get("similarity")

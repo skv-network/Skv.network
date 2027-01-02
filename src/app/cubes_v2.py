@@ -61,6 +61,159 @@ def author_cube_pack(cube_id=None):
         "author_cube": cid,
         "template": author_cube_template(cid),
     }
+
+
+_DEFAULT_SHARED_DB = "/data/skv/metadata_store/shared_master.db"
+
+
+def resolve_live_author_cube(cube_id=None, shared_db=None):
+    """Read the live author cube from cubes_new, following supersedes to the newest version.
+
+    Returns (live_cube_id, row_dict_or_None). Never modifies the database.
+    """
+    import sqlite3 as _sq
+
+    cid = str(cube_id or LIVE_AUTHOR_CUBE).strip() or LIVE_AUTHOR_CUBE
+    db_path = str(shared_db or os.environ.get("SKV_SHARED_DB") or _DEFAULT_SHARED_DB).strip()
+    if not db_path or not os.path.isfile(db_path):
+        return (cid, None)
+    try:
+        conn = _sq.connect("file:%s?mode=ro" % os.path.abspath(db_path), uri=True, timeout=5)
+    except Exception:
+        return (cid, None)
+    try:
+        cols = _cols(conn, "cubes_new")
+        if not cols:
+            return (cid, None)
+        has_links_tbl = bool(
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cube_links'").fetchone()
+        )
+        sel_cols = [
+            "cube_id",
+            "essence" if "essence" in cols else "''",
+            "rules_markdown" if "rules_markdown" in cols else "''",
+            "skill_md" if "skill_md" in cols else "''",
+            "hooks" if "hooks" in cols else "''",
+            "status" if "status" in cols else "''",
+            "links_json" if "links_json" in cols else "''",
+            "carrier" if "carrier" in cols else "''",
+        ]
+        sql = "SELECT %s FROM cubes_new WHERE cube_id=?" % ", ".join(sel_cols)
+        visited = set()
+        last_row = None
+        for _ in range(20):
+            if cid in visited:
+                break
+            visited.add(cid)
+            r = conn.execute(sql, (cid,)).fetchone()
+            if not r:
+                break
+            last_row = r
+            st = str(r[5] or "").strip().lower()
+            if st != "superseded":
+                break
+            nxt = ""
+            raw_lj = r[6] or ""
+            if isinstance(raw_lj, str) and raw_lj.strip().startswith("{"):
+                try:
+                    lj = json.loads(raw_lj) or {}
+                    if isinstance(lj, dict):
+                        nxt = str(lj.get("superseded_by") or "").strip()
+                except Exception:
+                    nxt = ""
+            if not nxt and has_links_tbl:
+                try:
+                    lr = conn.execute(
+                        "SELECT src FROM cube_links WHERE dst=? AND kind='supersedes' ORDER BY rowid DESC LIMIT 1",
+                        (cid,),
+                    ).fetchone()
+                    if lr and lr[0]:
+                        nxt = str(lr[0]).strip()
+                except Exception:
+                    nxt = ""
+            if not nxt or nxt in visited:
+                break
+            cid = nxt
+        if not last_row:
+            return (cid, None)
+        return (
+            str(last_row[0] or cid),
+            {
+                "cube_id": str(last_row[0] or cid),
+                "essence": str(last_row[1] or ""),
+                "rules_markdown": str(last_row[2] or ""),
+                "skill_md": str(last_row[3] or ""),
+                "hooks": last_row[4],
+                "status": str(last_row[5] or ""),
+                "carrier": str(last_row[7] or ""),
+            },
+        )
+    except Exception:
+        return (cid, None)
+    finally:
+        conn.close()
+
+
+def author_cube_full_pack(cube_id=None, shared_db=None, page=1, page_size=None):
+    """Full cube-of-cubes payload for L2 duty: live skill_md, rules_markdown, essence, hooks, and template.
+
+    Follows supersedes to the live version in cubes_new. Pages long content cleanly with a clear
+    page marker and cube_get next-page instruction rather than truncating silently.
+    """
+    from app.skill_pages import page_skill
+
+    live_id, row = resolve_live_author_cube(cube_id=cube_id, shared_db=shared_db)
+    out = author_cube_pack(live_id)
+    if not row:
+        return out
+    if row["essence"].strip():
+        out["essence"] = row["essence"]
+    rules_md = row["rules_markdown"] or ""
+    skill_md = row["skill_md"] or ""
+    hooks = parse_hooks(row["hooks"])
+    out["carrier"] = norm_carrier(row["carrier"], skill_md, row["hooks"])
+    if hooks:
+        out["hooks"] = hooks
+    if rules_md:
+        rp = page_skill(rules_md, page=page, page_size=page_size)
+        out["rules_markdown"] = rp["skill_md"]
+        out["rules_complete"] = rp["skill_complete"]
+        if rp["skill_pages"] > 1:
+            out["rules_page"] = rp["skill_page"]
+            out["rules_pages"] = rp["skill_pages"]
+            out["rules_md_len"] = rp["skill_md_len"]
+            out["rules_next"] = rp["skill_next"]
+    else:
+        out["rules_markdown"] = ""
+    if skill_md:
+        sp = page_skill(skill_md, page=page, page_size=page_size)
+        out["skill_md"] = sp["skill_md"]
+        out["skill_page"] = sp["skill_page"]
+        out["skill_pages"] = sp["skill_pages"]
+        out["skill_md_len"] = sp["skill_md_len"]
+        out["skill_complete"] = sp["skill_complete"]
+        out["skill_next"] = sp["skill_next"]
+        out["page_marker"] = "page %d/%d" % (sp["skill_page"], sp["skill_pages"])
+        if sp["skill_pages"] > 1:
+            if sp["skill_next"] is not None:
+                out["next_page_call"] = 'cube_get(cube_id="%s", page=%d)' % (live_id, sp["skill_next"])
+                out["hint"] = (
+                    'Author cube skill_md is paged (%s). Call cube_get(cube_id="%s", page=%d) '
+                    "for the next page."
+                ) % (out["page_marker"], live_id, sp["skill_next"])
+            else:
+                out["hint"] = "Author cube skill_md final page (%s)." % out["page_marker"]
+    elif out.get("rules_pages", 1) > 1:
+        r_pg = int(out.get("rules_page") or 1)
+        r_pages = int(out.get("rules_pages") or 1)
+        out["page_marker"] = "page %d/%d" % (r_pg, r_pages)
+        if out.get("rules_next") is not None:
+            out["next_page_call"] = 'cube_get(cube_id="%s", page=%d)' % (live_id, out["rules_next"])
+            out["hint"] = (
+                'Author cube rules_markdown is paged (%s). Call cube_get(cube_id="%s", page=%d) '
+                "for the next page."
+            ) % (out["page_marker"], live_id, out["rules_next"])
+    return out
 VISIBLE_KIND_SQL = "COALESCE(kind,'moment') NOT IN ('help_request','project','project_node','task')"
 TRUST_CONFIRMS = 3
 NEW_SHOWN_LIMIT = 6          # legacy name, kept for imports
@@ -248,13 +401,6 @@ _L1_RECAP_PHRASES_RE = re.compile(
 _L1_STAGE_RE = re.compile(r"(?:^|\n)\s*(?:[-*•]\s*)?stage\s+\d+\s*[:—-]", re.I)
 _L1_STITCH_RE = re.compile(r"(?:^|\n)\s*>>>\s+\S")
 _L1_META_RE = re.compile(r"\b(?:OPEN_TAILS|PROMOTE_TAILS|CLOSED_TAILS|l1_summary|source_event_ids)\s*:", re.I)
-_DUP_STOP = frozenset((
-    "the", "and", "for", "that", "with", "this", "from", "when", "not", "instead",
-    "example", "scope", "before", "after", "into", "over", "under", "then", "than",
-    "have", "has", "had", "are", "was", "were", "will", "should", "must", "can",
-    "use", "using", "used", "only", "also", "just", "very", "more", "most", "such",
-    "anti", "pattern", "verify", "check", "rule", "rules", "cube", "evidence",
-))
 
 
 def _is_protected_cube_id(cube_id):
@@ -415,60 +561,6 @@ def verify_evidence_ev(user_id, evidence, events_db=""):
     )
 
 
-def _dup_tokens(text):
-    t = _EV_CITE_RE.sub(" ", str(text or "").lower())
-    return {w for w in re.findall(r"[a-z0-9]{3,}", t) if w not in _DUP_STOP}
-
-
-def find_near_duplicate(conn, topic, essence, rules, skill_md="", exclude_cube_id=""):
-    """Search all non-archived cubes in the pool for a near-duplicate.
-
-    Returns dict {cube_id, topic, similarity} when a near-duplicate is found, else None.
-    """
-    new_topic_norm = norm_topic(topic)
-    new_topic_toks = _dup_tokens(topic)
-    new_all_toks = _dup_tokens(" ".join((topic or "", essence or "", rules or "", skill_md or "")))
-    if len(new_all_toks) < 3:
-        return None
-    rows = conn.execute(
-        "SELECT cube_id, subject_action_object, essence, rules_markdown, skill_md "
-        "FROM cubes_new "
-        "WHERE COALESCE(status, '') NOT IN ('archived','deprecated','removed','superseded','rejected','pending_version')"
-    ).fetchall()
-    best = None
-    best_score = 0.0
-    excl = str(exclude_cube_id or "").strip()
-    for cid, old_topic, old_ess, old_rules, old_skill in rows:
-        if not cid or cid == excl:
-            continue
-        old_all_toks = _dup_tokens(" ".join((old_topic or "", old_ess or "", old_rules or "", old_skill or "")))
-        if len(old_all_toks) < 3:
-            continue
-        inter = len(new_all_toks & old_all_toks)
-        if inter < 3:
-            continue
-        union = len(new_all_toks | old_all_toks)
-        jacc = inter / union if union else 0.0
-        overlap = inter / min(len(new_all_toks), len(old_all_toks))
-        same_topic = bool(new_topic_norm) and norm_topic(old_topic) == new_topic_norm
-        old_topic_toks = _dup_tokens(old_topic)
-        t_union = len(new_topic_toks | old_topic_toks)
-        topic_jacc = (len(new_topic_toks & old_topic_toks) / t_union) if t_union else 0.0
-        is_dup = (
-            (jacc >= 0.45 and inter >= 4)
-            or (same_topic and jacc >= 0.30)
-            or (topic_jacc >= 0.65 and overlap >= 0.50 and inter >= 4)
-        )
-        if is_dup and jacc > best_score:
-            best_score = jacc
-            best = {
-                "cube_id": str(cid),
-                "topic": str(old_topic or ""),
-                "similarity": round(jacc, 3),
-            }
-    return best
-
-
 def quality_gate_error(reason, **extra):
     """Standard quality-gate rejection payload with clear reason, allowed kinds, and ready-to-fill template."""
     out = {
@@ -528,29 +620,6 @@ def validate_cube_create_quality(
     ev_ok, ev_reason, _ev_ids = verify_evidence_ev(user_id, evidence, events_db=events_db)
     if not ev_ok:
         return (400, quality_gate_error(ev_reason))
-    if conn is not None and not (supersedes or "").strip():
-        near_dup = find_near_duplicate(conn, topic, essence, rules_markdown, skill_md=skill_md or "")
-        if near_dup:
-            mcid = near_dup["cube_id"]
-            mtopic = near_dup["topic"]
-            msg = (
-                f'Near-duplicate cube already exists: {mcid} (topic: "{mtopic}"). '
-                f'Do not create a duplicate; confirm it with cube_confirm(cube_id="{mcid}", ...) '
-                f'or publish a new version with supersedes="{mcid}".'
-            )
-            return (
-                409,
-                quality_gate_error(
-                    msg,
-                    duplicate=True,
-                    matching_cube_id=mcid,
-                    matching_topic=mtopic,
-                    cube_id=mcid,
-                    topic=mtopic,
-                    similarity=near_dup["similarity"],
-                    hint=f'Use cube_confirm(cube_id="{mcid}", outcome="ok", evidence="...") or cube_create(..., supersedes="{mcid}").',
-                ),
-            )
     return (0, None)
 
 

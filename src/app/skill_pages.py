@@ -16,10 +16,16 @@ def _slice_len():
     return min(RAW_PAGE, worst)
 
 
-def page_skill(text, page=1):
+def page_skill(text, page=1, page_size=None):
     """One exact slice plus the fields a caller needs to walk the rest."""
     text = text or ""
-    size = _slice_len()
+    if page_size is not None:
+        try:
+            size = max(1, int(page_size))
+        except (TypeError, ValueError):
+            size = _slice_len()
+    else:
+        size = _slice_len()
     pages = 1 if not text else (len(text) + size - 1) // size
     try:
         page = int(page or 1)

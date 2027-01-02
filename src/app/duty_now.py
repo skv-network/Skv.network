@@ -535,9 +535,22 @@ def _how(level):
         return ["Copy every >>> mark verbatim.", "Send your own text in l2_edit or l1_summary."]
 
 
-def author_cube(explicit=""):
+def author_cube(explicit="", shared_db=""):
     if str(explicit or "").strip():
-        return str(explicit).strip()
+        cid = str(explicit).strip()
+        if shared_db:
+            try:
+                from app.cubes_v2 import resolve_live_author_cube
+                return resolve_live_author_cube(cid, shared_db=shared_db)[0]
+            except Exception:
+                return cid
+        return cid
+    if shared_db:
+        try:
+            from app.cubes_v2 import resolve_live_author_cube
+            return resolve_live_author_cube(None, shared_db=shared_db)[0]
+        except Exception:
+            return "cube_2e1639aa7e1e"
     try:
         from app.cube_harvest import CUBE_ID, latest_cube_id
         from app.t89_rules import AUTHOR_CUBE
@@ -625,16 +638,21 @@ def _l1_material(pkg):
     return out
 
 
-def _l2_author_cube_pack(explicit=""):
-    """Short cube-of-cubes + full ready-to-fill template attached to every L2 duty."""
+def _l2_author_cube_pack(explicit="", shared_db="", page=1, page_size=None):
+    """Full cube-of-cubes (skill_md, rules_markdown, essence, hooks, template) attached to every L2 duty."""
     try:
-        from app.cubes_v2 import author_cube_pack
-        return author_cube_pack(author_cube(explicit))
+        from app.cubes_v2 import author_cube_full_pack
+        return author_cube_full_pack(
+            author_cube(explicit, shared_db=shared_db),
+            shared_db=shared_db or None,
+            page=page,
+            page_size=page_size,
+        )
     except Exception:
         return None
 
 
-def _l2_material(due):
+def _l2_material(due, shared_db="", author=""):
     if not isinstance(due, dict):
         return None
     pkg = due.get("l2_package") if isinstance(due.get("l2_package"), dict) else None
@@ -656,13 +674,13 @@ def _l2_material(due):
         out["prev_l2"] = prev
     if prev_letter:
         out["letter"] = prev_letter
-    ac = _l2_author_cube_pack()
+    ac = _l2_author_cube_pack(author, shared_db=shared_db)
     if ac:
         out["author_cube"] = ac
     return out
 
 
-def publish_summary_material(resp, state, second_turn=False, skip_kind=""):
+def publish_summary_material(resp, state, second_turn=False, skip_kind="", shared_db="", author=""):
     """Copy the raw L1/L2 window onto the response on a delivery slot.
 
     l1_material / l2_material is the single canonical place for the raw turns,
@@ -685,7 +703,7 @@ def publish_summary_material(resp, state, second_turn=False, skip_kind=""):
         resp["l1_material"] = mat
     else:
         resp.pop("l1_material", None)
-    l2 = _l2_material(due) if skip_kind != "l2" else None
+    l2 = _l2_material(due, shared_db=shared_db, author=author) if skip_kind != "l2" else None
     if l2:
         resp["l2_material"] = l2
     else:
@@ -926,7 +944,7 @@ def pick(items, state):
     return chosen, max(0, len(items) - 1)
 
 
-def _render(item, state, queued, author=""):
+def _render(item, state, queued, author="", shared_db=""):
     kind = item.get("kind") or "other"
     pri = _PRIORITY["gate"] if item.get("gate_hit") else _PRIORITY.get(kind, 8)
     reminded = int((state.get("miss") or {}).get(kind) or 0)
@@ -969,7 +987,7 @@ def _render(item, state, queued, author=""):
             draft["source_l1_ids"] = list(item.get("source_event_ids") or [])
             draft["instruction"] = str(item.get("do") or "")
         if kind == "l2":
-            _l2_ac = _l2_author_cube_pack(author)
+            _l2_ac = _l2_author_cube_pack(author, shared_db=shared_db)
             if _l2_ac:
                 draft["author_cube"] = _l2_ac
     elif kind == "cube":
@@ -1736,7 +1754,10 @@ def apply(resp, ctx=None):
         _acc = str(result.get("kind") or "") if accepted else ""
         due_now = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
         _prev_backlog = state.get("l1_backlog_at")
-        publish_summary_material(resp, state, second_turn=True, skip_kind=_acc)
+        publish_summary_material(
+            resp, state, second_turn=True, skip_kind=_acc,
+            shared_db=ctx.get("shared_db") or "", author=ctx.get("author_cube") or "",
+        )
         if isinstance(resp.get("l1_material"), dict) and _l1_old_debt(due_now):
             state["l1_backlog_at"] = int(state.get("turn") or 0)
         _enforce_one_heavy(resp, state, ctx, _prev_backlog)
@@ -1790,7 +1811,8 @@ def apply(resp, ctx=None):
         )
     )
     author = ctx.get("author_cube") or ""
-    shown = _render(chosen, state, queued, author) if chosen else None
+    shared_db = ctx.get("shared_db") or ""
+    shown = _render(chosen, state, queued, author, shared_db=shared_db) if chosen else None
     if shown and not str(shown.get("do") or "").strip():
         shown = None
         chosen = None
@@ -1865,7 +1887,10 @@ def apply(resp, ctx=None):
         _hold_l1_raw(resp)
     _prev_backlog = state.get("l1_backlog_at")
     _acc = str(result.get("kind") or "") if accepted else ""
-    publish_summary_material(resp, state, second_turn=False, skip_kind=_acc)
+    publish_summary_material(
+        resp, state, second_turn=False, skip_kind=_acc,
+        shared_db=shared_db, author=author,
+    )
     _had_l1_mat_pre = isinstance(resp.get("l1_material"), dict)
     _had_l2_mat_pre = isinstance(resp.get("l2_material"), dict)
     if _l1_old_debt(due_now, shown) and (showing_l1 or _had_l1_mat_pre):
