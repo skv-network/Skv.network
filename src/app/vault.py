@@ -258,20 +258,22 @@ def _th(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_reveal(user_id, name, ttl_s=REVEAL_DEFAULT_S, require_login=False, ip=""):
+def create_reveal(user_id, name, ttl_s=REVEAL_DEFAULT_S, require_login=True, ip=""):
     name = check_name(name)
     ttl = max(30, min(int(ttl_s or REVEAL_DEFAULT_S), REVEAL_MAX_S))
+    # Enforce cabinet login unconditionally for all reveal links
+    require_login = True
     c = _db()
     try:
         if not c.execute("SELECT 1 FROM vault_secrets WHERE user_id=? AND name=?", (user_id, name)).fetchone():
             return None
         token = secrets.token_urlsafe(24)
-        c.execute("INSERT INTO vault_reveals (token_hash, user_id, name, expires_at, require_login) VALUES (?,?,?,datetime('now', ?),?)",
-                  (_th(token), user_id, name, f"+{ttl} seconds", 1 if require_login else 0))
+        c.execute("INSERT INTO vault_reveals (token_hash, user_id, name, expires_at, require_login) VALUES (?,?,?,datetime('now', ?),1)",
+                  (_th(token), user_id, name, f"+{ttl} seconds"))
         exp = c.execute("SELECT expires_at FROM vault_reveals WHERE token_hash=?", (_th(token),)).fetchone()[0]
-        log(user_id, name, "reveal_link", f"ttl={ttl}s login={bool(require_login)}", ip, True, c)
+        log(user_id, name, "reveal_link", f"ttl={ttl}s login=True", ip, True, c)
         c.commit()
-        return {"url": f"{PUBLIC_BASE}/s/{token}", "expires_at": exp + " UTC", "ttl_s": ttl, "single_open": True, "require_login": bool(require_login)}
+        return {"url": f"{PUBLIC_BASE}/s/{token}", "expires_at": exp + " UTC", "ttl_s": ttl, "single_open": True, "require_login": True}
     finally:
         c.close()
 
@@ -282,24 +284,26 @@ def _payload_cipher(token):
     return AESGCM(hashlib.sha256(b"skv-reveal-payload|" + token.encode()).digest())
 
 
-def create_transient_reveal(user_id, label, value, ttl_s=REVEAL_DEFAULT_S, require_login=False, ip=""):
+def create_transient_reveal(user_id, label, value, ttl_s=REVEAL_DEFAULT_S, require_login=True, ip=""):
     """One-time payload that is NOT stored in vault_secrets. Ciphertext is wiped after open or expiry.
     The payload is encrypted with a key derived from the token itself, so deleting the row makes it unrecoverable."""
     label = check_name(label)
     if not value or len(value) > 16384:
         raise ValueError("value: 1-16384 chars")
     ttl = max(30, min(int(ttl_s or REVEAL_DEFAULT_S), REVEAL_MAX_S))
+    # Enforce cabinet login unconditionally for all reveal links
+    require_login = True
     token = secrets.token_urlsafe(24)
     nonce = secrets.token_bytes(12)
     ct = _payload_cipher(token).encrypt(nonce, value.encode(), f"transient|{user_id}|{label}".encode())
     c = _db()
     try:
-        c.execute("INSERT INTO vault_reveals (token_hash, user_id, name, expires_at, require_login, payload_nonce, payload_ct) VALUES (?,?,?,datetime('now', ?),?,?,?)",
-                  (_th(token), user_id, label, f"+{ttl} seconds", 1 if require_login else 0, nonce, ct))
+        c.execute("INSERT INTO vault_reveals (token_hash, user_id, name, expires_at, require_login, payload_nonce, payload_ct) VALUES (?,?,?,datetime('now', ?),1,?,?)",
+                  (_th(token), user_id, label, f"+{ttl} seconds", nonce, ct))
         exp = c.execute("SELECT expires_at FROM vault_reveals WHERE token_hash=?", (_th(token),)).fetchone()[0]
-        log(user_id, label, "reveal_link", f"transient ttl={ttl}s", ip, True, c)
+        log(user_id, label, "reveal_link", f"transient ttl={ttl}s login=True", ip, True, c)
         c.commit()
-        return {"url": f"{PUBLIC_BASE}/s/{token}", "expires_at": exp + " UTC", "ttl_s": ttl, "single_open": True, "transient": True, "require_login": bool(require_login)}
+        return {"url": f"{PUBLIC_BASE}/s/{token}", "expires_at": exp + " UTC", "ttl_s": ttl, "single_open": True, "transient": True, "require_login": True}
     finally:
         c.close()
 
@@ -329,34 +333,52 @@ def purge_expired_reveals():
 def reveal_state(token):
     c = _db()
     try:
-        r = c.execute("SELECT user_id, name, expires_at > datetime('now'), opened_at, require_login FROM vault_reveals WHERE token_hash=?", (_th(token or ""),)).fetchone()
+        r = c.execute(
+            "SELECT user_id, name, expires_at > datetime('now'), opened_at, require_login, expires_at "
+            "FROM vault_reveals WHERE token_hash=?",
+            (_th(token or ""),),
+        ).fetchone()
     finally:
         c.close()
     if not r or r[3] or not r[2]:
         return None
-    return {"name": r[1], "require_login": bool(r[4])}
+    return {"user_id": r[0], "name": r[1], "require_login": True, "expires_at": (r[5] or "") + " UTC"}
 
 
-def open_reveal(token, email="", password="", ip=""):
-    """Consume the link (single open) and return (status, value)."""
+def open_reveal(token, session_user="", ip="", email="", password=""):
+    """Consume the link (single open) strictly for the authenticated cabinet owner.
+
+    Returns (status, value) where status is one of:
+      - 'ok'             : opened once, value returned
+      - 'login_required' : no valid cabinet session (token NOT consumed)
+      - 'forbidden'      : cabinet session belongs to a different user (token NOT consumed)
+      - 'gone'           : unknown, expired, or already opened
+    """
     th = _th(token or "")
     c = _db()
     try:
-        r = c.execute("SELECT user_id, name, require_login, fails FROM vault_reveals WHERE token_hash=? AND opened_at IS NULL AND expires_at > datetime('now')", (th,)).fetchone()
+        r = c.execute(
+            "SELECT user_id, name FROM vault_reveals "
+            "WHERE token_hash=? AND opened_at IS NULL AND expires_at > datetime('now')",
+            (th,),
+        ).fetchone()
         if not r:
             return "gone", None
-        uid, name, need_login, fails = r
-        if need_login:
-            from app.security import verify_password
-            row = c.execute("SELECT password_hash FROM users WHERE email=?", (uid,)).fetchone()
-            if (email or "").strip().lower() != uid.lower() or not row or not verify_password(password or "", row[0] or ""):
-                fails += 1
-                burned = fails >= REVEAL_MAX_FAILS
-                c.execute("UPDATE vault_reveals SET fails=?, opened_at=? WHERE token_hash=?", (fails, "burned" if burned else None, th))
-                log(uid, name, "reveal_login_fail", f"fails={fails}", ip, False, c)
-                c.commit()
-                return ("burned" if burned else "login"), None
-        n = c.execute("UPDATE vault_reveals SET opened_at=datetime('now'), ip_open=? WHERE token_hash=? AND opened_at IS NULL", ((ip or "")[:64], th)).rowcount
+        uid, name = r
+        sess = (session_user or "").strip()
+        if not sess:
+            log(uid, name, "reveal_unauth", "cabinet_session_required", ip, False, c)
+            c.commit()
+            return "login_required", None
+        if sess.lower() != (uid or "").strip().lower():
+            log(uid, name, "reveal_wrong_user", "owner_mismatch", ip, False, c)
+            c.commit()
+            return "forbidden", None
+        n = c.execute(
+            "UPDATE vault_reveals SET opened_at=datetime('now'), ip_open=? "
+            "WHERE token_hash=? AND opened_at IS NULL AND expires_at > datetime('now')",
+            ((ip or "")[:64], th),
+        ).rowcount
         if n != 1:
             return "gone", None
         pay = c.execute("SELECT payload_nonce, payload_ct FROM vault_reveals WHERE token_hash=?", (th,)).fetchone()
@@ -370,7 +392,7 @@ def open_reveal(token, email="", password="", ip=""):
             c.commit()
             return ("ok", v) if v is not None else ("gone", None)
         v = _get(c, uid, name)
-        log(uid, name, "reveal_open", "", ip, v is not None, c)
+        log(uid, name, "reveal_open", "cabinet_session", ip, v is not None, c)
         c.commit()
         return ("ok", v) if v is not None else ("gone", None)
     finally:
@@ -381,8 +403,10 @@ def open_reveal(token, email="", password="", ip=""):
 _AUTO = [
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), 0),
     ("skv_key", re.compile(r"\bsk_[A-Za-z0-9]{16,}\b"), 0),
+    ("skv_url_token", re.compile(r"\bskurl_[A-Za-z0-9]{16,}\b"), 0),
     ("polza_key", re.compile(r"\bpza_[A-Za-z0-9_\-]{8,}"), 0),
-    ("skv_internal_key", re.compile(r"\bskint_[A-Za-z0-9_\-]{8,}"), 0),
+    ("skv_internal_key", re.compile(r"\bskint_[A-Za-z0-9._\-]{8,}"), 0),
+    ("reveal_link", re.compile(r"(?i)https?://[^\s/]+/(?:s|v/setup)/([A-Za-z0-9_\-]{20,})"), 1),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}\b"), 0),
     ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"), 0),
     ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), 0),
@@ -390,7 +414,7 @@ _AUTO = [
     ("api_key", re.compile(r"\bsk-(?:proj-|or-v1-|ant-[a-z0-9]+-)?[A-Za-z0-9_\-]{20,}"), 0),
     ("resend_key", re.compile(r"\bre_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}\b"), 0),
     ("api_key", re.compile(r"\b(?:gsk|hf|pplx|glpat)[_-][A-Za-z0-9_\-]{20,}\b"), 0),
-    ("telegram_token", re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b"), 0),
+    ("telegram_token", re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_\-]{30,40}\b"), 0),
     ("xai_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b"), 0),
     ("google_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), 0),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"), 0),

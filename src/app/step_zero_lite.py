@@ -226,6 +226,17 @@ def build(uid, n_tail=4, an=700, budget=7300, chain_id=""):
         tz = _prof.get_tz(uid)
     except Exception:
         tz = "UTC"
+    accesses = {"count": 0, "version": "", "items": [], "omitted_count": 0, "text": ""}
+    try:
+        from app import access_registry as _ar
+        _ac = _ar.open_account(uid)
+        try:
+            accesses = _ar.render_compact(_ac, uid, max_rows=12, max_chars=900)
+        finally:
+            _ac.close()
+    except Exception:
+        pass
     return {"seal": last_seal(uid, chain_id=chain_id), "memory": mem, "profile": pb, "tz": tz,
+            "accesses": accesses,
             "items": [[e, (x or "")[:300]] for e, x in items]}
 

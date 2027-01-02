@@ -11,10 +11,22 @@ from app import vault
 router = APIRouter()
 
 
+def _reject_joint_project(request: Request) -> None:
+    try:
+        from app import joint_projects as _jp
+        if _jp.is_bound_project_request(request):
+            raise HTTPException(403, "Joint project keys cannot access personal Vault or Access Registry")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+
 def _uid(request: Request):
     uid = (request.query_params.get("user_id") or "").strip()
     if not uid or uid.startswith("guest_"):
         raise HTTPException(401, "API key required")
+    _reject_joint_project(request)
     return uid
 
 
@@ -66,18 +78,67 @@ def _key_kind(request: Request):
         return ""
 
 
+def _cabinet_session_user(request: Request) -> str:
+    """Resolve owner user_id ONLY from an active SKV Cabinet session key (kind='session').
+
+    Strictly rejects agent API keys, legacy keys, skurl_ tokens, and skint_ internal tokens.
+    """
+    h = request.headers
+    auth = (h.get("authorization") or "").strip()
+    if not auth.lower().startswith("bearer "):
+        return ""
+    tok = auth[7:].strip()
+    if not tok or tok.startswith(("skurl_", "skint_")):
+        return ""
+    try:
+        import sqlite3
+        from app.api_keys import hash_key
+        c = sqlite3.connect(vault.MASTER_DB, timeout=10)
+        try:
+            row = c.execute(
+                "SELECT user_id, kind FROM user_api_keys "
+                "WHERE api_key=? AND is_active=1 "
+                "AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1",
+                (hash_key(tok),),
+            ).fetchone()
+        finally:
+            c.close()
+        if not row or (row[1] or "") != "session":
+            return ""
+        return (row[0] or "").strip()
+    except Exception:
+        return ""
+
+
+def _refresh_const_ack(uid: str, ack: str) -> None:
+    if (ack or "").strip().lower() == "const":
+        try:
+            from app import const_bind as _cb
+            _cb.gate(uid, "vault_inject", ack="const")
+        except Exception:
+            pass
+
+
 class VaultName(BaseModel):
     name: str
     purpose: str = ""
     user_id: str = ""
 
 
+class VaultSetup(BaseModel):
+    name: str
+    service: str = ""
+    purpose: str = ""
+    kind: str = "secret"
+    allowed_domains: object = None
+    user_id: str = ""
+
 
 class VaultTransient(BaseModel):
     label: str
     value: str
     ttl_s: int = vault.REVEAL_DEFAULT_S
-    require_login: bool = False
+    require_login: bool = True
     user_id: str = ""
 
 
@@ -87,15 +148,41 @@ async def vault_reveal_transient(req: VaultTransient, request: Request):
     _need()
     uid = _uid(request)
     try:
-        r = vault.create_transient_reveal(uid, req.label, req.value, req.ttl_s, req.require_login, _ip(request))
+        r = vault.create_transient_reveal(uid, req.label, req.value, req.ttl_s, True, _ip(request))
     except ValueError as e:
         raise HTTPException(422, str(e))
     return r
 
+
+@router.post("/api/v7/vault/setup")
+async def vault_setup(req: VaultSetup, request: Request):
+    """Create a one-time Mode A /v/setup/<token> link for a standalone Vault secret (no HTTPS base_url required)."""
+    _need()
+    uid = _uid(request)
+    from app import connections
+    doms = req.allowed_domains
+    if isinstance(doms, str):
+        doms = [d.strip() for d in doms.split(",") if d.strip()]
+    elif not isinstance(doms, list):
+        doms = None
+    try:
+        return connections.create_vault_setup_token(
+            uid,
+            _chain_id(request),
+            name=req.name,
+            service=req.service,
+            purpose=req.purpose,
+            kind=req.kind,
+            allowed_domains=doms,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
 class VaultReveal(BaseModel):
     name: str
     ttl_s: int = vault.REVEAL_DEFAULT_S
-    require_login: bool = False
+    require_login: bool = True
     user_id: str = ""
 
 
@@ -126,6 +213,7 @@ class VaultInject(BaseModel):
     url: str
     body: str = ""
     headers: dict = {}
+    ack: str = ""
     user_id: str = ""
 
 
@@ -150,6 +238,7 @@ async def vault_inject(req: VaultInject, request: Request):
     """Agent path. Server substitutes the secret and sends the request. Returns status only, never the value."""
     _need()
     uid = _uid(request)
+    _refresh_const_ack(uid, req.ack)
     from app.vault_inject import inject, DomainNotAllowed
     try:
         return inject(uid, req.name, req.purpose, req.method, req.url, req.body, req.headers, _ip(request))
@@ -168,11 +257,11 @@ async def vault_use(req: VaultName, request: Request):
 
 @router.post("/api/v7/vault/reveal")
 async def vault_reveal(req: VaultReveal, request: Request):
-    """One-time link for a human: opens once, shows the value about 10 s, then wipes it. Default 5 min, max 60 min."""
+    """One-time link for the logged-in cabinet owner: opens once, shows ~10 s, then wipes. Default 5 min, max 60 min."""
     _need()
     uid = _uid(request)
     try:
-        r = vault.create_reveal(uid, req.name, req.ttl_s, req.require_login, _ip(request))
+        r = vault.create_reveal(uid, req.name, req.ttl_s, True, _ip(request))
     except ValueError as e:
         raise HTTPException(422, str(e))
     if not r:
@@ -212,27 +301,62 @@ _GONE = "<p>This link was already opened, has expired, or does not exist.</p><p 
 
 @router.get("/s/{token}", include_in_schema=False)
 async def reveal_page(token: str):
-    st = vault.reveal_state(token)
+    """Non-consuming one-time reveal shell. Never embeds secret value or name before cabinet owner auth."""
+    st = vault.reveal_state(token) if vault.available() else None
     if not st:
         body = _GONE
     else:
-        login = ("<p class='muted'>The owner asked for a login check.</p><input id='em' type='email' placeholder='email' autocomplete='username'>"
-                 "<input id='pw' type='password' placeholder='password' autocomplete='current-password'>") if st["require_login"] else ""
-        body = (f"<p>Secret: <b>{html.escape(st['name'])}</b></p><p class='muted'>It opens once. After you press the button it is shown for about 10 seconds and then wiped. "
-                "Make sure nobody is looking at your screen.</p>" + login +
-                "<button id='go'>Reveal</button><div id='out'></div>"
-                "<script>const go=document.getElementById('go'),out=document.getElementById('out');"
-                "go.onclick=async()=>{go.disabled=true;const em=document.getElementById('em'),pw=document.getElementById('pw');"
-                "const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:em?em.value:'',password:pw?pw.value:''})});"
-                "const d=await r.json().catch(()=>({status:'gone'}));"
-                "if(d.status==='login'){out.innerHTML='<p>Wrong login. Try again.</p>';go.disabled=false;return}"
-                "if(d.status!=='ok'){document.querySelector('.box').innerHTML=\"<h2>SKV one-time secret</h2>" + _GONE.replace('"', '\\"') + "\";return}"
-                "go.remove();if(em){em.remove();pw.remove()}const c=document.createElement('code');c.textContent=d.value;d.value='';"
-                "const b=document.createElement('button');b.textContent='Copy';b.onclick=()=>navigator.clipboard.writeText(c.textContent);"
-                "const t=document.createElement('p');t.className='muted';out.append(c,b,t);let n=10;"
-                "const tick=()=>{t.textContent='Wiped in '+n+' s';if(n--<=0){c.textContent='';out.innerHTML='<p>Wiped. This link is used up.</p>';return}setTimeout(tick,1000)};tick();"
-                "document.addEventListener('visibilitychange',()=>{if(document.hidden&&c.textContent){n=0}});};</script>")
+        body = (
+            "<div id='status'><p class='muted'>Checking your SKV Cabinet session...</p></div>"
+            "<div id='out'></div>"
+            "<script>(async()=>{"
+            "const box=document.querySelector('.box'),st=document.getElementById('status'),out=document.getElementById('out');"
+            "const tok=localStorage.getItem('skv_token')||'';"
+            "const loginUrl='/profile?next='+encodeURIComponent(location.pathname)+'#login';"
+            "const showLogin=()=>{st.innerHTML='<p>Sign in to your SKV Cabinet to view this one-time secret.</p>"
+            "<p class=\"muted\">Only the signed-in owner of this secret can open this link.</p>"
+            "<a href=\"'+loginUrl+'\" style=\"display:inline-block;background:#238636;color:#fff;text-decoration:none;border-radius:6px;padding:10px 16px;font-size:16px\">Sign in to SKV Cabinet</a>';};"
+            "if(!tok){showLogin();return;}"
+            "const sr=await fetch(location.pathname+'/state',{method:'POST',headers:{'Authorization':'Bearer '+tok}});"
+            "const sd=await sr.json().catch(()=>({status:'gone'}));"
+            "if(sd.status==='login_required'){showLogin();return;}"
+            "if(sd.status==='forbidden'){st.innerHTML='<p>This secret belongs to a different SKV account.</p><p class=\"muted\">Sign in as the owner in SKV Cabinet.</p><a href=\"'+loginUrl+'\" style=\"display:inline-block;background:#238636;color:#fff;text-decoration:none;border-radius:6px;padding:10px 16px;font-size:16px\">Switch account</a>';return;}"
+            "if(sd.status!=='ready'){box.innerHTML=\"<h2>SKV one-time secret</h2>" + _GONE.replace('"', '\\"') + "\";return;}"
+            "st.innerHTML='';const p=document.createElement('p');p.append('Secret: ');const b=document.createElement('b');b.textContent=sd.name||'';p.append(b);"
+            "const m=document.createElement('p');m.className='muted';m.textContent='It opens once. After you press Reveal it is shown for about 10 seconds and then wiped.';"
+            "const go=document.createElement('button');go.id='go';go.textContent='Reveal';st.append(p,m,go);"
+            "go.onclick=async()=>{go.disabled=true;"
+            "const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},body:'{}'});"
+            "const d=await r.json().catch(()=>({status:'gone'}));"
+            "if(d.status==='login_required'){showLogin();return;}"
+            "if(d.status==='forbidden'){st.innerHTML='<p>This secret belongs to a different SKV account.</p>';return;}"
+            "if(d.status!=='ok'){box.innerHTML=\"<h2>SKV one-time secret</h2>" + _GONE.replace('"', '\\"') + "\";return;}"
+            "go.remove();const c=document.createElement('code');c.textContent=d.value;d.value='';"
+            "const cp=document.createElement('button');cp.textContent='Copy';cp.onclick=()=>navigator.clipboard.writeText(c.textContent);"
+            "const t=document.createElement('p');t.className='muted';out.append(c,cp,t);let n=10;"
+            "const tick=()=>{t.textContent='Wiped in '+n+' s';if(n--<=0){c.textContent='';out.innerHTML='<p>Wiped. This link is used up.</p>';return}setTimeout(tick,1000)};tick();"
+            "document.addEventListener('visibilitychange',()=>{if(document.hidden&&c.textContent){n=0}});};"
+            "})();</script>"
+        )
     return HTMLResponse(_PAGE.replace("__BODY__", body), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow"})
+
+
+@router.post("/s/{token}/state", include_in_schema=False)
+async def reveal_state_check(token: str, request: Request):
+    """Non-consuming preflight check verifying the logged-in SKV Cabinet owner session."""
+    hdrs = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    if not vault.available():
+        return JSONResponse({"status": "gone"}, status_code=410, headers=hdrs)
+    st = vault.reveal_state(token)
+    if not st:
+        return JSONResponse({"status": "gone"}, status_code=410, headers=hdrs)
+    sess_uid = _cabinet_session_user(request)
+    if not sess_uid:
+        return JSONResponse({"status": "login_required"}, status_code=401, headers=hdrs)
+    if sess_uid.strip().lower() != (st["user_id"] or "").strip().lower():
+        vault.log(st["user_id"], st["name"], "reveal_wrong_user", "state_check", _ip(request), False)
+        return JSONResponse({"status": "forbidden"}, status_code=403, headers=hdrs)
+    return JSONResponse({"status": "ready", "name": st["name"], "expires_at": st["expires_at"]}, status_code=200, headers=hdrs)
 
 
 class RevealOpen(BaseModel):
@@ -241,14 +365,19 @@ class RevealOpen(BaseModel):
 
 
 @router.post("/s/{token}", include_in_schema=False)
-async def reveal_open(token: str, req: RevealOpen, request: Request):
+async def reveal_open(token: str, request: Request, req: RevealOpen | None = None):
+    hdrs = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
     if not vault.available():
-        return JSONResponse({"status": "gone"}, headers={"Cache-Control": "no-store"})
-    st, val = vault.open_reveal(token, req.email, req.password, _ip(request))
-    body = {"status": st}
+        return JSONResponse({"status": "gone"}, status_code=410, headers=hdrs)
+    sess_uid = _cabinet_session_user(request)
+    st, val = vault.open_reveal(token, session_user=sess_uid, ip=_ip(request))
     if st == "ok":
-        body["value"] = val
-    return JSONResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        return JSONResponse({"status": "ok", "value": val}, status_code=200, headers=hdrs)
+    if st == "login_required":
+        return JSONResponse({"status": "login_required"}, status_code=401, headers=hdrs)
+    if st == "forbidden":
+        return JSONResponse({"status": "forbidden"}, status_code=403, headers=hdrs)
+    return JSONResponse({"status": "gone"}, status_code=410, headers=hdrs)
 
 
 # ─── T179: Chat-first service connections & Mode A /v/setup/{token} ──────────
@@ -301,6 +430,7 @@ class ConnectionCall(BaseModel):
     method: str = ""
     body: str = ""
     headers: dict = {}
+    ack: str = ""
     user_id: str = ""
 
 
@@ -354,10 +484,12 @@ async def connections_register(req: ConnectionRegister, request: Request):
 async def connections_call(req: ConnectionCall, request: Request):
     """Call a registered service connection with server-side auth injection."""
     _need()
+    uid = _uid(request)
+    _refresh_const_ack(uid, req.ack)
     from app.vault_inject import inject_connection, DomainNotAllowed
     try:
         return inject_connection(
-            _uid(request),
+            uid,
             _chain_id(request),
             req.conn_id,
             req.purpose,
@@ -428,10 +560,16 @@ async def connection_setup_page(token: str):
             "<input id='un' type='text' placeholder='Username' autocomplete='username'>"
             if info["auth_type"] == "basic" else ""
         )
-        body = (
-            f"<p>Connect <b>{html.escape(info['service'])}</b> (<code>{html.escape(info['conn_id'])}</code>)</p>"
+        label_id = info["conn_id"] or info["vault_name"]
+        host_line = (
             f"<p class='muted'>Pinned host: <b>{html.escape(info['host'])}</b> · Auth: {html.escape(info['auth_type'])}</p>"
-            "<p class='muted'>Your secret is encrypted directly into SKV Vault and pinned to this host only. The chat agent never sees it.</p>"
+            if info.get("host")
+            else f"<p class='muted'>Vault secret: <b>[vault:{html.escape(info['vault_name'])}]</b> · Kind: {html.escape(info['auth_type'])}</p>"
+        )
+        body = (
+            f"<p>Save secret for <b>{html.escape(info['service'])}</b> (<code>{html.escape(label_id)}</code>)</p>"
+            + host_line
+            + "<p class='muted'>Your secret is encrypted directly into SKV Vault. The chat agent never sees it.</p>"
             + user_field
             + "<input id='sv' type='password' placeholder='API key or password' autocomplete='new-password'>"
             "<button id='save'>Save to Vault</button><div id='out'></div>"
@@ -440,8 +578,8 @@ async def connection_setup_page(token: str):
             "const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},"
             "body:JSON.stringify({secret_value:sv?sv.value:'',username:un?un.value:''})});"
             "const d=await r.json().catch(()=>({ok:false,detail:'Request failed'}));"
-            "if(r.ok&&d.ok){document.querySelector('.box').innerHTML='<h2>Connection active</h2>"
-            "<p>Secret saved to SKV Vault and pinned to <b>'+d.host+'</b>. You can close this tab and return to chat.</p>';return}"
+            "if(r.ok&&d.ok){document.querySelector('.box').innerHTML='<h2>Saved to SKV Vault</h2>"
+            "<p>Secret encrypted in SKV Vault as <b>'+(d.vault_ref||'')+'</b>. You can close this tab and return to chat.</p>';return}"
             "out.innerHTML='<p>'+(d.detail||'Could not save secret')+'</p>';btn.disabled=false;};</script>"
         )
     return HTMLResponse(

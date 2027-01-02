@@ -34,15 +34,19 @@ class RegistryTests(unittest.TestCase):
         a = _add(self.conn, "owner-a", "line-1", service="mail")
         b = _add(self.conn, "owner-a", "line-2", service="git", purpose="push release tags", locator=LOC2)
         c = _add(self.conn, "owner-b", "line-1", service="mail")
-        self.assertEqual([r["access_id"] for r in ar.list_line(self.conn, "owner-a", "line-1")], [a["access_id"]])
-        self.assertEqual([r["access_id"] for r in ar.list_line(self.conn, "owner-a", "line-2")], [b["access_id"]])
+        # Shared across memory lines of the same owner, strictly isolated across owners
+        self.assertEqual(sorted(r["access_id"] for r in ar.list_line(self.conn, "owner-a", "line-1")), sorted([a["access_id"], b["access_id"]]))
+        self.assertEqual(sorted(r["access_id"] for r in ar.list_line(self.conn, "owner-a", "line-2")), sorted([a["access_id"], b["access_id"]]))
+        self.assertEqual(sorted(r["access_id"] for r in ar.list_line(self.conn, "owner-a", "")), sorted([a["access_id"], b["access_id"]]))
         self.assertEqual([r["access_id"] for r in ar.list_line(self.conn, "owner-b", "line-1")], [c["access_id"]])
-        self.assertEqual(ar.list_line(self.conn, "owner-a", ""), [])
         self.assertEqual(ar.list_line(self.conn, "", "line-1"), [])
         with self.assertRaises(KeyError):
             ar.get(self.conn, "owner-b", "line-1", a["access_id"])
         with self.assertRaises(KeyError):
-            ar.check(self.conn, "owner-a", "line-2", a["access_id"], "ok", "seen it work")
+            ar.check(self.conn, "owner-b", "line-1", a["access_id"], "ok", "seen it work")
+        # Another line of the SAME owner can check and update the shared row
+        checked = ar.check(self.conn, "owner-a", "line-2", a["access_id"], "ok", "verified on line 2")
+        self.assertEqual(checked["status"], "ok")
 
     def test_rejects_secrets_and_personal_data(self):
         samples = [
@@ -191,8 +195,10 @@ class BoardSurvivalTests(unittest.TestCase):
         self.assertIn(LOC, text)
         self.assertIn(row["purpose"], text)
         other = board.render(self.uid, tokens=10, chain_id="line-2")
-        self.assertIn("ABSENT", other)
-        self.assertNotIn(row["access_id"], other)
+        self.assertIn(row["access_id"], other)
+        other_user = board.render("other@example.com", tokens=10, chain_id="line-1")
+        self.assertIn("ABSENT", other_user)
+        self.assertNotIn(row["access_id"], other_user)
         quiet = board.render(self.uid, tokens=10)
         self.assertNotIn(row["access_id"], quiet)
 
@@ -206,7 +212,7 @@ class BoardSurvivalTests(unittest.TestCase):
                     purpose="purpose %02d for the office tool" % n, locator="[vault:box%02d]" % n,
                 ))
             _add(conn, "someone-else", "line-1", service="hidden", purpose="not this owner", locator="[vault:hidden]")
-            _add(conn, self.uid, "line-9", service="other", purpose="other memory line", locator="[conn:other_line]")
+            rows.append(_add(conn, self.uid, "line-9", service="other", purpose="other memory line", locator="[conn:other_line]"))
         finally:
             conn.close()
         ids = [r["access_id"] for r in rows]
@@ -231,9 +237,12 @@ class BoardSurvivalTests(unittest.TestCase):
             board_part = sb.build_part(self.uid, "board", 1, "line-1")
         finally:
             sb.PART_PAGE_CHARS = old_page
-        missing = sb.build_part(self.uid, "accesses", 1, "")
-        self.assertIn("ABSENT", missing["text"])
-        self.assertEqual(missing["accesses"]["records"], [])
+        # Session / empty chain_id still sees owner's shared rows; another user sees ABSENT
+        session_part = sb.build_part(self.uid, "accesses", 1, "")
+        self.assertGreater(len(session_part["accesses"]["records"]), 0)
+        other_part = sb.build_part("someone-else@example.com", "accesses", 1, "line-1")
+        self.assertIn("ABSENT", other_part["text"])
+        self.assertEqual(other_part["accesses"]["records"], [])
         self.assertEqual(sorted(board_part["accesses"]["ids"]), sorted(ids))
         compact = sb.build_compact(self.uid, chain_id="line-1")
         self.assertEqual(
@@ -241,9 +250,11 @@ class BoardSurvivalTests(unittest.TestCase):
             sorted(ids),
         )
         self.assertNotIn("hidden", compact["accesses"]["text"])
-        empty_line = sb.build_compact(self.uid, chain_id="line-2")
-        self.assertEqual(empty_line["accesses"]["absent"], "empty")
-        self.assertIn("ABSENT", empty_line["accesses"]["text"])
+        line2_compact = sb.build_compact(self.uid, chain_id="line-2")
+        self.assertEqual(
+            sorted(r["access_id"] for r in line2_compact["accesses"]["records"]),
+            sorted(ids),
+        )
         old_cfg = sb._cfg
         sb._cfg = lambda: {
             "enabled": True,

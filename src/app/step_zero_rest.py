@@ -88,6 +88,21 @@ def build_pages(user_id, user_db="", shared_db="", chain_id=""):
     )
     try:
         pack = load_pack(user_id, user_db or "", shared_db or "", chain_id=chain_id or "")
+        if "service_accesses" not in pack or not pack.get("service_accesses"):
+            try:
+                import sqlite3
+                from app import access_registry as _ar
+                if user_db:
+                    _uconn = sqlite3.connect(user_db, timeout=10)
+                    _ar.ensure(_uconn)
+                else:
+                    _uconn = _ar.open_account(user_id)
+                try:
+                    pack["service_accesses"] = _ar.pack_records(_uconn, user_id)
+                finally:
+                    _uconn.close()
+            except Exception:
+                pass
         doc = render_document(pack)
         leaks = leak_names(doc)
         if leaks:

@@ -49,6 +49,10 @@ def check(root=None):
     missing = sorted(shared - set(SHORT))
     if missing:
         errors.append("SHORT missing %s" % missing)
+    src_scrub = (root / "src" / "app" / "secret_scrub.py").read_bytes()
+    mcp_scrub = (root / "mcp" / "secret_scrub.py").read_bytes()
+    if src_scrub != mcp_scrub:
+        errors.append("secret_scrub.py drift between src/app/secret_scrub.py and mcp/secret_scrub.py")
     return errors
 
 

@@ -341,6 +341,11 @@ def gate_needed(tool, kwargs, probe=None):
     if tool == "cube_create":
         return bool(k.get("cube_publish", True))
     if tool == "vault_inject":
+        act = str(k.get("action") or "call").strip().lower()
+        if act in ("list", "vault_list", "access_list", "access_add", "access_check", "reveal"):
+            return False
+        if act in ("store", "setup", "register") and not str(k.get("secret_value") or "").strip():
+            return False
         # Reads do not need ack=const. Drafts and sends stay gated.
         return _vault_path(k.get("path")) not in _READ_PATHS
     if tool in ("joint_project", "joint"):

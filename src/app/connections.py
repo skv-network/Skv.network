@@ -150,34 +150,53 @@ def _sync_layers(owner_id: str, chain_id: str, conn_row: dict) -> None:
     """Best-effort sync of non-secret metadata to access_registry (never raises)."""
     try:
         from app import access_registry as ar
-        ar.add_entry(
-            owner_id=owner_id,
-            chain_id=chain_id,
-            service=conn_row["service"],
-            purpose=conn_row.get("purpose") or f"{conn_row['protocol']} API connection",
-            locator=f"[conn:{conn_row['conn_id']}]",
-            status=conn_row["status"],
-        )
+        conn = ar.open_account(owner_id)
+        try:
+            row = ar.add(
+                conn,
+                owner_id,
+                chain_id or "account",
+                service=conn_row["service"],
+                purpose=conn_row.get("purpose") or f"{conn_row.get('protocol', 'rest')} API connection",
+                locator=f"[conn:{conn_row['conn_id']}]",
+                scope=conn_row.get("host") or "",
+                basis=f"connection status={conn_row.get('status', 'pending_secret')}",
+            )
+            if conn_row.get("status") == "active":
+                ar.check(conn, owner_id, chain_id or "account", row["access_id"], "ok", "secret saved in Vault")
+        finally:
+            conn.close()
     except Exception:
         pass
 
 
-def list_connections(owner_id: str, chain_id: str) -> list[dict]:
+def list_connections(owner_id: str, chain_id: str = "") -> list[dict]:
+    """List all connections belonging to owner_id across all memory lines (deduplicated by conn_id)."""
     c = vault._db()
     try:
         _ensure_schema(c)
         rows = c.execute(
             "SELECT owner_id, chain_id, conn_id, service, protocol, base_url, host, auth_type, "
             "auth_field, vault_ref, purpose, endpoints_json, status, created_at, updated_at "
-            "FROM service_connections WHERE owner_id=? AND chain_id=? ORDER BY conn_id",
+            "FROM service_connections WHERE owner_id=? "
+            "ORDER BY conn_id, (chain_id = ?) DESC, updated_at DESC",
             (owner_id, chain_id or ""),
         ).fetchall()
     finally:
         c.close()
-    return [_row_to_dict(r) for r in rows]
+    seen: set[str] = set()
+    out: list[dict] = []
+    for r in rows:
+        cid = r[2]
+        if cid in seen:
+            continue
+        seen.add(cid)
+        out.append(_row_to_dict(r))
+    return out
 
 
 def get_connection(owner_id: str, chain_id: str, conn_id: str) -> dict | None:
+    """Resolve a connection by owner_id and conn_id (shared across all memory lines of the owner)."""
     cid = check_conn_id(conn_id)
     c = vault._db()
     try:
@@ -185,8 +204,9 @@ def get_connection(owner_id: str, chain_id: str, conn_id: str) -> dict | None:
         row = c.execute(
             "SELECT owner_id, chain_id, conn_id, service, protocol, base_url, host, auth_type, "
             "auth_field, vault_ref, purpose, endpoints_json, status, created_at, updated_at "
-            "FROM service_connections WHERE owner_id=? AND chain_id=? AND conn_id=?",
-            (owner_id, chain_id or "", cid),
+            "FROM service_connections WHERE owner_id=? AND conn_id=? "
+            "ORDER BY (chain_id = ?) DESC, updated_at DESC LIMIT 1",
+            (owner_id, cid, chain_id or ""),
         ).fetchone()
     finally:
         c.close()
@@ -197,24 +217,26 @@ def disable_connection(owner_id: str, chain_id: str, conn_id: str) -> dict:
     cid = check_conn_id(conn_id)
     row = get_connection(owner_id, chain_id, cid)
     if not row:
-        raise KeyError(f"Connection '{cid}' not found on this memory line")
+        raise KeyError(f"Connection '{cid}' not found")
     if row.get("protocol") == "telegram":
         from app import telegram_worker
-        res = telegram_worker.revoke_telegram_connection(owner_id, chain_id or "", cid, actor="disable_connection")
+        res = telegram_worker.revoke_telegram_connection(
+            owner_id, row.get("chain_id") or chain_id or "", cid, actor="disable_connection"
+        )
         return {"ok": True, "connection": cid, "status": "disabled", "revoked": True, "logged_out": res.get("logged_out", False)}
     c = vault._db()
     try:
         _ensure_schema(c)
         n = c.execute(
             "UPDATE service_connections SET status='disabled', updated_at=CURRENT_TIMESTAMP "
-            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
-            (owner_id, chain_id or "", cid),
+            "WHERE owner_id=? AND conn_id=?",
+            (owner_id, cid),
         ).rowcount
         c.commit()
     finally:
         c.close()
     if not n:
-        raise KeyError(f"Connection '{cid}' not found on this memory line")
+        raise KeyError(f"Connection '{cid}' not found")
     return {"ok": True, "connection": cid, "status": "disabled"}
 
 
@@ -396,8 +418,70 @@ def peek_setup_token(token: str) -> dict | None:
     }
 
 
+def create_vault_setup_token(
+    owner_id: str,
+    chain_id: str = "",
+    *,
+    name: str,
+    service: str = "",
+    purpose: str = "",
+    kind: str = "secret",
+    allowed_domains: list[str] | None = None,
+) -> dict:
+    """Create a one-time Mode A /v/setup/<token> link for a standalone Vault secret (no HTTPS base_url required)."""
+    vname = vault.check_name(name)
+    svc = (service or vname).strip()[:80]
+    purp = (purpose or "").strip()[:200] or f"{svc} secret"
+    knd = (kind or "secret").strip()[:32] or "secret"
+    doms = vault.normalize_domains(allowed_domains) if allowed_domains else []
+    host = ",".join(doms)
+    token = secrets.token_urlsafe(24)
+    exp = int(time.time()) + SETUP_TTL_S
+    c = vault._db()
+    try:
+        _ensure_schema(c)
+        c.execute(
+            "INSERT INTO connection_setup_tokens "
+            "(token_hash, owner_id, chain_id, conn_id, vault_name, host, service, auth_type, expires_at, used) "
+            "VALUES (?,?,?,?,?,?,?,?,?,0)",
+            (_th(token), owner_id, chain_id or "account", "", vname, host, svc, knd, exp),
+        )
+        c.commit()
+    finally:
+        c.close()
+    # Best-effort register unchecked row in access_registry
+    try:
+        from app import access_registry as ar
+        conn = ar.open_account(owner_id)
+        try:
+            ar.add(
+                conn,
+                owner_id,
+                chain_id or "account",
+                service=svc,
+                purpose=purp,
+                locator=f"[vault:{vname}]",
+                scope=host[:120],
+                basis="setup link created",
+            )
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "name": vname,
+        "service": svc,
+        "vault_ref": f"[vault:{vname}]",
+        "status": "pending_secret",
+        "setup_url": f"{PUBLIC_BASE}/v/setup/{token}",
+        "expires_in_s": SETUP_TTL_S,
+        "next": "Open setup_url in your browser to save the secret directly to SKV Vault (the agent never sees it).",
+    }
+
+
 def complete_setup_token(token: str, secret_value: str, username: str = "", ip: str = "") -> dict:
-    """Consume Mode A one-time token: store secret in Vault, pin allowed_domains=[host], activate connection."""
+    """Consume Mode A one-time token: store secret in Vault, activate connection (if any), and sync access_registry."""
     info = peek_setup_token(token)
     if not info:
         raise ValueError("Setup link is invalid, expired, or already used.")
@@ -421,32 +505,74 @@ def complete_setup_token(token: str, secret_value: str, username: str = "", ip: 
     if not n:
         raise ValueError("Setup link was already used or expired.")
 
-    # Store encrypted secret in Vault and pin strictly to [host]
+    if info["conn_id"]:
+        # Service connection flow: pin strictly to [host]
+        vault.put(
+            info["owner_id"],
+            info["vault_name"],
+            val,
+            kind=info["auth_type"],
+            note=f"conn:{info['conn_id']} ({info['service']})",
+            ip=ip,
+            allowed_domains=[info["host"]],
+        )
+        c = vault._db()
+        try:
+            _ensure_schema(c)
+            c.execute(
+                "UPDATE service_connections SET status='active', updated_at=CURRENT_TIMESTAMP "
+                "WHERE owner_id=? AND chain_id=? AND conn_id=?",
+                (info["owner_id"], info["chain_id"], info["conn_id"]),
+            )
+            c.commit()
+        finally:
+            c.close()
+        row = get_connection(info["owner_id"], info["chain_id"], info["conn_id"])
+        if row:
+            _sync_layers(info["owner_id"], info["chain_id"], row)
+        return {
+            "ok": True,
+            "connection": info["conn_id"],
+            "service": info["service"],
+            "host": info["host"],
+            "vault_ref": f"[vault:{info['vault_name']}]",
+            "status": "active",
+        }
+
+    # Standalone Vault secret flow (no service_connection row)
+    doms = [d for d in (info["host"] or "").split(",") if d] or None
     vault.put(
         info["owner_id"],
         info["vault_name"],
         val,
-        kind=info["auth_type"],
-        note=f"conn:{info['conn_id']} ({info['service']})",
+        kind=info["auth_type"] or "secret",
+        note=f"standalone:{info['service']}",
         ip=ip,
-        allowed_domains=[info["host"]],
+        allowed_domains=doms,
     )
-
-    c = vault._db()
     try:
-        _ensure_schema(c)
-        c.execute(
-            "UPDATE service_connections SET status='active', updated_at=CURRENT_TIMESTAMP "
-            "WHERE owner_id=? AND chain_id=? AND conn_id=?",
-            (info["owner_id"], info["chain_id"], info["conn_id"]),
-        )
-        c.commit()
-    finally:
-        c.close()
-
+        from app import access_registry as ar
+        conn = ar.open_account(info["owner_id"])
+        try:
+            row = ar.add(
+                conn,
+                info["owner_id"],
+                info["chain_id"] or "account",
+                service=info["service"],
+                purpose=f"{info['service']} secret",
+                locator=f"[vault:{info['vault_name']}]",
+                scope=(info["host"] or "")[:120],
+                basis="secret saved in Vault",
+            )
+            ar.check(conn, info["owner_id"], info["chain_id"] or "account", row["access_id"], "ok", "secret saved in Vault")
+        finally:
+            conn.close()
+    except Exception:
+        pass
     return {
         "ok": True,
-        "connection": info["conn_id"],
+        "connection": "",
+        "name": info["vault_name"],
         "service": info["service"],
         "host": info["host"],
         "vault_ref": f"[vault:{info['vault_name']}]",

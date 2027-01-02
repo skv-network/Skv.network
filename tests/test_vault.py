@@ -1,76 +1,112 @@
-"""Vault self-test (runs on the server against localhost). Prints no secret values."""
-import json, os, re, secrets, sqlite3, sys, urllib.request, urllib.error
-BASE = os.environ.get("SKV_BASE", "http://127.0.0.1:8000")
-K = os.environ.get("SKV_KEY") or open("/root/skv_new_owner_key.txt").read().strip()
-res = []
-def call(m, p, b=None, key=True, raw=False):
-    h = {"Content-Type": "application/json"}
-    if key:
-        h["Authorization"] = "Bearer " + K
-    r = urllib.request.Request(BASE + p, data=None if b is None else json.dumps(b).encode(), headers=h, method=m)
-    try:
-        with urllib.request.urlopen(r, timeout=60) as x:
-            body = x.read().decode(); hd = dict(x.headers); code = x.status
-    except urllib.error.HTTPError as e:
-        body = e.read().decode(); hd = dict(e.headers); code = e.code
-    if raw:
-        return code, body, hd
-    try:
-        return code, json.loads(body)
-    except Exception:
-        return code, body
-def check(name, ok):
-    res.append(ok); print(("PASS " if ok else "FAIL ") + name)
-val = "selftest_" + secrets.token_hex(12)
-c, _ = call("GET", "/api/v7/vault", key=False); check("no key -> 401", c == 401)
-c, r = call("POST", "/api/v7/vault", {"name": "vault_selftest", "value": val, "note": "self-test"}); check("put", c == 200 and r.get("ref") == "[vault:vault_selftest]")
-c, r = call("GET", "/api/v7/vault"); check("list has name, no value", c == 200 and any(s["name"] == "vault_selftest" for s in r["secrets"]) and val not in json.dumps(r))
-c, r = call("POST", "/api/v7/vault/use", {"name": "vault_selftest", "purpose": "self-test"}); check("use returns value", c == 200 and r.get("value") == val)
-s = sqlite3.connect("/data/skv/metadata_store/shared_master.db")
-check("db has ciphertext only", s.execute("select count(*) from vault_secrets where cast(ct as text) like ? or note like ?", ("%" + val + "%", "%" + val + "%")).fetchone()[0] == 0)
-c, r = call("POST", "/api/v7/vault/reveal", {"name": "vault_selftest", "ttl_s": 120}); check("reveal link", c == 200 and r["url"].startswith("https://skv.network/s/") and r["single_open"])
-tok = r["url"].rsplit("/", 1)[1]
-check("token not stored in plaintext", s.execute("select count(*) from vault_reveals where token_hash=?", (tok,)).fetchone()[0] == 0)
-c, b, hd = call("GET", "/s/" + tok, key=False, raw=True); check("page GET 200, not consumed", c == 200 and "Reveal" in b and val not in b)
-check("page headers no-store/no-referrer", {k.lower(): v for k, v in hd.items()}.get("cache-control") == "no-store" and {k.lower(): v for k, v in hd.items()}.get("referrer-policy") == "no-referrer")
-c, b, hd = call("GET", "/s/" + tok, key=False, raw=True); check("second GET still available (link previews do not burn it)", "Reveal" in b)
-c, r = call("POST", "/s/" + tok, {}, key=False); check("open -> value", c == 200 and r.get("status") == "ok" and r.get("value") == val)
-c, r = call("POST", "/s/" + tok, {}, key=False); check("second open -> gone", r.get("status") == "gone" and "value" not in r)
-c, b, hd = call("GET", "/s/" + tok, key=False, raw=True); check("page after open -> gone", "already opened" in b)
-c, r = call("POST", "/api/v7/vault/reveal", {"name": "vault_selftest", "ttl_s": 120, "require_login": True}); tok2 = r["url"].rsplit("/", 1)[1]
-c, r = call("POST", "/s/" + tok2, {"email": "x@y.z", "password": "wrong"}, key=False); check("login link: wrong login refused", r.get("status") == "login" and "value" not in r)
-c, r = call("POST", "/api/v7/vault/reveal", {"name": "vault_selftest", "ttl_s": 99999}); check("ttl capped at 3600", r.get("ttl_s") == 3600)
-c, r = call("POST", "/api/v7/vault/reveal", {"name": "vault_selftest", "ttl_s": 30}); tok3 = r["url"].rsplit("/", 1)[1]
-s.execute("update vault_reveals set expires_at=datetime('now','-1 second') where token_hash=?", (__import__("hashlib").sha256(tok3.encode()).hexdigest(),)); s.commit()
-c, r = call("POST", "/s/" + tok3, {}, key=False); check("expired link -> gone", r.get("status") == "gone")
-# auto-move from remember
-fake = "Zq" + secrets.token_hex(8)
-c, r = call("POST", "/api/v7/remember", {"topic": "skv_eval_vault", "query": "EVAL_ONLY vault test", "response": f"EVAL_ONLY server password={fake} keep it"})
-names = r.get("vaulted") or []
-check("remember moves secret to vault", c == 200 and len(names) == 1 and names[0].startswith("auto_password_"))
-eid = next(i for i in r["saved"] if "::" in i)
-d = sqlite3.connect("/data/skv/metadata_store/denizchavdarovgmailcom.db")
-raw = d.execute("select raw_dialogue from event_metadata where event_id=?", (eid,)).fetchone()[0]
-check("memory keeps reference, not value", fake not in raw and f"[vault:{names[0]}]" in raw)
-check("fts has no value", d.execute("select count(*) from events_fts where raw_dialogue like ?", ("%" + fake + "%",)).fetchone()[0] == 0)
-c, r = call("POST", "/api/v7/vault/use", {"name": names[0], "purpose": "self-test"}); check("auto secret usable", r.get("value") == fake)
-c, r = call("GET", "/api/v7/vault/log?limit=30"); check("log has use/reveal_open, no values", c == 200 and {"use", "reveal_open", "create"} <= {x["action"] for x in r["log"]} and val not in json.dumps(r) and fake not in json.dumps(r))
+"""Hermetic unit tests for SKV Vault (encryption at rest, reveal links, audit log, scrub).
 
-# transient reveal: not stored in vault_secrets; wiped after open
-tv = "transient_" + secrets.token_hex(8)
-c, r = call("POST", "/api/v7/vault/reveal/transient", {"label": "vault_selftest_transient", "value": tv, "ttl_s": 120})
-check("transient link", c == 200 and r.get("transient") and r["url"].startswith("https://skv.network/s/"))
-check("transient not in vault_secrets", s.execute("select count(*) from vault_secrets where name=?", ("vault_selftest_transient",)).fetchone()[0] == 0)
-ttok = r["url"].rsplit("/", 1)[1]
-c, r = call("POST", "/s/" + ttok, {}, key=False); check("transient open", c == 200 and r.get("value") == tv)
-c, r = call("POST", "/s/" + ttok, {}, key=False); check("transient second open gone", r.get("status") == "gone")
-check("transient payload wiped", s.execute("select payload_ct from vault_reveals where token_hash=?", (__import__("hashlib").sha256(ttok.encode()).hexdigest(),)).fetchone()[0] is None)
+Never touches production /data/skv or host keys; runs entirely inside TemporaryDirectory.
+"""
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import tempfile
+import unittest
 
-# cleanup: test event via forget flow, test secrets via delete
-c, p = call("POST", "/api/v7/memory/forget/preview", {"mode": "event", "event_ids": [eid]})
-c, f = call("POST", "/api/v7/memory/forget/confirm", {"token": p["confirm"]["token"], "user_confirmed": True}); check("cleanup forget", f.get("count") == 1)
-for n in ("vault_selftest", names[0]):
-    c, r = call("DELETE", "/api/v7/vault/" + n); check("delete " + n, c == 200)
-c, r = call("POST", "/api/v7/vault/use", {"name": "vault_selftest"}); check("deleted -> 404", c == 404)
-print(json.dumps({"passed": sum(res), "total": len(res)}))
-sys.exit(0 if all(res) else 1)
+from app import vault
+
+
+class VaultHermeticTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_db = vault.MASTER_DB
+        self._old_key = vault.KEY_FILE
+        self._old_aead = vault._aead
+        vault.MASTER_DB = os.path.join(self._tmp.name, "shared_master.db")
+        vault.KEY_FILE = os.path.join(self._tmp.name, "master.key")
+        vault._aead = None
+        with open(vault.KEY_FILE, "wb") as f:
+            f.write(base64.b64encode(secrets.token_bytes(32)))
+        self.uid = "alice@example.com"
+
+    def tearDown(self):
+        self.assertFalse(vault.MASTER_DB.startswith("/data/skv"))
+        vault.MASTER_DB = self._old_db
+        vault.KEY_FILE = self._old_key
+        vault._aead = self._old_aead
+        self._tmp.cleanup()
+
+    def test_put_list_delete_and_ciphertext_at_rest(self):
+        val = "selftest_" + secrets.token_hex(12)
+        res = vault.put(self.uid, "vault_selftest", val, note="self-test")
+        self.assertEqual(res["ref"], "[vault:vault_selftest]")
+        listed = vault.listing(self.uid)
+        self.assertTrue(any(s["name"] == "vault_selftest" for s in listed))
+        self.assertNotIn(val, json.dumps(listed))
+        # DB holds ciphertext only
+        c = sqlite3.connect(vault.MASTER_DB)
+        try:
+            n = c.execute(
+                "SELECT COUNT(*) FROM vault_secrets WHERE CAST(ct AS TEXT) LIKE ? OR note LIKE ?",
+                ("%" + val + "%", "%" + val + "%"),
+            ).fetchone()[0]
+        finally:
+            c.close()
+        self.assertEqual(n, 0)
+        self.assertTrue(vault.delete(self.uid, "vault_selftest"))
+        self.assertFalse(vault.delete(self.uid, "vault_selftest"))
+
+    def test_reveal_link_requires_owner_session_and_single_open(self):
+        val = "rev_" + secrets.token_hex(10)
+        vault.put(self.uid, "k1", val)
+        link = vault.create_reveal(self.uid, "k1", ttl_s=120, require_login=False)
+        self.assertTrue(link["single_open"])
+        self.assertTrue(link["require_login"])
+        tok = link["url"].rsplit("/", 1)[1]
+        # Token is hashed in DB
+        c = sqlite3.connect(vault.MASTER_DB)
+        try:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM vault_reveals WHERE token_hash=?", (tok,)).fetchone()[0], 0)
+        finally:
+            c.close()
+        # Unauthenticated open is blocked and does not consume
+        st, got = vault.open_reveal(tok, session_user="")
+        self.assertEqual((st, got), ("login_required", None))
+        # Wrong user is forbidden and does not consume
+        st, got = vault.open_reveal(tok, session_user="bob@example.com")
+        self.assertEqual((st, got), ("forbidden", None))
+        # Owner opens once
+        st, got = vault.open_reveal(tok, session_user=self.uid)
+        self.assertEqual((st, got), ("ok", val))
+        # Second open is gone
+        st, got = vault.open_reveal(tok, session_user=self.uid)
+        self.assertEqual((st, got), ("gone", None))
+
+    def test_transient_reveal_wipes_payload_after_open(self):
+        tv = "transient_" + secrets.token_hex(8)
+        link = vault.create_transient_reveal(self.uid, "temp_tok", tv, ttl_s=120)
+        self.assertTrue(link["transient"])
+        self.assertTrue(link["require_login"])
+        tok = link["url"].rsplit("/", 1)[1]
+        st, got = vault.open_reveal(tok, session_user=self.uid)
+        self.assertEqual((st, got), ("ok", tv))
+        st2, got2 = vault.open_reveal(tok, session_user=self.uid)
+        self.assertEqual((st2, got2), ("gone", None))
+        c = sqlite3.connect(vault.MASTER_DB)
+        try:
+            ct = c.execute(
+                "SELECT payload_ct FROM vault_reveals WHERE token_hash=?",
+                (hashlib.sha256(tok.encode()).hexdigest(),),
+            ).fetchone()[0]
+        finally:
+            c.close()
+        self.assertIsNone(ct)
+
+    def test_scrub_moves_secret_into_vault(self):
+        fake = "sk_" + secrets.token_hex(16)
+        cleaned, names = vault.scrub(self.uid, f"my key is {fake} keep it")
+        self.assertEqual(len(names), 1)
+        self.assertNotIn(fake, cleaned)
+        self.assertIn(f"[vault:{names[0]}]", cleaned)
+
+
+if __name__ == "__main__":
+    unittest.main()

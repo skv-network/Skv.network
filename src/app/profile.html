@@ -1325,6 +1325,24 @@
             showState('register');
         }
 
+        function _safeNextPath() {
+            const p = new URLSearchParams(location.search).get('next') || sessionStorage.getItem('skv_login_next') || '';
+            return /^\/(s|v\/setup)\/[A-Za-z0-9_-]+$/.test(p) ? p : '';
+        }
+        (function _captureNextParam() {
+            const p = new URLSearchParams(location.search).get('next') || '';
+            if (/^\/(s|v\/setup)\/[A-Za-z0-9_-]+$/.test(p)) sessionStorage.setItem('skv_login_next', p);
+        })();
+        function _maybeRedirectNext() {
+            const next = _safeNextPath();
+            if (next) {
+                sessionStorage.removeItem('skv_login_next');
+                location.replace(next);
+                return true;
+            }
+            return false;
+        }
+
         async function handleMagicToken(magicToken) {
             showState('login');
             showAlert('login', 'success', 'Signing you in via 1-click Magic Link...');
@@ -1337,6 +1355,7 @@
                 }
                 _setQcSecrets(data.agent_key, data.url_token);
                 sessionStorage.removeItem('skv_pending_email');
+                if (_maybeRedirectNext()) return;
                 const profile = await apiCall('/api/v7/profile', 'GET');
                 showState('profile');
                 renderProfile(profile);
@@ -1373,6 +1392,7 @@
             if (ghEmail) localStorage.setItem('skv_email', ghEmail);
             _setQcSecrets(ghAgentKey, ghUrlToken);
             sessionStorage.removeItem('skv_pending_email');
+            if (_maybeRedirectNext()) return true;
             try {
                 const profile = await apiCall('/api/v7/profile', 'GET');
                 showState('profile');
@@ -1604,6 +1624,7 @@
                 _setQcSecrets(data.agent_key, data.url_token);
                 tempEmail = '';
                 sessionStorage.removeItem('skv_pending_email');
+                if (_maybeRedirectNext()) return;
                 showAlert('confirm', 'success', 'Email confirmed! Loading your Quick Connect setup...');
                 setTimeout(async () => {
                     try {
@@ -1644,6 +1665,7 @@
                     localStorage.setItem('skv_token', currentToken);
                 }
                 showAlert('login', 'success', 'Signed in!');
+                if (_maybeRedirectNext()) return;
                 setTimeout(async () => {
                     try {
                         const profile = await apiCall('/api/v7/profile', 'GET');

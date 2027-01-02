@@ -573,12 +573,8 @@ STEP_ZERO_LINE = ("STEP ZERO is two calls. Call 1 (this response): memory = raw 
                   "Then answer the user and save the turn (POST /api/v7/agent/turn).")
 
 
-def _accesses(uid: str, chain_id: Optional[str]) -> Dict[str, Any]:
-    """One registry read for this owner and this memory line.
-
-    No chain lists nothing and says ABSENT. A read error names the error type,
-    not the exception text.
-    """
+def _accesses(uid: str, chain_id: Optional[str] = None) -> Dict[str, Any]:
+    """One registry read for this owner (shared across all memory lines of uid)."""
     from app import access_registry as _ar
     base = {
         "records": [],
@@ -589,15 +585,15 @@ def _accesses(uid: str, chain_id: Optional[str]) -> Dict[str, Any]:
         "permission": "listing is not permission to act",
         "note": _ar.NOTE,
     }
-    if not (chain_id or "").strip():
+    if not (uid or "").strip():
         base["text"] = _ar.NO_LINE
-        base["absent"] = "no_line"
+        base["absent"] = "no_owner"
         return base
     try:
         from app import shelves as _sh
         conn = _sh.connect(uid)
         try:
-            rows = _ar.list_line(conn, uid, chain_id)
+            rows = _ar.list_owner(conn, uid)
         finally:
             conn.close()
     except Exception as e:
@@ -812,8 +808,10 @@ def fit(pkg: Dict[str, Any], max_bytes: int = COMPACT_MAX_BYTES) -> Dict[str, An
         shrink(lambda: pkg.get("profile"), lambda v: pkg.__setitem__("profile", v), "profile", 600)
     b = pkg.get("board") or {}
     shrink(lambda: b.get("text"), lambda v: b.__setitem__("text", v), "board", 800)
+    shrink(lambda: c.get("l2"), lambda v: c.__setitem__("l2", v), "l2", 1200)
     shrink(lambda: c.get("raw"), lambda v: c.__setitem__("raw", v), "raw", 0)
     shrink(lambda: c.get("l1"), lambda v: c.__setitem__("l1", v), "l1", 0)
+    shrink(lambda: c.get("l2"), lambda v: c.__setitem__("l2", v), "l2", 0)
     acc = pkg.get("accesses")
     if isinstance(acc, dict) and over() > 0:
         from app import access_registry as _ar
