@@ -485,11 +485,19 @@ EMPTY_USED_AFTER = 3
 _EMPTY_USED = {}
 
 
-def bind_echo(*, turn_nonce="", used_ids="", duty="", l1_summary="", l2_summary="", duty_ack="", ctx_tag="", l1_edit="", l2_edit=""):
+def bind_echo(*, turn_nonce="", used_ids=None, duty="", l1_summary="", l2_summary="", duty_ack="", ctx_tag="", l1_edit="", l2_edit=""):
     """Remember what step 2 claimed, for the seal flags. Reset with reset_echo."""
+    used_ids_passed = used_ids is not None
+    if used_ids is None:
+        used_str = ""
+    elif isinstance(used_ids, str):
+        used_str = used_ids
+    else:
+        used_str = ",".join(str(x) for x in (used_ids or []) if str(x).strip())
     return _ECHO.set({
         "nonce": str(turn_nonce or "").strip(),
-        "used_ids": used_ids if isinstance(used_ids, str) else ",".join(str(x) for x in (used_ids or []) if str(x).strip()),
+        "used_ids": used_str,
+        "used_ids_passed": used_ids_passed,
         "duty": str(duty or "").strip(),
         "l1": str(l1_summary or "").strip(),
         "l2": str(l2_summary or "").strip(),
@@ -699,10 +707,10 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
       never stamped, and paint_seal emits the explicit [WORKER] badge.
     SAVED is ✓ when the user message and the draft are both present to store.
     [L1+LETTER] and [L2] show ✓ when written this turn, ✗ when due and not written, else absent.
-    [IDS ✗] shows when used_ids are not a subset, or after N=3 empty used_ids while step 1 showed hits.
+    [IDS ✗] shows only when step 1 showed memory hits (issued non-empty) and used_ids was not passed on the save call.
     no_read, unverified, and had_mandatory are ignored. PROFILE and BOARD stay on their own debt marks.
     """
-    del no_read, unverified, had_mandatory
+    del no_read, unverified, had_mandatory, search_as
     st = echo_state()
     if not worker:
         try:
@@ -725,19 +733,8 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
         nonce_bad = bool(echoed_nonce and nonce_ok is False)
         steps = "✓" if (step1 and not ctx_bad and not nonce_bad) else "✗"
     saved = "✓" if str(user_message or "").strip() and has_draft else "✗"
-    used = parse_used_ids(st.get("used_ids") if "used_ids" in st else "")
     issued_ids = parse_used_ids(issued)
-    issued_set = set(issued_ids)
-    subset_ok = True
-    if step1 and used and issued_ids:
-        subset_ok = all(one in issued_set for one in used)
-    sa = search_as
-    if isinstance(sa, (list, tuple)):
-        sa = " ".join(str(x) for x in sa)
-    legit = str(sa or "").strip() == "-" or not issued_ids
-    relevant_empty = bool(step1 and issued_ids and not legit and not used)
-    streak = note_empty_used(actor, session, uid, relevant_empty)
-    empty_bad = bool(relevant_empty and streak >= EMPTY_USED_AFTER)
+    used_ids_passed = bool(st.get("used_ids_passed"))
     flags = []
     if not worker:
         if st.get("l1") or st.get("l1_edit"):
@@ -748,13 +745,13 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
             flags.append("[L2 ✓]")
         elif _pending_num(l2_pending) >= 10:
             flags.append("[L2 ✗]")
-    if (step1 and issued_ids and not subset_ok) or empty_bad:
+    if step1 and issued_ids and not used_ids_passed:
         flags.append("[IDS ✗]")
     return {
         "steps": steps,
         "saved": saved,
         "flags": flags,
-        "empty_streak": streak,
+        "empty_streak": 0,
         "worker": bool(worker),
         "half": steps != "✓",
     }

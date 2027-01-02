@@ -4146,12 +4146,13 @@ def _compact_schema(o: Any, in_properties: bool = False) -> Any:
         ao = o.get("anyOf")
         if isinstance(ao, list) and all(
             isinstance(x, dict)
-            and x.get("type") in ("array", "string", "object", "integer", "boolean", "number")
+            and x.get("type") in ("array", "string", "object", "integer", "boolean", "number", "null")
             and set(x) <= {"type", "items", "additionalProperties"}
             for x in ao
         ):
-            types = [x["type"] for x in ao]
-            return {"type": types if len(types) > 1 else types[0]}
+            types = [x["type"] for x in ao if x.get("type") != "null"]
+            if types:
+                return {"type": types if len(types) > 1 else types[0]}
         out: dict[str, Any] = {}
         for k, v in o.items():
             if (not in_properties) and k in ("description", "title", "default"):

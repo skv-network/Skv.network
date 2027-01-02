@@ -1,4 +1,4 @@
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Union
 from pydantic import field_validator
 """SKV v7 API: Guard 1 / constitution: constitution text, Second Look, Guard 2 download, agent prompt and OpenAPI.
 Split from v7_router.py with behavior unchanged; shared helpers and state come from v7_core."""
@@ -159,7 +159,7 @@ class TurnRequest(BaseModel):
     context_compacted: bool = False        # 17e(a): agent lost its own window; reply with a mini step_zero
     last_seal: str = ""                    # 17f: optional. Older than the server's last seal also starts catch-up
     when: Optional[Any] = None             # {since,until} ISO dates, or "-" when time words are only an example. SKV_WHEN off ignores it.
-    used_ids: str = ""                     # C8: short ctx ids from the previous turn. SKV_CTX_V2 off ignores it.
+    used_ids: Optional[Union[str, List[str]]] = None  # C8: short ctx ids from the previous turn. None = omitted.
     reminder_status: str = ""              # C8: JSON [{id,s}] DONE | SNOOZE(N) | KEEP. SKV_CTX_V2 off ignores it.
     associations: str = ""                 # C8: optional 3-6 words for the vector list. SKV_CTX_V2 off ignores it.
     duty_ack: str = ""                     # close a non-summary debt. cube and vote need duty_reason >= 5
@@ -195,7 +195,7 @@ def agent_turn_post(req: TurnRequest, request: Request):
 
 
 @router.get("/agent/turn")
-def agent_turn_get(request: Request, q: str = "", draft: str = "", k: str = "", duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "", compact: bool = False, answer: str = "", draft_summary: str = "", profile: str = "", profile_review: str = "", second_look: str = "", note: str = "-", agent_token: str = "", context_state: str = "normal", kind: str = "turn", msg_ref: str = "", recap: str = "", const_ack: bool = False, ack: str = "", context_reset: bool = False, context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "", context_compacted: bool = False, last_seal: str = "", when: str = "", used_ids: str = "", reminder_status: str = "", associations: str = "", duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "", l1_edit: str = "", l2_edit: str = "", turn_nonce: str = ""):
+def agent_turn_get(request: Request, q: str = "", draft: str = "", k: str = "", duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "", compact: bool = False, answer: str = "", draft_summary: str = "", profile: str = "", profile_review: str = "", second_look: str = "", note: str = "-", agent_token: str = "", context_state: str = "normal", kind: str = "turn", msg_ref: str = "", recap: str = "", const_ack: bool = False, ack: str = "", context_reset: bool = False, context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "", context_compacted: bool = False, last_seal: str = "", when: str = "", used_ids: Optional[str] = None, reminder_status: str = "", associations: str = "", duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "", l1_edit: str = "", l2_edit: str = "", turn_nonce: str = ""):
     """Same as POST /agent/turn for chats that can only open URLs: ?k=KEY&q=USER_MESSAGE&draft=DRAFT."""
     from app.rest_turn import turn as _t
     return _with_pin(_t(_turn_key(request, k), q, draft, "", "rest-get", duty, duty_reason, task_done, critical, l1_summary, l2_summary, [x.strip() for x in source_event_ids.split(",") if x.strip()], [x.strip() for x in sensitive.split("|") if x.strip()], compact, answer, draft_summary, profile or None, profile_review or None, second_look=second_look, note=note, agent_token=agent_token, context_state=context_state, kind=kind, msg_ref=msg_ref, recap=recap or None, const_ack=const_ack, ack=ack, context_reset=context_reset, context_compressed_at=context_compressed_at, compressed=compressed, used_fact_ids=used_fact_ids, context_compacted=context_compacted, last_seal=last_seal, when=when or None, used_ids=used_ids, reminder_status=reminder_status, associations=associations, duty_ack=duty_ack, unsealed_ack=unsealed_ack, urgent_context=urgent_context, l1_edit=l1_edit, l2_edit=l2_edit, turn_nonce=turn_nonce))

@@ -356,7 +356,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          const_ack: bool = False, ack: str = "", context_reset: bool = False,
          context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "",
          context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "",
-         used_ids: str = "", reminder_status: str = "", associations: str = "",
+         used_ids: Optional[Union[str, list]] = None, reminder_status: str = "", associations: str = "",
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
@@ -457,7 +457,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     try:
         from app.turn_layer import bind_echo as _bind_echo
         _echo_tok = _bind_echo(
-            turn_nonce=turn_nonce, used_ids=used_ids or "", duty=duty or "",
+            turn_nonce=turn_nonce, used_ids=used_ids, duty=duty or "",
             l1_summary=l1_summary or "", l2_summary=l2_summary or "", duty_ack=duty_ack or "",
             ctx_tag=ctx_tag or "", l1_edit=l1_edit or "", l2_edit=l2_edit or "",
         )

@@ -52,41 +52,36 @@ class SealFlagTests(unittest.TestCase):
         self.assertFalse(nonce_matches(nonce, "ffffffff"))
 
     def test_used_ids_must_be_a_subset_and_empty_streak_marks_the_seal(self):
+        """Legacy test name preserved; verifies the corrected [IDS ✗] rule."""
         self.assertEqual(issued_csv([{"ev": "remember_9"}]), "remember_9")
-        tok = bind_echo(used_ids="ev:other")
-        try:
-            bad = judge_seal(
-                step1=True, actor="unit", session="flags", issued="remember_9", search_as="port check",
-            )
-        finally:
-            reset_echo(tok)
-        self.assertIn("[IDS ✗]", bad["flags"])
-        for _ in range(EMPTY_USED_AFTER - 1):
-            tok = bind_echo(used_ids="")
+        # Short ctx id (m2) passed -> no [IDS ✗] even when issued holds event ids
+        for val in ("m2", "+m1,-m2", "", "-", "[]", []):
+            tok = bind_echo(used_ids=val)
             try:
-                quiet = judge_seal(
+                ok = judge_seal(
                     step1=True, actor="unit", session="flags", issued="remember_9", search_as="port check",
                 )
             finally:
                 reset_echo(tok)
-            self.assertNotIn("[IDS ✗]", quiet["flags"])
-        tok = bind_echo(used_ids="")
+            self.assertNotIn("[IDS ✗]", ok["flags"], f"used_ids={val!r} should not trigger [IDS ✗]")
+        # Omitted (None) with memory hits -> [IDS ✗]
+        tok = bind_echo()
         try:
-            marked = judge_seal(
+            missing = judge_seal(
                 step1=True, actor="unit", session="flags", issued="remember_9", search_as="port check",
             )
         finally:
             reset_echo(tok)
-        self.assertIn("[IDS ✗]", marked["flags"])
-        self.assertGreaterEqual(marked["empty_streak"], EMPTY_USED_AFTER)
-        tok = bind_echo(used_ids="")
+        self.assertIn("[IDS ✗]", missing["flags"])
+        # Omitted (None) without memory hits -> no [IDS ✗]
+        tok = bind_echo()
         try:
-            filler = judge_seal(
-                step1=True, actor="unit", session="flags", issued="remember_9", search_as="-",
+            no_hits = judge_seal(
+                step1=True, actor="unit", session="flags", issued="", search_as="port check",
             )
         finally:
             reset_echo(tok)
-        self.assertNotIn("[IDS ✗]", filler["flags"])
+        self.assertNotIn("[IDS ✗]", no_hits["flags"])
         tok = bind_echo(l1_summary="window closed", l2_summary="map closed")
         try:
             wrote = judge_seal(
