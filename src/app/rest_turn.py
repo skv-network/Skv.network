@@ -1194,6 +1194,11 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             _reset_echo(_echo_tok)
         except Exception:
             pass
+        try:
+            from app.shown_recent import end_step as _end_shown
+            _end_shown()
+        except Exception:
+            pass
     if _is_worker:
         return _cc_res
     try:

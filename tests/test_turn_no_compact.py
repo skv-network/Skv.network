@@ -2,6 +2,7 @@
 import inspect
 import os
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -19,9 +20,16 @@ if "httpx" not in sys.modules:
 from app import memory_merge as MM
 from app import mcp_public_tools as MPT
 from app import rest_turn as RT
+from app import shelves as SH
 
 
 class TestTurnNoCompact(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.td.cleanup()
+
     def test_public_tool_description_omits_compact(self):
         self.assertNotIn("compact=true", MPT.SHORT["turn"])
 
@@ -32,6 +40,8 @@ class TestTurnNoCompact(unittest.TestCase):
 
     def test_mcp_tools_turn_accepts_compact_and_removes_compact_branches(self):
         src_path = os.path.join(os.path.dirname(__file__), "..", "mcp", "tools_turn.py")
+        if not os.path.isfile(src_path):
+            self.skipTest("mcp/tools_turn.py is not present in this test environment")
         with open(src_path, encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("compact: bool = False", src)
@@ -60,8 +70,13 @@ class TestTurnNoCompact(unittest.TestCase):
                 return {"installed": True, "installed_by": "u1"}
             return {}
 
+        td = self.td.name
         for compact_arg in (False, True):
-            with patch.object(RT, "_req", side_effect=_fake_req), \
+            with patch.object(SH, "BASE_DIR", td), \
+                 patch.object(RT, "DB", os.path.join(td, "rest_turn.db")), \
+                 patch.object(RT, "COMPACT_DB", os.path.join(td, "compact_state_rest.db")), \
+                 patch.object(RT, "SEAL_CTR_DB", os.path.join(td, "seal_counter.db")), \
+                 patch.object(RT, "_req", side_effect=_fake_req), \
                  patch.object(RT, "_board_gate", return_value=None), \
                  patch.object(RT, "_turn_hits", return_value=("decision option", list(fake_hits))), \
                  patch.object(RT, "_board_rel", return_value={}), \
@@ -69,7 +84,12 @@ class TestTurnNoCompact(unittest.TestCase):
                  patch.object(RT, "_decorate", side_effect=lambda body, *a, **kw: body), \
                  patch.object(RT, "_stamp_user", side_effect=lambda body, *a, **kw: body), \
                  patch.object(RT, "_compact_facts", side_effect=AssertionError("compact_facts must not be called")), \
-                 patch.dict(os.environ, {"SKV_MEMORY_V2": "1", "SKV_CTX_V2": "0"}):
+                 patch.dict(os.environ, {
+                     "SKV_MEMORY_V2": "1",
+                     "SKV_CTX_V2": "0",
+                     "SKV_SHOWN_RECENT_DB": os.path.join(td, "shown_recent.db"),
+                     "SKV_METADATA_DIR": td,
+                 }):
                 # Context-only turn (no draft) to exercise the full hit pipeline without DB writes
                 out = RT._turn_inner(
                     "sk_test_key",

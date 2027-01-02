@@ -122,6 +122,15 @@ class TestWorkerAuthAndRegistry(unittest.TestCase):
             self.assertTrue(res_env["is_worker"])
             self.assertEqual(res_env["actor_id"], "gemini")
 
+        # 7. Read-only SQLite connection (e.g. MCP _udb() fallback) still resolves worker mode.
+        ro_conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        try:
+            res_ro = WT.resolve_worker(agent_token=rot["agent_token"], info=info, conn=ro_conn)
+            self.assertTrue(res_ro["is_worker"])
+            self.assertEqual(res_ro["actor_id"], "grok-build")
+        finally:
+            ro_conn.close()
+
     def test_owner_only_mode_endpoint_blocks_agent_keys(self):
         coder = RID.identify(self.conn, "k1", "ch1", "gemini", role="coder", session_id="mcp")
         self.assertTrue(coder["agent_token"])
@@ -361,8 +370,16 @@ class TestWorkerSealAndRestMcpParity(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.state_db = os.path.join(self.td.name, "rest_state.db")
+        self.compact_db = os.path.join(self.td.name, "compact_state_rest.db")
+        self.seal_ctr_db = os.path.join(self.td.name, "seal_counter.db")
+        self.shown_db = os.path.join(self.td.name, "shown_recent.db")
+        from app import shelves as SH
+        self.SH = SH
+        self.old_store = SH.BASE_DIR
+        SH.BASE_DIR = self.td.name
 
     def tearDown(self):
+        self.SH.BASE_DIR = self.old_store
         self.td.cleanup()
 
     def test_honest_worker_seal_and_skip_withholding(self):
@@ -427,6 +444,8 @@ class TestWorkerSealAndRestMcpParity(unittest.TestCase):
             return {}
 
         with patch.object(RT, "DB", self.state_db), \
+             patch.object(RT, "COMPACT_DB", self.compact_db), \
+             patch.object(RT, "SEAL_CTR_DB", self.seal_ctr_db), \
              patch.object(WT, "resolve_worker", return_value=fake_w), \
              patch.object(RT, "_req", side_effect=_fake_req), \
              patch.object(RT, "_lookup_ro", return_value={"user_id": uid, "chain_id": ""}), \
@@ -435,7 +454,12 @@ class TestWorkerSealAndRestMcpParity(unittest.TestCase):
              patch.object(RT, "_board_rel", return_value={"board_relevant": [{"id": "T999", "title": "Worker turn"}]}), \
              patch.object(RT, "_with_room", side_effect=lambda k, r, *a, **kw: r), \
              patch.object(RT, "_stamp_user", side_effect=lambda body, *a, **kw: body), \
-             patch.dict(os.environ, {"SKV_MEMORY_V2": "0", "SKV_CTX_V2": "0"}):
+             patch.dict(os.environ, {
+                 "SKV_MEMORY_V2": "0",
+                 "SKV_CTX_V2": "0",
+                 "SKV_SHOWN_RECENT_DB": self.shown_db,
+                 "SKV_METADATA_DIR": self.td.name,
+             }):
             # Step 1
             s1 = RT.turn(
                 "sk_test",
@@ -481,6 +505,9 @@ class TestWorkerSealAndRestMcpParity(unittest.TestCase):
             self.assertNotIn("[L1+LETTER", s2.get("seal") or "")
             for forbidden in ("summary_due", "housekeeping", "portfolio", "step_one_context", "ctx_tag"):
                 self.assertNotIn(forbidden, s2)
+        # shown_recent step context must be cleared on turn exit so later callers/tests do not leak state.
+        from app import shown_recent as SR
+        self.assertEqual(SR._STEP.get(), "")
 
     def test_mcp_and_rest_exit_shaper_parity(self):
         # Verify shape_worker_response strips identical forbidden keys on both dict (REST) and JSON str (MCP).
@@ -519,6 +546,19 @@ class TestWorkerSealAndRestMcpParity(unittest.TestCase):
             "ctx_tag", "cubes", "self_check",
         ):
             self.assertNotIn(forbidden, rest_out)
+
+    def test_mcp_worker_resolution_uses_active_key_and_room_src(self):
+        mcp_path = os.path.join(os.path.dirname(__file__), "..", "mcp", "tools_turn.py")
+        if not os.path.isfile(mcp_path):
+            self.skipTest("mcp/tools_turn.py is not present in this test environment")
+        with open(mcp_path, encoding="utf-8") as fh:
+            src = fh.read()
+        idx_src = src.find('_room_src()')
+        idx_imp = src.find('from app import worker_turn as _wt')
+        self.assertGreater(idx_src, 0)
+        self.assertGreater(idx_imp, 0)
+        self.assertIn('globals().get("_active_key")', src)
+        self.assertIn("from app.shown_recent import end_step as _end_shown", src)
 
 
 if __name__ == "__main__":
