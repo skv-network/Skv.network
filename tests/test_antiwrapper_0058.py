@@ -95,9 +95,15 @@ class SealFlagTests(unittest.TestCase):
         self.assertEqual(wrote["saved"], "✓")
         tok = bind_echo()
         try:
-            late = judge_seal(
+            # Single linear seal-flag rule: raw pending counters alone (l1_pending/l2_pending >= 10)
+            # must NEVER set [L1+LETTER ✗] or [L2 ✗]; only an issued & overdue duty (l1_overdue/l2_overdue) does.
+            counter_only = judge_seal(
                 step1=True, actor="unit", session="flags", user_message="seal spec",
                 l1_pending=20, l2_pending=10, search_as="-",
+            )
+            late = judge_seal(
+                step1=True, actor="unit", session="flags", user_message="seal spec",
+                l1_overdue=True, l2_overdue=True, search_as="-",
             )
             quiet_due = judge_seal(
                 step1=True, actor="unit", session="flags", user_message="seal spec",
@@ -105,6 +111,8 @@ class SealFlagTests(unittest.TestCase):
             )
         finally:
             reset_echo(tok)
+        self.assertNotIn("[L1+LETTER ✗]", counter_only["flags"])
+        self.assertNotIn("[L2 ✗]", counter_only["flags"])
         self.assertIn("[L1+LETTER ✗]", late["flags"])
         self.assertIn("[L2 ✗]", late["flags"])
         self.assertNotIn("[L1+LETTER", " ".join(quiet_due["flags"]))

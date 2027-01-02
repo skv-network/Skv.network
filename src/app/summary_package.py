@@ -760,6 +760,13 @@ def build_l2_package(
                 pkg["profile_duties"] = snap["open_duties"]
         except Exception:
             pass
+        try:
+            from app import l1_letter as _ll
+            prev_letter = _ll.prev_for_package(user_id, actor=agent_id or "", chain=chain_id or "")
+            if prev_letter:
+                pkg["prev_letter"] = prev_letter
+        except Exception:
+            pass
     return pkg
 
 

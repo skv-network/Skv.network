@@ -696,7 +696,7 @@ def _pending_num(value):
         return 0
 
 
-def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, has_draft=True, worker=False, nonce_ok=None):
+def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=False, no_read=False, unverified=False, search_as="", user_message="", l1_pending=0, l2_pending=0, l1_overdue=False, l2_overdue=False, has_draft=True, worker=False, nonce_ok=None):
     """Core seal: 2 STEPS and SAVED. Other flags appear only when that debt is open.
 
     This is the single verdict for both the [2 STEPS ✓/✗] badge and the seal code
@@ -708,11 +708,14 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
       turn_nonce (no ctx_canary check across headless CLI runs), L1/L2 debt flags are
       never stamped, and paint_seal emits the explicit [WORKER] badge.
     SAVED is ✓ when the user message and the draft are both present to store.
-    [L1+LETTER] and [L2] show ✓ when written this turn, ✗ when due and not written, else absent.
+    [L1+LETTER] and [L2] follow one linear lifecycle: ✓ when written this turn,
+    ✗ ONLY when the server actually issued that duty (with material) and it is
+    overdue (l1_overdue / l2_overdue), else absent. Raw pending counters
+    (l1_pending / l2_pending) never trigger ✗ by themselves.
     [IDS ✗] shows only when step 1 showed memory hits (issued non-empty) and used_ids was not passed on the save call.
     no_read, unverified, and had_mandatory are ignored. PROFILE and BOARD stay on their own debt marks.
     """
-    del no_read, unverified, had_mandatory, search_as
+    del no_read, unverified, had_mandatory, search_as, l1_pending, l2_pending
     st = echo_state()
     if not worker:
         try:
@@ -741,11 +744,11 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
     if not worker:
         if st.get("l1") or st.get("l1_edit"):
             flags.append("[L1+LETTER ✓]")
-        elif _pending_num(l1_pending) >= 10:
+        elif bool(l1_overdue):
             flags.append("[L1+LETTER ✗]")
         if st.get("l2") or st.get("l2_edit"):
             flags.append("[L2 ✓]")
-        elif _pending_num(l2_pending) >= 10:
+        elif bool(l2_overdue):
             flags.append("[L2 ✗]")
     if step1 and issued_ids and not used_ids_passed:
         flags.append("[IDS ✗]")

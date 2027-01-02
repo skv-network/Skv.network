@@ -184,7 +184,7 @@ class ContextCoverTests(unittest.TestCase):
             "backlog": True,
             "source_event_ids": ids,
             "instruction": "MANDATORY L1 SUMMARY",
-            "turns": [],
+            "turns": [{"id": "e0", "q": "status", "a": "ok"}],
         }
         due = {
             "l1": "write",
@@ -209,6 +209,9 @@ class ContextCoverTests(unittest.TestCase):
             "summary_due": due,
             "duties": [],
         }
+        # Single linear seal-flag rule: a ✗ badge stays ONLY when that duty was actually
+        # issued (with material) and is overdue. Unissued housekeeping must not leave [CLEAN ✗],
+        # and an overdue housekeeping duty only carries [CLEAN ✗] when issued + overdue.
         quiet = duty_now.apply(
             copy.deepcopy(base),
             {"state": {"miss": {"l1": 3}, "turn": 4, "l1_backlog_at": 4}, "user": "u", "session": "s", "message": "status"},
@@ -216,21 +219,36 @@ class ContextCoverTests(unittest.TestCase):
         self.assertNotIn("duty_now", quiet)
         self.assertNotIn("[L1 ✗]", quiet["seal"])
         self.assertNotIn("[L2 ✗]", quiet["seal"])
-        self.assertIn("[CLEAN ✗]", quiet["seal"])
+        self.assertNotIn("[CLEAN ✗]", quiet["seal"])
         mand = " ".join(quiet["guidance"]["mandatory"])
         self.assertNotIn("[L1 ✗]", mand)
         self.assertNotIn("[L2 ✗]", mand)
-        self.assertIn("[CLEAN ✗]", mand)
         self.assertEqual(quiet["next_step"], "answer")
 
+        # 1st issuance of L1 (count=1 < OVERDUE_AT=2): no [L1 ✗] yet.
+        first_l1_state = {"miss": {}, "turn": 0}
+        first_shown = duty_now.apply(
+            copy.deepcopy(base),
+            {"state": first_l1_state, "user": "u", "session": "s", "message": "status"},
+        )
+        self.assertEqual(first_shown["duty_now"]["kind"], "l1")
+        self.assertNotIn("[L1 ✗]", first_shown["seal"])
+        self.assertNotIn("[L2 ✗]", first_shown["seal"])
+
+        # 2nd issuance of L1 after quiet cycle (issued with material & count >= 2): [L1 ✗] appears.
+        overdue_state = {
+            "miss": {"l1": 1},
+            "turn": 5,
+            "issued": {"l1": {"issued_at": 1, "last_at": 1, "count": 1, "has_material": True, "sig": ""}},
+        }
         shown = duty_now.apply(
             copy.deepcopy(base),
-            {"state": {"miss": {}, "turn": 0}, "user": "u", "session": "s", "message": "status"},
+            {"state": overdue_state, "user": "u", "session": "s", "message": "status"},
         )
         self.assertEqual(shown["duty_now"]["kind"], "l1")
         self.assertIn("[L1 ✗]", shown["seal"])
         self.assertNotIn("[L2 ✗]", shown["seal"])
-        self.assertIn("[CLEAN ✗]", shown["seal"])
+        self.assertNotIn("[CLEAN ✗]", shown["seal"])
 
         tok = duty_now.set_request(l2_summary="Stage map of the ten blocks, written in full and checked.")
         try:

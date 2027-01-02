@@ -1837,7 +1837,6 @@ def _finish(resp, ctx):
             slot = cadence_slot(turn_no, base_turn=layer_base, step_one=False, restart=cadence_restart)
             profile_due = False
             project_due = False
-            defer_summary_on_heavy_slot(resp, slot, step_one=False)
             if _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
                 suppress_same_turn_summary_due(resp)
         else:
@@ -2349,12 +2348,6 @@ def _finish(resp, ctx):
             detect_seal_violations,
         )
         _seal_extra = list(pre_settle_candidates)
-        if not closed_now.get("l2") and (
-            _pre_defer_sd.get("l2")
-            or _pre_defer_sd.get("l2_pending")
-            or int(nag.get("l2") or 0) >= 2
-        ):
-            _seal_extra.append(("l2", "l2", _pre_defer_sd or {"l2_pending": int(nag.get("l2") or 0)}))
         violations = detect_seal_violations(
             resp,
             closed_duty=closed_now,

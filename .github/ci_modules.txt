@@ -93,3 +93,4 @@ test_access_delivery_and_nudges
 test_secret_scrub_and_mcp_vault
 test_cube_creation_quality
 test_cube_search_idf
+test_seal_flags_lifecycle

@@ -1185,13 +1185,26 @@ def _turn_core_write(state):
             _nonce_valid = bool(isinstance(_open_ctx, dict) and _nonce_ok(_nonce_s, _echoed_nonce))
         else:
             _nonce_valid = _nonce_ok(_nonce_s, _echoed_nonce) if (_nonce_s and _echoed_nonce) else None
+        _ov_flags = {}
+        if not _worker_seal:
+            try:
+                from app.duty_now import seal_overdue_flags as _seal_ov
+                _ov_u, _ov_ch = _turn_user_and_chain()
+                _ov_flags = _seal_ov(
+                    COMPACT_DB,
+                    _ov_u or _caller_id() or "",
+                    state.get("session_id") or "mcp",
+                    chain=_ov_ch or "",
+                )
+            except Exception:
+                _ov_flags = {}
         _judged = _judge_seal(
             step1=bool(state.get("had_first_turn")), uid=_caller_id() or "", actor=state.get("agent_token") or "",
             session=state.get("session_id") or "mcp", issued=str((_open_ctx or {}).get("issued") or ""),
             had_mandatory=bool((_open_ctx or {}).get("mandatory")), no_read=False, unverified=False,
             search_as=state.get("search_as"), user_message=user_message,
-            l1_pending=int((_open_ctx or {}).get("l1_pending") or 0),
-            l2_pending=int((_open_ctx or {}).get("l2_pending") or 0),
+            l1_overdue=bool(_ov_flags.get("l1")),
+            l2_overdue=bool(_ov_flags.get("l2")),
             has_draft=bool(str(draft or "").strip()),
             worker=_worker_seal, nonce_ok=_nonce_valid,
         )

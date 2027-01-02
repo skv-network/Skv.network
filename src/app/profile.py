@@ -113,6 +113,11 @@ def ensure(c):
             c.execute("ALTER TABLE profile_duties ADD COLUMN chain_id TEXT DEFAULT ''")
         except sqlite3.OperationalError:
             pass
+    if "issued_turn" not in dcols:
+        try:
+            c.execute("ALTER TABLE profile_duties ADD COLUMN issued_turn INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
 
 
 # ─── per-account time zone (display only; storage stays UTC) ───
@@ -947,15 +952,52 @@ def check_review(c, review, has_l2):
     return probs, [], rops
 
 
+def mark_duties_issued(uid, duty_ids, turn_no=None):
+    """Record that concrete profile duty id(s) were actually delivered to the agent."""
+    ids = [str(x or "").strip() for x in (duty_ids or []) if str(x or "").strip()]
+    if not uid or not ids:
+        return 0
+    c = _db(uid)
+    if not c:
+        return 0
+    changed = 0
+    try:
+        tn = int(turn_no) if turn_no is not None else int(_st(c, "turn_n", 0) or 0)
+        if tn <= 0:
+            tn = 1
+        for did in ids:
+            cur = c.execute(
+                "UPDATE profile_duties SET issued_turn=? WHERE id=? AND status='open' AND COALESCE(issued_turn, 0)=0",
+                (tn, did),
+            )
+            changed += int(cur.rowcount or 0)
+        if changed:
+            c.commit()
+    except Exception:
+        changed = 0
+    finally:
+        c.close()
+    return changed
+
+
 def _due_mark(c, ops):
-    """[PROFILE ✗] when an open candidate is older than candidate_resolve_turns and this turn's ops do not resolve it."""
+    """[PROFILE ✗] ONLY when an open candidate was actually issued and is overdue."""
     cur = int(_st(c, "turn_n", 0) or 0) + 1
     resolved = {_norm_pid(o.get("duty_id")) for o in ops if o.get("op") == "dismiss" and _norm_pid(o.get("duty_id"))}
     evs = {e for o in ops for e in (o.get("ev") or [])}
-    for did, ev, opened in c.execute("SELECT id, event_id, opened_turn FROM profile_duties WHERE status='open' AND kind='profile_candidate'").fetchall():
+    dcols = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+    sel = (
+        "SELECT id, event_id, issued_turn FROM profile_duties WHERE status='open' AND kind='profile_candidate'"
+        if "issued_turn" in dcols
+        else "SELECT id, event_id, 0 FROM profile_duties WHERE status='open' AND kind='profile_candidate'"
+    )
+    for did, ev, issued in c.execute(sel).fetchall():
         if _norm_pid(did) in resolved or ev in evs:
             continue
-        if cur - int(opened or 0) > cfg("candidate_resolve_turns"):
+        iss = int(issued or 0)
+        if iss <= 0:
+            continue
+        if cur - iss > cfg("candidate_resolve_turns"):
             return "[PROFILE ✗]"
     return ""
 

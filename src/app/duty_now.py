@@ -305,16 +305,45 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
                 path = cand
         except Exception:
             path = ""
+    _resolved_actor = ""
+    _resolved_key = str(key_id or "").strip()
+    if actor_id and path and os.path.isfile(path):
+        try:
+            _rc = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
+            try:
+                _cand = str(actor_id).strip()
+                # If caller passed an agent_token instead of actor_id, resolve it via room agents table
+                # BEFORE compute_summary_due so prev_letter lookup uses the agent's canonical name.
+                try:
+                    from app.room.identity import token_hash as _room_th
+                    _th = _room_th(_cand)
+                    _ar = _rc.execute(
+                        "SELECT name, key_id FROM agents WHERE token_hash=? LIMIT 1",
+                        (_th,),
+                    ).fetchone()
+                    if _ar and _ar[0]:
+                        _resolved_actor = str(_ar[0]).strip()
+                        if not _resolved_key and _ar[1]:
+                            _resolved_key = str(_ar[1]).strip()
+                except Exception:
+                    pass
+                if not _resolved_actor:
+                    _resolved_actor = _cand
+            finally:
+                _rc.close()
+        except Exception:
+            pass
+    _effective_actor = _resolved_actor or str(actor_id or "").strip()
     if path and os.path.isfile(path):
         try:
             from app.summary_package import compute_summary_due
-            if actor_id:
+            if _effective_actor:
                 c = sqlite3.connect(path, timeout=5)
             else:
                 c = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
             try:
                 due, _eff_nl1 = compute_summary_due(
-                    c, user, chain_id=chain_id or "", actor_id=actor_id or "", l1_just_ok=False,
+                    c, user, chain_id=chain_id or "", actor_id=_effective_actor, l1_just_ok=False,
                 )
             finally:
                 c.close()
@@ -323,7 +352,7 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
                 _pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else {}
                 _pending = int(due.get("l1_pending") or 0)
                 # Debt is anything past one fresh batch. The duty itself carries
-                # the oldest raw batch (not only ids) plus the previous L1.
+                # the oldest raw batch (not only ids) plus the previous L1 and letter.
                 if _pending > 15 or _pkg.get("backlog"):
                     _l1_item = {
                         "id": "l1_overdue",
@@ -366,29 +395,10 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
                 store_rate_nudged(rate_just)
         except Exception:
             pass
-    _resolved_actor = ""
-    _resolved_key = str(key_id or "").strip()
-    if actor_id and path and os.path.isfile(path):
+    if _resolved_actor and path and os.path.isfile(path):
         try:
             _rc = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
             try:
-                _cand = str(actor_id).strip()
-                # If caller passed an agent_token instead of actor_id, resolve it via room agents table.
-                try:
-                    from app.room.identity import token_hash as _room_th
-                    _th = _room_th(_cand)
-                    _ar = _rc.execute(
-                        "SELECT name, key_id FROM agents WHERE token_hash=? LIMIT 1",
-                        (_th,),
-                    ).fetchone()
-                    if _ar and _ar[0]:
-                        _resolved_actor = str(_ar[0]).strip()
-                        if not _resolved_key and _ar[1]:
-                            _resolved_key = str(_ar[1]).strip()
-                except Exception:
-                    pass
-                if not _resolved_actor:
-                    _resolved_actor = _cand
                 from app.room import skills_harvest as _sh
                 _hnote = _sh.context_note(
                     _rc, _resolved_key, _resolved_actor, user_id=user, shared_db=sp or None,
@@ -532,6 +542,8 @@ def _kind_of(duty):
         return "vote"
     if "cube" in blob:
         return "cube"
+    if did in ("housekeeping", "clean", "cleanup") or "housekeeping" in blob or "cleanup_ok" in blob or "clean_ok" in blob:
+        return "housekeeping"
     return "other"
 
 
@@ -656,16 +668,20 @@ def _l2_material(due):
     ids = list(pkg.get("source_l1_ids") or []) if pkg else []
     instruction = str(pkg.get("instruction") or "") if pkg else ""
     prev = pkg.get("prev_l2") if pkg else None
+    prev_letter = pkg.get("prev_letter") if pkg else None
     if not rows:
         rows = list(due.get("l2_rows") or [])
         ids = _ids_of(due.get("l2_source_l1_ids") or due.get("l2_source_event_ids") or "")
         instruction = str(due.get("l2_instruction") or instruction or "")
         prev = due.get("prev_l2") or prev
+        prev_letter = due.get("prev_letter") or prev_letter
     if not rows:
         return None
     out = {"l1_summaries": rows, "source_l1_ids": ids, "instruction": instruction}
     if prev:
         out["prev_l2"] = prev
+    if prev_letter:
+        out["letter"] = prev_letter
     ac = _l2_author_cube_pack()
     if ac:
         out["author_cube"] = ac
@@ -693,11 +709,15 @@ def publish_summary_material(resp, state, second_turn=False, skip_kind=""):
     mat = _l1_material(pkg) if (pkg and not below and not quiet and skip_kind != "l1") else None
     if mat:
         resp["l1_material"] = mat
+        if mat.get("letter") and not resp.get("letter_from_past"):
+            resp["letter_from_past"] = mat["letter"]
     else:
         resp.pop("l1_material", None)
     l2 = _l2_material(due) if skip_kind != "l2" else None
     if l2:
         resp["l2_material"] = l2
+        if l2.get("letter") and not resp.get("letter_from_past"):
+            resp["letter_from_past"] = l2["letter"]
     else:
         resp.pop("l2_material", None)
 
@@ -752,6 +772,8 @@ def collect(resp, state):
         }
         if l1_pkg:
             l1_item["l1_package"] = l1_pkg
+            if l1_pkg.get("prev_letter"):
+                l1_item["letter"] = l1_pkg.get("prev_letter")
             if _l1_old_debt(due):
                 # The agent closes this id. The raw batch lives on the duty.
                 l1_item["id"] = "l1_overdue"
@@ -773,11 +795,15 @@ def collect(resp, state):
         }
         if l2_pkg:
             l2_item["l2_package"] = l2_pkg
+            if l2_pkg.get("prev_letter"):
+                l2_item["letter"] = l2_pkg.get("prev_letter")
         elif due.get("l2_rows"):
             # Cached turns drop l2_package. The rows stay so the duty is not ids-only.
             l2_item["l2_rows"] = list(due.get("l2_rows") or [])
             if due.get("prev_l2"):
                 l2_item["prev_l2"] = due.get("prev_l2")
+            if due.get("prev_letter"):
+                l2_item["letter"] = due.get("prev_letter")
             if due.get("l2_instruction"):
                 l2_item["do"] = due.get("l2_instruction")
         items.append(l2_item)
@@ -1282,7 +1308,86 @@ def _clear_miss(state, kind):
             state["gate_kind"] = ""
 
 
+OVERDUE_AT = 2
+_ISSUED_KINDS = ("l1", "l2", "housekeeping", "profile", "vote", "cube", "unsealed")
+
+
+def record_issued(state, kind, sig="", turn_no=None):
+    """Persist that a duty was actually issued (with required material) to the agent."""
+    if not isinstance(state, dict) or not kind:
+        return
+    k = str(kind).strip().lower()
+    if k in ("unsealed_gap", "missed_turns", "missed"):
+        k = "unsealed"
+    issued = state.setdefault("issued", {})
+    t = int(turn_no if turn_no is not None else (state.get("turn") or 0))
+    cur = issued.get(k) if isinstance(issued.get(k), dict) else {}
+    prev_cnt = int(cur.get("count") or 0)
+    miss_cnt = int((state.get("miss") or {}).get(k) or 0)
+    cnt = max(prev_cnt + 1, miss_cnt, 1)
+    issued[k] = {
+        "issued_at": int(cur.get("issued_at") or t),
+        "last_at": t,
+        "count": cnt,
+        "has_material": True,
+        "sig": str(sig or cur.get("sig") or ""),
+    }
+
+
+def clear_issued(state, kind):
+    """Clear a duty's issued lifecycle and miss counter when closed/snoozed/resolved."""
+    if not isinstance(state, dict) or not kind:
+        return
+    k = str(kind).strip().lower()
+    issued = state.setdefault("issued", {})
+    issued.pop(k, None)
+    if k in ("unsealed", "unsealed_gap", "missed_turns", "missed"):
+        for alias in ("unsealed", "unsealed_gap", "missed_turns", "missed"):
+            issued.pop(alias, None)
+        k = "unsealed"
+    _clear_miss(state, k)
+
+
+def is_duty_overdue(state, kind, threshold=OVERDUE_AT):
+    """True ONLY when this duty was actually issued (with material) and is overdue."""
+    if not isinstance(state, dict) or not kind:
+        return False
+    k = str(kind).strip().lower()
+    if k in ("unsealed_gap", "missed_turns", "missed"):
+        k = "unsealed"
+    issued = state.get("issued") if isinstance(state.get("issued"), dict) else {}
+    entry = issued.get(k)
+    if not isinstance(entry, dict) or not entry.get("has_material"):
+        return False
+    return int(entry.get("count") or 0) >= int(threshold or OVERDUE_AT)
+
+
+def seal_overdue_flags(db, user, session, chain="", threshold=OVERDUE_AT):
+    """Read-only lookup of overdue seal debt flags from persistent duty_now_state."""
+    sess = session or ""
+    ch = str(chain or "").strip()
+    if ch and ch != "session":
+        try:
+            from app import duty_close as _dc_sc
+            sc_info = _dc_sc._chain_scope_info(user or "", ch, {"chain": ch})
+            sess = _dc_sc._scoped_sess(sess, ch, sc_info)
+        except Exception:
+            pass
+    state = _load(db or "", user or "", sess)
+    return {k: is_duty_overdue(state, k, threshold=threshold) for k in _ISSUED_KINDS}
+
+
 _GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
+
+
+def _l1_item_has_material(item):
+    """True only when an L1 duty carries raw turns and source_event_ids."""
+    if not isinstance(item, dict):
+        return False
+    pkg = item.get("l1_package") if isinstance(item.get("l1_package"), dict) else {}
+    turns = [t for t in (pkg.get("turns") or item.get("turns") or []) if isinstance(t, dict)]
+    ids = [str(x) for x in (pkg.get("source_event_ids") or item.get("source_event_ids") or []) if str(x or "").strip()]
+    return bool(turns and ids)
 
 
 def _profile_actionable(item):
@@ -1338,36 +1443,54 @@ def _gateable(item, author=""):
     return False
 
 
-_CARRY_BADGES = (("l1", "[L1 ✗]"), ("l2", "[L2 ✗]"))
+_CARRY_BADGES = (
+    ("l1", "[L1+LETTER ✗]"),
+    ("l1", "[L1 ✗]"),
+    ("l2", "[L2 ✗]"),
+    ("housekeeping", "[CLEAN ✗]"),
+    ("vote", "[VOTE ✗]"),
+    ("cube", "[CUBE ✗]"),
+    ("unsealed", "[GAP ✗]"),
+)
+_KIND_BADGES = {
+    "l1": ("[L1+LETTER ✗]", "[L1 ✗]"),
+    "l2": ("[L2 ✗]",),
+    "housekeeping": ("[CLEAN ✗]",),
+    "vote": ("[VOTE ✗]",),
+    "cube": ("[CUBE ✗]",),
+    "unsealed": ("[GAP ✗]",),
+}
+_KIND_GUIDANCE_PHRASES = {
+    "l1": "l1 summary overdue",
+    "l2": "l2 summary overdue",
+    "housekeeping": "housekeeping overdue",
+    "vote": "cube vote overdue",
+    "cube": "cube duty overdue",
+    "unsealed": "memory gap overdue",
+}
 
 
-def _shown_level(resp):
+def _shown_kind(resp):
     block = resp.get("duty_now") if isinstance(resp, dict) else None
     if not isinstance(block, dict):
         return ""
     kind = str(block.get("kind") or block.get("id") or "").strip().lower()
+    if kind in ("unsealed_gap", "missed_turns", "missed"):
+        return "unsealed"
+    return kind
+
+
+def _shown_level(resp):
+    kind = _shown_kind(resp)
     return kind if kind in ("l1", "l2") else ""
 
 
-def _strip_carried_badges(resp, shown_kind, accepted_kind):
-    """Red L1/L2 marks only while that packet is on this response and still open.
-
-    A quiet pace window and an accepted close leave no carried mark.
-    [CLEAN ✗] stays unless this response already accepted a cleanup ack.
-    """
-    if not isinstance(resp, dict):
+def _strip_kind_guidance(resp, kind):
+    """Remove overdue/close lines for a kind that was not delivered or is not overdue."""
+    if not isinstance(resp, dict) or not kind:
         return
-    shown = str(shown_kind or "")
-    accepted = str(accepted_kind or "")
-    drop = [(level, badge) for level, badge in _CARRY_BADGES if not (shown == level and accepted != level)]
-    if not drop:
-        return
-    raw_seal = resp.get("seal")
-    if isinstance(raw_seal, str) and raw_seal:
-        seal = raw_seal
-        for _level, badge in drop:
-            seal = seal.replace(" " + badge, "").replace(badge, "")
-        resp["seal"] = seal.rstrip()
+    badges = _KIND_BADGES.get(kind) or ()
+    phrase = _KIND_GUIDANCE_PHRASES.get(kind) or ""
     guide = resp.get("guidance")
     if isinstance(guide, dict):
         for bucket in ("mandatory", "optional"):
@@ -1379,21 +1502,96 @@ def _strip_carried_badges(resp, shown_kind, accepted_kind):
             for line in lines:
                 text = str(line or "")
                 low = text.lower()
-                if any(badge in text or ("%s summary overdue" % level) in low for level, badge in drop):
+                if any(b in text for b in badges) or (phrase and phrase in low) or (
+                    kind in ("l1", "l2") and ("close duty %s:" % kind) in low
+                ):
                     removed = True
                     continue
                 kept.append(line)
             if bucket == "mandatory" and not kept and removed:
                 kept = ["save turn: answer and end with the server seal"]
             guide[bucket] = kept
-    if not shown:
-        step = str(resp.get("next_step") or "")
-        low = step.lower()
-        if "accepted" not in low and any(
-            badge in step or low.startswith("close duty %s" % level) or ("%s summary overdue" % level) in low
-            for level, badge in drop
-        ):
-            resp["next_step"] = "answer"
+    step = str(resp.get("next_step") or "")
+    low = step.lower()
+    if "accepted" not in low and (
+        any(b in step for b in badges)
+        or low.startswith("close duty %s" % kind)
+        or (phrase and phrase in low)
+    ):
+        resp["next_step"] = "answer"
+
+
+def _reconcile_seal_badges(resp, state, shown_kind, accepted_kind, second_turn=False):
+    """Single linear seal-flag rule: show ✗ ONLY when issued (with material) and overdue.
+
+    Never lets raw counters, deferred duties, or unissued duties leave a ✗ badge.
+    Preserves ✓ badges written on this turn.
+    """
+    if not isinstance(resp, dict):
+        return
+    shown = str(shown_kind or "").strip().lower()
+    accepted = str(accepted_kind or "").strip().lower()
+    raw_seal = resp.get("seal")
+    has_seal = isinstance(raw_seal, str) and "SKV" in raw_seal
+    seal = raw_seal if has_seal else ""
+    hk_rejected = resp.get("housekeeping_note") == "не засчитано"
+    hk_accepted = bool(resp.get("housekeeping_ack")) and not hk_rejected
+    for kind, badges in _KIND_BADGES.items():
+        if kind == "l1" and has_seal and "[L1+LETTER ✓]" in seal:
+            allow = False
+        elif kind == "l2" and has_seal and "[L2 ✓]" in seal:
+            allow = False
+        elif kind == "housekeeping":
+            if hk_rejected:
+                allow = True
+            elif hk_accepted or accepted == "housekeeping":
+                allow = False
+            else:
+                allow = is_duty_overdue(state, "housekeeping") and (second_turn or shown == "housekeeping")
+        else:
+            allow = (
+                accepted != kind
+                and is_duty_overdue(state, kind)
+                and (second_turn or shown == kind)
+            )
+        if allow:
+            if has_seal:
+                canonical = (
+                    ("[L1+LETTER ✗]" if "[2 STEPS" in seal else "[L1 ✗]")
+                    if kind == "l1"
+                    else badges[0]
+                )
+                for b in badges:
+                    if b != canonical and b in seal:
+                        seal = seal.replace(" " + b, "").replace(b, "")
+                if canonical not in seal:
+                    seal = seal.rstrip() + " " + canonical
+        else:
+            if has_seal:
+                for b in badges:
+                    if b in seal:
+                        seal = seal.replace(" " + b, "").replace(b, "")
+            _strip_kind_guidance(resp, kind)
+    if has_seal:
+        resp["seal"] = seal.rstrip()
+
+
+def _strip_carried_badges(resp, shown_kind, accepted_kind):
+    """Backwards-compatible helper: strip L1/L2 badges when not shown or accepted."""
+    if not isinstance(resp, dict):
+        return
+    shown = str(shown_kind or "")
+    accepted = str(accepted_kind or "")
+    for level in ("l1", "l2"):
+        if shown == level and accepted != level:
+            continue
+        raw_seal = resp.get("seal")
+        if isinstance(raw_seal, str) and raw_seal:
+            seal = raw_seal
+            for b in _KIND_BADGES[level]:
+                seal = seal.replace(" " + b, "").replace(b, "")
+            resp["seal"] = seal.rstrip()
+        _strip_kind_guidance(resp, level)
 
 
 def _enforce_one_heavy(resp, state, ctx, prev_backlog):
@@ -1484,7 +1682,7 @@ def apply(resp, ctx=None):
         resp["duty_result"] = {k: v for k, v in result.items() if k != "kind"}
         kind = result.get("kind") or "other"
         if accepted:
-            _clear_miss(state, kind)
+            clear_issued(state, kind)
             state["rejected"] = None
             state["gate_kind"] = ""
             if kind == "sync":
@@ -1522,6 +1720,12 @@ def apply(resp, ctx=None):
                     pass
         else:
             state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
+    if resp.get("l1_closed") or resp.get("l1_snoozed"):
+        clear_issued(state, "l1")
+    if resp.get("l2_closed") or resp.get("l2_snoozed"):
+        clear_issued(state, "l2")
+    if resp.get("housekeeping_ack") and resp.get("housekeeping_note") != "не засчитано":
+        clear_issued(state, "housekeeping")
     recap = ctx.get("recap") if "recap" in ctx else req.get("recap")
     recap_closed_unsealed = False
     _still_missed = any(
@@ -1535,7 +1739,7 @@ def apply(resp, ctx=None):
             state["sync_closed_turn"] = int(state.get("turn") or 0)
         # A saved recap is how an unsealed gap is closed. The miss counter must not survive it.
         # A partial recap leaves remaining missed_turns in duties; keep that duty.
-        _clear_miss(state, "unsealed")
+        clear_issued(state, "unsealed")
         recap_closed_unsealed = True
     if second_turn:
         try:
@@ -1586,7 +1790,7 @@ def apply(resp, ctx=None):
         elif replaced and isinstance(ctx.get("state"), dict):
             ctx["state"].clear()
             ctx["state"].update(state)
-        _strip_carried_badges(resp, "", _acc)
+        _reconcile_seal_badges(resp, state, "", _acc, second_turn=True)
         try:
             from app.housekeeping import strip_accepted_badge as _strip_clean
             _strip_clean(resp)
@@ -1632,9 +1836,14 @@ def apply(resp, ctx=None):
         shown = None
         chosen = None
     gateable = bool(shown and chosen and _gateable(chosen, author) and str(shown.get("do") or "").strip())
+    _pre_miss_kind = ""
+    _pre_miss_val = 0
+    _pre_gate_kind = state.get("gate_kind") or ""
     if chosen and gateable and count_turn and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
-        state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
+        _pre_miss_kind = kind
+        _pre_miss_val = int(state["miss"].get(kind) or 0)
+        state["miss"][kind] = _pre_miss_val + 1
         if int(state["miss"][kind]) >= _gate_at(kind):
             state["gate_kind"] = kind
     gated = False
@@ -1698,9 +1907,52 @@ def apply(resp, ctx=None):
     _prev_backlog = state.get("l1_backlog_at")
     _acc = str(result.get("kind") or "") if accepted else ""
     publish_summary_material(resp, state, second_turn=False, skip_kind=_acc)
-    if _l1_old_debt(due_now, shown) and (showing_l1 or isinstance(resp.get("l1_material"), dict)):
+    _had_l1_mat_pre = isinstance(resp.get("l1_material"), dict)
+    _had_l2_mat_pre = isinstance(resp.get("l2_material"), dict)
+    if _l1_old_debt(due_now, shown) and (showing_l1 or _had_l1_mat_pre):
         state["l1_backlog_at"] = int(state.get("turn") or 0)
     _enforce_one_heavy(resp, state, ctx, _prev_backlog)
+    # Single linear rule: if keep_one_heavy stripped l1_material/l2_material,
+    # the summary duty was NOT delivered on this turn (roll back miss & drop duty_now).
+    # And for seal flags, record_issued() ONLY fires for L1/L2 when material is actually present.
+    _dn_cur = resp.get("duty_now") if isinstance(resp.get("duty_now"), dict) else None
+    _dn_kind = str((_dn_cur or {}).get("kind") or "").strip().lower()
+    _l1m = resp.get("l1_material")
+    _has_l1_mat = bool(isinstance(_l1m, dict) and _l1m.get("turns") and _l1m.get("source_event_ids"))
+    _l2m = resp.get("l2_material")
+    _has_l2_mat = bool(isinstance(_l2m, dict) and _l2m.get("l1_summaries"))
+    if _dn_kind == "l1" and _had_l1_mat_pre and not _has_l1_mat:
+        if _pre_miss_kind == "l1":
+            state["miss"]["l1"] = _pre_miss_val
+            state["gate_kind"] = _pre_gate_kind
+        resp.pop("duty_now", None)
+        _strip_kind_guidance(resp, "l1")
+        _dn_cur = None
+        _dn_kind = ""
+    elif _dn_kind == "l2" and _had_l2_mat_pre and not _has_l2_mat:
+        if _pre_miss_kind == "l2":
+            state["miss"]["l2"] = _pre_miss_val
+            state["gate_kind"] = _pre_gate_kind
+        resp.pop("duty_now", None)
+        _strip_kind_guidance(resp, "l2")
+        _dn_cur = None
+        _dn_kind = ""
+    if _dn_cur and _dn_kind and count_turn and not rejected_now and not closed_chosen:
+        _mat_ok = (
+            _has_l1_mat if _dn_kind == "l1"
+            else (_has_l2_mat if _dn_kind == "l2" else True)
+        )
+        if _mat_ok:
+            _sig = ""
+            if _dn_kind in ("l1", "l2") and isinstance(_dn_cur.get("draft"), dict):
+                _sig = ",".join(str(x) for x in (_dn_cur["draft"].get("source_event_ids") or []))
+            record_issued(state, _dn_kind, sig=_sig, turn_no=state.get("turn"))
+    if _dn_cur and _dn_kind == "profile" and ctx.get("user"):
+        try:
+            from app import profile as _pf_iss
+            _pf_iss.mark_duties_issued(ctx.get("user") or "", [str(_dn_cur.get("id") or "")])
+        except Exception:
+            pass
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)
@@ -1709,7 +1961,7 @@ def apply(resp, ctx=None):
     elif replaced and isinstance(ctx.get("state"), dict):
         ctx["state"].clear()
         ctx["state"].update(state)
-    _strip_carried_badges(resp, _shown_level(resp), _acc)
+    _reconcile_seal_badges(resp, state, _shown_kind(resp), _acc, second_turn=False)
     try:
         from app.housekeeping import strip_accepted_badge as _strip_clean
         _strip_clean(resp)

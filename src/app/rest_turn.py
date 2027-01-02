@@ -1971,11 +1971,18 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _nonce_valid = bool(_open_ft and _nonce_ok(_nonce_s, _echoed_nonce))
         else:
             _nonce_valid = _nonce_ok(_nonce_s, _echoed_nonce) if (_nonce_s and _echoed_nonce) else None
+        _ov_flags = {}
+        if not _worker_seal:
+            try:
+                from app.duty_now import seal_overdue_flags as _seal_ov
+                _ov_flags = _seal_ov(COMPACT_DB, user, session_id or "rest", chain=_bchain or "")
+            except Exception:
+                _ov_flags = {}
         _judged = _judge_seal(
             step1=bool(_had_first_turn), uid=user, actor=agent_token or "", session=session_id or "rest",
             issued=_issued_s if _open_ft else "", had_mandatory=bool(_mand_n) and _open_ft,
             no_read=no_read, unverified=bool(unverified), search_as=search_as, user_message=user_message,
-            l1_pending=_l1p if _open_ft else 0, l2_pending=_l2p if _open_ft else 0,
+            l1_overdue=bool(_ov_flags.get("l1")), l2_overdue=bool(_ov_flags.get("l2")),
             has_draft=bool(str(draft or answer or "").strip()),
             worker=_worker_seal, nonce_ok=_nonce_valid,
         )

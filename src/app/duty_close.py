@@ -230,9 +230,10 @@ def _seal_mark(resp, show, mark="[L1 ✗]"):
         if use not in seal:
             resp["seal"] = seal.rstrip() + " " + use
         return
-    for token in (use, mark):
+    tokens = (use, mark, "[L1+LETTER ✗]", "[L1 ✗]") if mark.startswith("[L1") else (use, mark)
+    for token in tokens:
         seal = seal.replace(" " + token, "").replace(token, "")
-    resp["seal"] = seal
+    resp["seal"] = seal.rstrip()
 
 
 def l2_friction_line(ignored, pending=0):
@@ -1237,10 +1238,8 @@ def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None, s
     _save(db, user, sess, "l2", row)
     if show:
         _apply_l2_friction(resp, l2_friction_line(row["ignored"], _pending_n2(resp)))
-        _seal_mark(resp, int(row["ignored"]) >= 3, mark="[L2 ✗]")
     else:
         _clear_l2(resp, auto=False)
-        _seal_mark(resp, int(row["ignored"]) >= 3, mark="[L2 ✗]")
     return _present(resp, ctx)
 
 
@@ -1329,6 +1328,7 @@ def _settle(resp, ctx, db, user, session, turn_no):
         if l2_ok:
             resp.pop("l2_error", None)
         _clear_l2(resp, auto=False)
+        _seal_mark(resp, False, mark="[L2 ✗]")
         row2 = _load(db, user, sess, "l2")
         row2["ignored"] = 0
         row2["auto"] = 0
@@ -1426,7 +1426,6 @@ def _settle(resp, ctx, db, user, session, turn_no):
     _save(db, user, sess, "l1", row)
     if show:
         _apply_friction(resp, friction_line(row["ignored"], _pending_n(resp)))
-        _seal_mark(resp, int(row["ignored"]) >= 3)
     else:
         _clear_l1(resp, auto=False)
         _seal_mark(resp, False)

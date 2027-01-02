@@ -194,7 +194,9 @@ class TestGb36C10(unittest.TestCase):
             self.assertTrue(resp["summary_due"]["l1"].startswith("[WARNING]"))
             DC.settle(resp, {"draft_rows": rows}, path, "u", "friction", 3)
             self.assertIn("ERROR: PENDING_L1_CONFIRMATION", resp["summary_due"]["l1"])
-            self.assertIn("[L1 ✗]", resp["seal"])
+            # Single linear seal-flag rule: duty_close.settle no longer stamps [L1 ✗] on a
+            # parallel ignored>=3 path; only duty_now's issued+overdue lifecycle sets seal flags.
+            self.assertNotIn("[L1 ✗]", resp["seal"])
             ask = "L1 OVERDUE marker C6 uncovered turns need a summary"
             held = {"summary_due": {"l1": ask, "l1_pending": 31}, "duties": [{"id": "duty_rules", "rules": ["r"]}]}
             DC.settle(held, {}, path, "u", "keep", 1)
@@ -278,7 +280,9 @@ class TestGb36C10(unittest.TestCase):
             for n in range(1, 5):
                 DC.settle(resp, {"nag_limit": 5, "draft_rows": rows}, path, "u", "l2only", n)
                 if n == 3:
-                    self.assertIn("[L2 ✗]", resp["seal"])
+                    # Single linear seal-flag rule: duty_close.settle no longer stamps [L2 ✗] on a
+                    # parallel ignored>=3 path; only duty_now's issued+overdue lifecycle sets seal flags.
+                    self.assertNotIn("[L2 ✗]", resp["seal"])
                     self.assertIn("ERROR: PENDING_L1_CONFIRMATION", resp["summary_due"]["l2"])
                 resp["summary_due"] = {"l2": line, "l2_pending": 4}
                 resp["seal"] = "🔐 SKV | #4·abcd | [READ ✓]"
