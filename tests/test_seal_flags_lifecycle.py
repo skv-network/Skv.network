@@ -165,18 +165,18 @@ class TestSealFlagsLifecycle(unittest.TestCase):
         self.assertEqual(r1_s1["duty_now"]["kind"], "l1")
         self.assertIn("l1_material", r1_s1)
         self.assertEqual(r1_s1["l1_material"]["letter"], prev_let)
-        self.assertEqual(r1_s1["letter_from_past"], prev_let)
+        self.assertNotIn("letter_from_past", r1_s1)
         self.assertNotIn("[L1+LETTER ✗]", r1_s1["seal"])
         self.assertFalse(DN.seal_overdue_flags(db, "u1", "s1")["l1"])
 
-        # Turn 1 Step 2: l1_material and letter_from_past survive to Step 2; still clean seal
+        # Turn 1 Step 2: l1_material (with prev_letter inside) survives to Step 2; standalone letter_from_past stays on 1/5/10 schedule
         r1_s2 = DN.apply(
             {"verdict": "pass", "saved": True, "seal": BASE_SEAL, "summary_due": _l1_due(pending=15, prev_letter=prev_let), "duties": []},
             {"state_db": db, "user": "u1", "session": "s1", "message": "t1", "second_turn": True},
         )
         self.assertIn("l1_material", r1_s2)
         self.assertEqual(r1_s2["l1_material"]["letter"], prev_let)
-        self.assertEqual(r1_s2["letter_from_past"], prev_let)
+        self.assertNotIn("letter_from_past", r1_s2)
         self.assertNotIn("[L1+LETTER ✗]", r1_s2["seal"])
 
         # Turn 2 Step 1: L1 still open, re-issued with material -> count=2 -> OVERDUE
@@ -233,7 +233,7 @@ class TestSealFlagsLifecycle(unittest.TestCase):
         self.assertEqual(r1["duty_now"]["kind"], "l2")
         self.assertIn("l2_material", r1)
         self.assertEqual(r1["l2_material"]["letter"], prev_let)
-        self.assertEqual(r1["letter_from_past"], prev_let)
+        self.assertNotIn("letter_from_past", r1)
         self.assertNotIn("[L2 ✗]", r1["seal"])
         self.assertFalse(DN.seal_overdue_flags(db, "u2", "s2")["l2"])
 
@@ -326,7 +326,6 @@ class TestSealFlagsLifecycle(unittest.TestCase):
         cases = [
             ("housekeeping", "[CLEAN ✗]", {"id": "housekeeping", "kind": "housekeeping", "do": "clean board"}, "cleanup_ok"),
             ("vote", "[VOTE ✗]", {"id": "vote", "kind": "vote", "cube_id": "cube_12345678", "do": "vote cube"}, "vote_nothing"),
-            ("cube", "[CUBE ✗]", {"id": "cube_harvest", "kind": "cube", "do": "publish a cube"}, "cube_nothing"),
             ("unsealed", "[GAP ✗]", {"id": "unsealed_gap", "kind": "unsealed_gap", "n": 1, "do": "send recap"}, "unsealed_gap_nothing"),
         ]
         for kind, badge, duty_item, close_duty in cases:

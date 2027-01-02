@@ -134,6 +134,9 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
         "and lasting user context. "
         "Profile cleanup is part of this L2: in profile_review, keep, supersede, retract, or dismiss "
         "the rows in profile_rows (and open profile duties), or send no_changes with a reason. "
+        "Experience cube for this L2 period: using the attached author_cube template, publish one reusable "
+        'cube drawn from this L2 period via cube_create(...), or close with duty="cube_nothing" and '
+        'duty_reason="<why>". '
         'Optional: for lasting items in l2_tail_candidates, add "PROMOTE_TAILS: <id>" (max 2) or '
         '"CLOSED_TAILS: <id>"; omit to drop the rest permanently. '
         "Read the L1 summaries below and prev_l2. l1:<rowid> is a summary row, not an event id. "

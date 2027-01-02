@@ -291,7 +291,7 @@ def uncovered_window(user, level=1, events_db="", chain_id=None):
 
 
 def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", events_db="", shared_db=""):
-    """Collect open DB-backed duties (summary_due L1/L2, vote/rate_missed, cube_harvest) for Step 1 context turns."""
+    """Collect open DB-backed duties (summary_due L1/L2, vote/rate_missed) for Step 1 context turns."""
     out = {}
     if not user:
         return out
@@ -393,32 +393,6 @@ def context_duties(user, chain_id="", actor_id="", key_id="", session_id="", eve
             if rate_just:
                 out["rate_nudged_now"] = rate_just
                 store_rate_nudged(rate_just)
-        except Exception:
-            pass
-    if _resolved_actor and path and os.path.isfile(path):
-        try:
-            _rc = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
-            try:
-                from app.room import skills_harvest as _sh
-                _hnote = _sh.context_note(
-                    _rc, _resolved_key, _resolved_actor, user_id=user, shared_db=sp or None,
-                )
-                if _hnote:
-                    _hitem = _sh.duty_item(_hnote)
-                    if _hitem:
-                        duties.append(_hitem)
-                        out["cube_harvest"] = _hitem
-            finally:
-                _rc.close()
-        except Exception:
-            pass
-    if not _resolved_actor:
-        try:
-            from app import cube_harvest as _ch
-            ch = _ch.due(user, "turn")
-            if isinstance(ch, dict) and ch.get("cube_harvest"):
-                duties.append(ch["cube_harvest"])
-                out["cube_harvest"] = ch["cube_harvest"]
         except Exception:
             pass
     if duties:
@@ -709,15 +683,11 @@ def publish_summary_material(resp, state, second_turn=False, skip_kind=""):
     mat = _l1_material(pkg) if (pkg and not below and not quiet and skip_kind != "l1") else None
     if mat:
         resp["l1_material"] = mat
-        if mat.get("letter") and not resp.get("letter_from_past"):
-            resp["letter_from_past"] = mat["letter"]
     else:
         resp.pop("l1_material", None)
     l2 = _l2_material(due) if skip_kind != "l2" else None
     if l2:
         resp["l2_material"] = l2
-        if l2.get("letter") and not resp.get("letter_from_past"):
-            resp["letter_from_past"] = l2["letter"]
     else:
         resp.pop("l2_material", None)
 
@@ -1449,7 +1419,6 @@ _CARRY_BADGES = (
     ("l2", "[L2 ✗]"),
     ("housekeeping", "[CLEAN ✗]"),
     ("vote", "[VOTE ✗]"),
-    ("cube", "[CUBE ✗]"),
     ("unsealed", "[GAP ✗]"),
 )
 _KIND_BADGES = {
@@ -1540,6 +1509,9 @@ def _reconcile_seal_badges(resp, state, shown_kind, accepted_kind, second_turn=F
         if kind == "l1" and has_seal and "[L1+LETTER ✓]" in seal:
             allow = False
         elif kind == "l2" and has_seal and "[L2 ✓]" in seal:
+            allow = False
+        elif kind == "cube":
+            # Standalone cube_harvest is removed; cube authoring rides with the L2 duty ([L2 ✗]).
             allow = False
         elif kind == "housekeeping":
             if hk_rejected:
@@ -1768,23 +1740,10 @@ def apply(resp, ctx=None):
         if isinstance(resp.get("l1_material"), dict) and _l1_old_debt(due_now):
             state["l1_backlog_at"] = int(state.get("turn") or 0)
         _enforce_one_heavy(resp, state, ctx, _prev_backlog)
-        # Keep a due per-agent cube_harvest alive on step 2 even when duties are stripped.
-        _due_harvest = None
-        if _acc != "cube":
-            if isinstance(resp.get("cube_harvest"), dict) and resp["cube_harvest"].get("due"):
-                _due_harvest = resp["cube_harvest"]
-            else:
-                for _d in (resp.get("duties") or []):
-                    if isinstance(_d, dict) and (_d.get("duty") == "cube_harvest" or _d.get("id") == "cube_harvest") and _d.get("due", True):
-                        _due_harvest = _d
-                        break
-        else:
-            resp.pop("cube_harvest", None)
+        resp.pop("cube_harvest", None)
         if not ctx.get("verbose"):
             for key in _DROP:
                 resp.pop(key, None)
-        if _due_harvest is not None:
-            resp["cube_harvest"] = _due_harvest
         if own_state:
             _save(ctx.get("state_db") or "", ctx.get("user") or "", _state_sess, state)
         elif replaced and isinstance(ctx.get("state"), dict):

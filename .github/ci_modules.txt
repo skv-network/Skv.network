@@ -95,3 +95,4 @@ test_cube_creation_quality
 test_cube_search_idf
 test_cube_search_no_fallback
 test_seal_flags_lifecycle
+test_cube_l2_letter_fixes

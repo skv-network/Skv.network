@@ -195,33 +195,32 @@ class TestCubeCreationQuality(unittest.TestCase):
         c.commit()
         c.close()
 
-        # Account timer says NOT due, yet grok-bot's per-agent timer IS overdue.
+        # Even when grok-bot's per-agent harvest timer is old, standalone cube_harvest is NOT delivered outside L2.
         with mock.patch("app.cube_harvest.due", return_value={}):
             cd_due = duty_now.context_duties(
                 "owner@example.com", actor_id=tok_a, events_db=acct_db, shared_db=self.shared_db,
             )
-            self.assertIn("cube_harvest", cd_due)
-            self.assertTrue(cd_due["cube_harvest"]["due"])
-            self.assertTrue(any(isinstance(d, dict) and d.get("duty") == "cube_harvest" for d in cd_due.get("duties", [])))
+            self.assertNotIn("cube_harvest", cd_due)
+            self.assertFalse(any(isinstance(d, dict) and d.get("duty") == "cube_harvest" for d in cd_due.get("duties", [])))
 
-            # grok-build was recently resolved -> must NOT receive cube_harvest.
+            # grok-build also receives no standalone cube_harvest.
             cd_fresh = duty_now.context_duties(
                 "owner@example.com", actor_id="grok-build", key_id="k1", events_db=acct_db, shared_db=self.shared_db,
             )
             self.assertNotIn("cube_harvest", cd_fresh)
 
-        # Step 2: due cube_harvest survives even when duties are stripped.
+        # Step 2: standalone cube_harvest is stripped and never re-injected outside L2.
         step2_resp = {
             "verdict": "pass",
             "saved": True,
             "seal": "#002",
-            "duties": [cd_due["cube_harvest"]],
+            "cube_harvest": {"duty": "cube_harvest", "due": True, "do": "old"},
+            "duties": [{"duty": "cube_harvest", "due": True, "do": "old"}],
         }
         out2 = duty_now.apply(step2_resp, {"state": {}, "second_turn": True})
         out2 = turn_layer.shape_second_turn(out2, user="owner@example.com", user_message="hi", answer="done", strip_context=True)
         self.assertNotIn("duties", out2)
-        self.assertIn("cube_harvest", out2)
-        self.assertTrue(out2["cube_harvest"]["due"])
+        self.assertNotIn("cube_harvest", out2)
 
     # ---- Task D ----
     def test_d_other_agent_cube_does_not_auto_close_harvest(self):

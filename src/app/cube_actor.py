@@ -43,11 +43,16 @@ def resolve_actor(api_key, agent_token="", session_id="", user_id=""):
                 who = gate(info, conn, agent_token=agent_token, session_id=session_id or "mcp")
             finally:
                 conn.close()
-        elif user_id:
+            if isinstance(who, dict) and who.get("ok") and not who.get("implicit") and not who.get("error"):
+                actor = str(who.get("actor_id") or "")[:80]
+                if actor and not _WINDOW.match(actor):
+                    return actor
+        eff_uid = user_id or (info.get("user_id") if isinstance(info, dict) else "") or ""
+        if eff_uid:
             import os, sqlite3
             from app.memory_v2 import db_path
             from app.room.identity import token_hash
-            path = db_path(user_id)
+            path = db_path(eff_uid)
             if not path or not os.path.isfile(path):
                 return ""
             conn = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=5)
@@ -65,14 +70,7 @@ def resolve_actor(api_key, agent_token="", session_id="", user_id=""):
             if _WINDOW.match(actor):
                 return ""
             return actor
-        else:
-            return ""
-        if not isinstance(who, dict) or not who.get("ok") or who.get("implicit") or who.get("error"):
-            return ""
-        actor = str(who.get("actor_id") or "")[:80]
-        if _WINDOW.match(actor):
-            return ""
-        return actor
+        return ""
     except Exception:
         return ""
 

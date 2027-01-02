@@ -527,19 +527,7 @@ def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id="", 
 
 
 def _harvest_fallback(result, user, duty=""):
-    """Per-account cube_harvest when this call has no identified agent. Remember already closed aliases."""
-    if not user or not isinstance(result, dict) or result.get("cube_harvest"):
-        return result
-    try:
-        from app import cube_harvest as _ch
-        extra = _ch.due(user, "turn")
-        if extra:
-            result = dict(result)
-            result.update(extra)
-            if result.get("cube_harvest"):
-                result["duties"] = [result["cube_harvest"]] + list(result.get("duties") or [])
-    except Exception as exc:
-        print("[room] harvest fallback skipped: %s" % type(exc).__name__, flush=True)
+    """Standalone cube_harvest delivery is disabled; cube authoring rides with L2."""
     return result
 
 
@@ -1781,8 +1769,6 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                         body["summary_due"] = _cd["summary_due"]
                     if _cd.get("duties"):
                         body["duties"] = list(body.get("duties") or []) + list(_cd["duties"])
-                    if _cd.get("cube_harvest") and not body.get("cube_harvest"):
-                        body["cube_harvest"] = _cd["cube_harvest"]
                     if _cd.get("rate_nudged_now") and not body.get("rate_nudged_now"):
                         body["rate_nudged_now"] = _cd["rate_nudged_now"]
             except Exception:
@@ -2057,8 +2043,6 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if ext and isinstance(saved, dict) and saved.get("summary_due"):
         saved = dict(saved); saved.pop("summary_due", None)
     duties = [saved.get(k) for k in ("cube_duty", "duties", "duty_errors", "reminders") if isinstance(saved, dict) and saved.get(k)]
-    if isinstance(saved, dict) and saved.get("cube_harvest"):
-        duties.insert(0, saved["cube_harvest"])
     if isinstance(saved, dict) and isinstance(saved.get("task_cube"), dict) and saved["task_cube"].get("note") and not ext:
         duties = ["TASK CUBE: " + str(saved["task_cube"]["note"])] + duties   # T71
     if isinstance(saved, dict) and isinstance(saved.get("duty_rules"), dict) and saved["duty_rules"].get("rules") and not ext:

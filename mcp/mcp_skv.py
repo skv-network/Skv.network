@@ -1727,8 +1727,6 @@ def _recap_duties(resps: list, mts: list):
             if d.get(k): add(_shrink(d.get(k), 300))
         for pd in d.get("profile_duties") or []: add(pd)
     _append_rules_once(duties, last)
-    for d in resps:
-        if d.get("cube_harvest"): add(d["cube_harvest"], front=True)
     sd = last.get("summary_due")
     if isinstance(sd, dict) and sd.get("l1_pending", 0) >= 20:
         add({"id": "l1_overdue", "kind": "summary", "do": sd.get("l1"), "source_event_ids": sd.get("l1_source_event_ids")}, front=True)
@@ -2116,12 +2114,6 @@ def _room_rest_finish(res: str, agent_token: str, session_id: str, context_state
         for key in ("while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "next"):
             if pack.get(key):
                 o[key] = pack[key]
-        if pack.get("cube_harvest"):
-            o["cube_harvest"] = pack["cube_harvest"]
-            o["duties"] = list(o.get("duties") or []) + [pack["cube_harvest"]]
-        elif pack.get("skills_harvest"):
-            o["cube_harvest"] = pack["skills_harvest"]
-            o["duties"] = list(o.get("duties") or []) + [pack["skills_harvest"]]
         return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
     return res
 
@@ -2188,16 +2180,6 @@ def _room_finish_turn(res: str, agent_token: str, session_id: str, context_state
                 o["identify_hint"] = SOFT_IDENTIFY_HINT
         except Exception as exc:
             print("[room] nudge skipped: %s" % type(exc).__name__, flush=True)
-        try:
-            from app import cube_harvest as _ch
-            user = (info or {}).get("user_id") or ""
-            extra = _ch.due(user, "turn") if user else {}
-            if extra:
-                o.update(extra)
-                if o.get("cube_harvest"):
-                    o["duties"] = [o["cube_harvest"]] + list(o.get("duties") or [])
-        except Exception as exc:
-            print("[room] harvest fallback skipped: %s" % type(exc).__name__, flush=True)
         return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
     try:
         _room_src()

@@ -388,27 +388,51 @@ def attach(resp, uid, actor="", chain="", turn_no=0, is_step1=True, on_reset=Fal
             if not row or not row["points"]:
                 return resp
             n = int(turn_no or 0)
+            created = int(row.get("created_turn") or 0)
+            shown_first = int(row.get("shown_first") or 0)
+            shown_fifth = int(row.get("shown_fifth") or 0)
+            shown_tenth = int(row.get("shown_tenth") or 0)
+            shown_reset = int(row.get("shown_reset") or 0)
             col = None
             prev = 0
             new = n or 1
-            if row["shown_first"] == 0:
-                col = "shown_first"
-                prev = 0
-                new = n or 1
-            elif on_reset and int(row.get("shown_reset") or 0) == 0:
-                # Already shown in the session that wrote it. The next
-                # session or compression still has to bring the letter back once.
-                col = "shown_reset"
-                prev = 0
-                new = n or 1
-            elif row["shown_fifth"] == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 5:
-                col = "shown_fifth"
-                prev = int(row.get("shown_fifth") or 0)
-                new = n
-            elif int(row.get("shown_tenth") or 0) == 0 and row["shown_first"] > 0 and n >= row["shown_first"] + 10:
-                col = "shown_tenth"
-                prev = int(row.get("shown_tenth") or 0)
-                new = n
+            if created > 0:
+                delta = n - created
+                if delta == 1 and shown_first == 0:
+                    col = "shown_first"
+                    prev = 0
+                    new = n
+                elif delta == 5 and shown_fifth == 0:
+                    col = "shown_fifth"
+                    prev = 0
+                    new = n
+                elif delta == 10 and shown_tenth == 0:
+                    col = "shown_tenth"
+                    prev = 0
+                    new = n
+                elif on_reset and shown_reset == 0:
+                    # Recovery pack after compression or new session brings the letter back once.
+                    col = "shown_reset"
+                    prev = 0
+                    new = n or 1
+            else:
+                # Legacy rows written with created_turn=0: anchor turn 1 at first step-1 seen.
+                if shown_first == 0 and n >= 1:
+                    col = "shown_first"
+                    prev = 0
+                    new = n
+                elif shown_first > 0 and (n - shown_first) == 4 and shown_fifth == 0:
+                    col = "shown_fifth"
+                    prev = 0
+                    new = n
+                elif shown_first > 0 and (n - shown_first) == 9 and shown_tenth == 0:
+                    col = "shown_tenth"
+                    prev = 0
+                    new = n
+                elif on_reset and shown_reset == 0:
+                    col = "shown_reset"
+                    prev = 0
+                    new = n or 1
             if col:
                 resp["letter_from_past"] = {
                     "from_l1": row["l1_sid"],

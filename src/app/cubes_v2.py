@@ -216,6 +216,344 @@ def format_gate_error(missing):
     )
 
 
+_EV_CITE_RE = re.compile(r"\[ev:([^\[\]\s]+)\]", re.I)
+_EV_PLACEHOLDERS = frozenset((
+    "id", "<id>", "example", "ev_id", "event_id", "todo", "tbd", "none", "n/a", "na", "this", "...",
+))
+_PLACEHOLDER_VALUES = frozenset((
+    "", "-", "--", "---", "n/a", "na", "none", "nothing", "null", "nil",
+    "todo", "tbd", "xxx", "tba", "...", "placeholder", "fill in", "insert here",
+    "same", "all", "any", "always", "never", "yes", "no", "ok",
+))
+_ANGLE_PLACEHOLDER_RE = re.compile(r"^\s*(?:<[^>]{1,120}>|\[[^\]]{1,120}\])\s*$")
+_SECTION_BOUNDARY_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*)?(?:when\s+not|when\s+to|when|do\s+instead|instead|example|obvious|"
+    r"anti-?pattern|miss|scope|check|evidence|когда\s+не|когда|вместо|пример|область|проверь)\s*[:—-]",
+    re.I,
+)
+_WHEN_NOT_HDR_RE = re.compile(
+    r"(?:^|\n|\.\s+)\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:when\s+not|anti-?pattern|miss|когда\s+не|антипаттерн|промах)\s*[:—-]\s*",
+    re.I,
+)
+_SCOPE_HDR_RE = re.compile(
+    r"(?:^|\n|\.\s+)\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:scope|check|область|проверь)\s*[:—-]\s*",
+    re.I,
+)
+_L1_RECAP_PHRASES_RE = re.compile(
+    r"\b(?:l1\s+summary|l1\s+recap|session\s+recap|session\s+summary|turn\s+summary|"
+    r"conversation\s+summary|daily\s+recap|meeting\s+recap|work\s+log|progress\s+summary|"
+    r"what\s+we\s+did\s+in\s+this\s+session)\b",
+    re.I,
+)
+_L1_STAGE_RE = re.compile(r"(?:^|\n)\s*(?:[-*•]\s*)?stage\s+\d+\s*[:—-]", re.I)
+_L1_STITCH_RE = re.compile(r"(?:^|\n)\s*>>>\s+\S")
+_L1_META_RE = re.compile(r"\b(?:OPEN_TAILS|PROMOTE_TAILS|CLOSED_TAILS|l1_summary|source_event_ids)\s*:", re.I)
+_DUP_STOP = frozenset((
+    "the", "and", "for", "that", "with", "this", "from", "when", "not", "instead",
+    "example", "scope", "before", "after", "into", "over", "under", "then", "than",
+    "have", "has", "had", "are", "was", "were", "will", "should", "must", "can",
+    "use", "using", "used", "only", "also", "just", "very", "more", "most", "such",
+    "anti", "pattern", "verify", "check", "rule", "rules", "cube", "evidence",
+))
+
+
+def _is_protected_cube_id(cube_id):
+    cid = (cube_id or "").strip()
+    return cid.startswith(("cube_const_", "cube_skill_const", "cube_archive_const"))
+
+
+def _extract_section_body(text, hdr_re):
+    """Return the first matched section's body text up to the next section header or end."""
+    m = hdr_re.search(text or "")
+    if not m:
+        return ""
+    rest = (text or "")[m.end():]
+    nxt = _SECTION_BOUNDARY_RE.search(rest)
+    body = rest[:nxt.start()] if nxt else rest
+    return body.strip()
+
+
+def _is_substantive_section(body):
+    """True when a section body has real content rather than empty/placeholder filler."""
+    cleaned = re.sub(r"^[\s\-*•\"'`]+|[\s\"'`]+$", "", (body or "").strip())
+    if not cleaned:
+        return False
+    if _ANGLE_PLACEHOLDER_RE.match(cleaned):
+        return False
+    low = re.sub(r"[\s.!?]+$", "", cleaned.lower())
+    if low in _PLACEHOLDER_VALUES:
+        return False
+    # Reject values that are only placeholder tokens like "<...> / n/a" or "TODO: ..."
+    if re.match(r"^(?:todo|tbd|n/a|na|placeholder)\b[:\s-]*$", low):
+        return False
+    if "<" in cleaned and ">" in cleaned:
+        stripped_angles = re.sub(r"<[^>]{1,120}>", "", cleaned).strip(" .,:;-/()")
+        if not stripped_angles:
+            return False
+    words = re.findall(r"[a-z0-9а-яё]{2,}", low)
+    alnum_len = sum(len(w) for w in words)
+    return len(words) >= 2 and alnum_len >= 8
+
+
+def substantive_sections_missing(essence="", rules="", kind="moment", cube_id="", skill_md=""):
+    """Check that When NOT and Scope are present and carry substantive, non-placeholder content."""
+    if _is_protected_cube_id(cube_id):
+        return []
+    k = (kind or "moment").strip().lower()
+    if k in _FMT_SKIP_KIND:
+        return []
+    fields = [p for p in (rules or "", skill_md or "", essence or "") if p]
+
+    def _find_body(hdr_re):
+        for field in fields:
+            if hdr_re.search(field):
+                return _extract_section_body(field, hdr_re)
+        return ""
+
+    bad = []
+    when_not_body = _find_body(_WHEN_NOT_HDR_RE)
+    if not _is_substantive_section(when_not_body):
+        bad.append("When NOT (must be substantive, not empty or placeholder)")
+    scope_body = _find_body(_SCOPE_HDR_RE)
+    if not _is_substantive_section(scope_body):
+        bad.append("Scope (must be substantive, not empty or placeholder)")
+    return bad
+
+
+def is_l1_recap_text(topic="", essence="", rules="", skill_md=""):
+    """True when the submission is an L1/session recap rather than a reusable experience cube."""
+    blob = "\n".join(p for p in (topic or "", essence or "", rules or "", skill_md or "") if p).strip()
+    if not blob:
+        return False
+    if _L1_RECAP_PHRASES_RE.search(blob):
+        return True
+    if _L1_META_RE.search(blob):
+        return True
+    if _L1_STITCH_RE.search(blob):
+        return True
+    if len(_L1_STAGE_RE.findall(blob)) >= 2:
+        return True
+    return False
+
+
+def verify_evidence_ev(user_id, evidence, events_db=""):
+    """Require a real [ev:<id>] in evidence and verify at least one cited id exists in the user's memory.
+
+    Returns (ok: bool, reason: str, verified_ids: list[str]).
+    """
+    ev_text = str(evidence or "").strip()
+    raw_ids = [m.group(1).strip() for m in _EV_CITE_RE.finditer(ev_text)]
+    if not raw_ids:
+        return (
+            False,
+            'evidence must contain a real [ev:<id>] citation from your memory (e.g. "[ev:abc123] why it mattered").',
+            [],
+        )
+    candidates = []
+    for raw in raw_ids:
+        clean = raw.split("@", 1)[0].strip()
+        if not clean or clean.lower() in _EV_PLACEHOLDERS or (clean.startswith("<") and clean.endswith(">")):
+            continue
+        candidates.append(clean)
+    if not candidates:
+        return (
+            False,
+            "evidence contains only a placeholder [ev:...] id; cite a real [ev:<id>] from your memory.",
+            [],
+        )
+    uid = str(user_id or "").strip()
+    if not uid:
+        return (False, "cannot verify [ev:...] evidence without user_id.", [])
+    path = str(events_db or "").strip()
+    if not path:
+        try:
+            from app.memory_v2 import db_path
+            path = db_path(uid) or ""
+        except Exception:
+            path = ""
+    if not path or not os.path.isfile(path):
+        return (
+            False,
+            "evidence [ev:%s] not found in your memory." % candidates[0],
+            [],
+        )
+    import sqlite3 as _sq
+    found = []
+    foreign = []
+    conn = _sq.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=5)
+    try:
+        for cid in candidates:
+            if "::" in cid and not cid.startswith(uid + "::"):
+                foreign.append(cid)
+                continue
+            full = cid if "::" in cid else f"{uid}::{cid}"
+            bare = cid.split("::", 1)[1] if "::" in cid else cid
+            hit = False
+            for tbl in ("event_metadata", "event_archive"):
+                try:
+                    row = conn.execute(
+                        f"SELECT 1 FROM {tbl} WHERE event_id=? OR event_id=? LIMIT 1",
+                        (full, bare),
+                    ).fetchone()
+                    if row:
+                        hit = True
+                        break
+                except _sq.OperationalError:
+                    continue
+            if hit:
+                found.append(full)
+    finally:
+        conn.close()
+    if found:
+        return (True, "", found)
+    if foreign and len(foreign) == len(candidates):
+        return (False, "evidence [ev:%s] belongs to another account." % foreign[0], [])
+    return (
+        False,
+        "evidence [ev:%s] was not found in your memory; cite a real event id." % candidates[0],
+        [],
+    )
+
+
+def _dup_tokens(text):
+    t = _EV_CITE_RE.sub(" ", str(text or "").lower())
+    return {w for w in re.findall(r"[a-z0-9]{3,}", t) if w not in _DUP_STOP}
+
+
+def find_near_duplicate(conn, topic, essence, rules, skill_md="", exclude_cube_id=""):
+    """Search all non-archived cubes in the pool for a near-duplicate.
+
+    Returns dict {cube_id, topic, similarity} when a near-duplicate is found, else None.
+    """
+    new_topic_norm = norm_topic(topic)
+    new_topic_toks = _dup_tokens(topic)
+    new_all_toks = _dup_tokens(" ".join((topic or "", essence or "", rules or "", skill_md or "")))
+    if len(new_all_toks) < 3:
+        return None
+    rows = conn.execute(
+        "SELECT cube_id, subject_action_object, essence, rules_markdown, skill_md "
+        "FROM cubes_new "
+        "WHERE COALESCE(status, '') NOT IN ('archived','deprecated','removed','superseded','rejected','pending_version')"
+    ).fetchall()
+    best = None
+    best_score = 0.0
+    excl = str(exclude_cube_id or "").strip()
+    for cid, old_topic, old_ess, old_rules, old_skill in rows:
+        if not cid or cid == excl:
+            continue
+        old_all_toks = _dup_tokens(" ".join((old_topic or "", old_ess or "", old_rules or "", old_skill or "")))
+        if len(old_all_toks) < 3:
+            continue
+        inter = len(new_all_toks & old_all_toks)
+        if inter < 3:
+            continue
+        union = len(new_all_toks | old_all_toks)
+        jacc = inter / union if union else 0.0
+        overlap = inter / min(len(new_all_toks), len(old_all_toks))
+        same_topic = bool(new_topic_norm) and norm_topic(old_topic) == new_topic_norm
+        old_topic_toks = _dup_tokens(old_topic)
+        t_union = len(new_topic_toks | old_topic_toks)
+        topic_jacc = (len(new_topic_toks & old_topic_toks) / t_union) if t_union else 0.0
+        is_dup = (
+            (jacc >= 0.45 and inter >= 4)
+            or (same_topic and jacc >= 0.30)
+            or (topic_jacc >= 0.65 and overlap >= 0.50 and inter >= 4)
+        )
+        if is_dup and jacc > best_score:
+            best_score = jacc
+            best = {
+                "cube_id": str(cid),
+                "topic": str(old_topic or ""),
+                "similarity": round(jacc, 3),
+            }
+    return best
+
+
+def quality_gate_error(reason, **extra):
+    """Standard quality-gate rejection payload with clear reason, allowed kinds, and ready-to-fill template."""
+    out = {
+        "error": reason,
+        "reason": reason,
+        "allowed_kinds": list(EXPERIENCE_KINDS),
+        "template": author_cube_template(),
+    }
+    out.update(extra)
+    return out
+
+
+def validate_cube_create_quality(
+    *,
+    user_id,
+    topic,
+    essence,
+    rules_markdown,
+    evidence,
+    kind="moment",
+    cube_id="",
+    skill_md="",
+    supersedes="",
+    conn=None,
+    events_db="",
+):
+    """Run all Fix-2 quality checks for cube_create.
+
+    Returns (0, None) when valid, or (http_status, detail_dict) on rejection.
+    """
+    if _is_protected_cube_id(cube_id):
+        return (0, None)
+    fmt_miss = format_missing(essence, rules_markdown, kind, cube_id, skill_md or "")
+    if fmt_miss:
+        msg = format_gate_error(fmt_miss)
+        return (
+            400,
+            quality_gate_error(
+                msg,
+                missing=fmt_miss,
+                hint="Use kind in moment|fact|culture|lifehack|warning|code (carrier=skill for skills) and include all 5 sections: When, Do instead, Example, When NOT, Scope.",
+            ),
+        )
+    sub_miss = substantive_sections_missing(essence, rules_markdown, kind, cube_id, skill_md or "")
+    if sub_miss:
+        return (
+            400,
+            quality_gate_error("cube quality: " + "; ".join(sub_miss), missing=sub_miss),
+        )
+    if is_l1_recap_text(topic, essence, rules_markdown, skill_md or ""):
+        return (
+            400,
+            quality_gate_error(
+                "cube quality: text looks like an L1/session recap rather than a reusable experience rule.",
+            ),
+        )
+    ev_ok, ev_reason, _ev_ids = verify_evidence_ev(user_id, evidence, events_db=events_db)
+    if not ev_ok:
+        return (400, quality_gate_error(ev_reason))
+    if conn is not None and not (supersedes or "").strip():
+        near_dup = find_near_duplicate(conn, topic, essence, rules_markdown, skill_md=skill_md or "")
+        if near_dup:
+            mcid = near_dup["cube_id"]
+            mtopic = near_dup["topic"]
+            msg = (
+                f'Near-duplicate cube already exists: {mcid} (topic: "{mtopic}"). '
+                f'Do not create a duplicate; confirm it with cube_confirm(cube_id="{mcid}", ...) '
+                f'or publish a new version with supersedes="{mcid}".'
+            )
+            return (
+                409,
+                quality_gate_error(
+                    msg,
+                    duplicate=True,
+                    matching_cube_id=mcid,
+                    matching_topic=mtopic,
+                    cube_id=mcid,
+                    topic=mtopic,
+                    similarity=near_dup["similarity"],
+                    hint=f'Use cube_confirm(cube_id="{mcid}", outcome="ok", evidence="...") or cube_create(..., supersedes="{mcid}").',
+                ),
+            )
+    return (0, None)
+
+
 def normalize_hooks(hooks):
     """Hooks = when-to-fire for a skill cube. Accept list[str]|list[dict]|JSON str|None -> JSON str or ''.
     Thin pass: no scripts. Each hook is either a string (when) or {when, do}."""

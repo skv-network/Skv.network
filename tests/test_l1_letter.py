@@ -60,18 +60,18 @@ class LetterStore(unittest.TestCase):
         L.attach(r2, self.uid, actor="grok-build", chain="ch1", turn_no=12, is_step1=True)
         self.assertNotIn("letter_from_past", r2)
         r3 = {}
-        L.attach(r3, self.uid, actor="grok-build", chain="ch1", turn_no=16, is_step1=True)
+        L.attach(r3, self.uid, actor="grok-build", chain="ch1", turn_no=15, is_step1=True)
         self.assertIn("letter_from_past", r3)
         r4 = {}
-        L.attach(r4, self.uid, actor="grok-build", chain="ch1", turn_no=20, is_step1=True)
+        L.attach(r4, self.uid, actor="grok-build", chain="ch1", turn_no=19, is_step1=True)
         self.assertNotIn("letter_from_past", r4)
         r10 = {}
-        L.attach(r10, self.uid, actor="grok-build", chain="ch1", turn_no=21, is_step1=True)
+        L.attach(r10, self.uid, actor="grok-build", chain="ch1", turn_no=20, is_step1=True)
         self.assertIn("letter_from_past", r10)
         self.assertEqual(next(iter(r10)), "letter_from_past")
         self.assertEqual(r10["letter_from_past"]["points"][0]["text"], "unfinished X")
         r11 = {}
-        L.attach(r11, self.uid, actor="grok-build", chain="ch1", turn_no=22, is_step1=True)
+        L.attach(r11, self.uid, actor="grok-build", chain="ch1", turn_no=21, is_step1=True)
         self.assertNotIn("letter_from_past", r11)
         r_s2 = {}
         L.attach(r_s2, self.uid, actor="grok-build", chain="ch1", turn_no=11, is_step1=False)
@@ -194,9 +194,9 @@ class LetterStore(unittest.TestCase):
                        letter=["named point"], turn_no=43)
         self.assertIsNotNone(named)
         r_name, r_tok = {}, {}
-        L.attach(r_name, self.uid, actor="grok-bot", chain="ch_bot", turn_no=43, is_step1=True)
+        L.attach(r_name, self.uid, actor="grok-bot", chain="ch_bot", turn_no=44, is_step1=True)
         self.assertIn("letter_from_past", r_name)
-        L.attach(r_tok, self.uid, actor=token, chain="ch_bot", turn_no=44, is_step1=True)
+        L.attach(r_tok, self.uid, actor=token, chain="ch_bot", turn_no=45, is_step1=True)
         self.assertNotIn("letter_from_past", r_tok)
 
 

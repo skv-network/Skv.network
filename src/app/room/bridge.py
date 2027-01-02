@@ -237,17 +237,6 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
                 result["next"] = light_hint
         except Exception:
             pass
-        try:
-            from app import cube_harvest as _ch
-            user = info.get("user_id") or ""
-            extra = _ch.due(user, "turn") if user else {}
-            if extra:
-                result = dict(result)
-                result.update(extra)
-                if result.get("cube_harvest"):
-                    result["duties"] = [result["cube_harvest"]] + list(result.get("duties") or [])
-        except Exception as exc:
-            print("[room] cube harvest fallback skipped: %s" % type(exc).__name__, flush=True)
         return result
     if result.get("saved") is False or result.get("error") == "IDENTIFY_REQUIRED":
         return result
@@ -314,15 +303,13 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
                 result["next"] = light_hint
         except Exception:
             pass
-        try:
-            from app.room.skills_harvest import duty_item, turn_note
-            note = turn_note(conn, info.get("key_id") or "", who["actor_id"], user_id=info.get("user_id") or "", duty=duty, duty_reason=duty_reason)
-            item = duty_item(note)
-            if item:
-                result["cube_harvest"] = item
-                result["duties"] = list(result.get("duties") or []) + [item]
-        except Exception as exc:
-            print("[room] cube harvest skipped: %s" % type(exc).__name__, flush=True)
+        if duty:
+            try:
+                from app.room.skills_harvest import RESOLVING_DUTIES, turn_note
+                if str(duty).strip().lower() in RESOLVING_DUTIES or str(duty).strip().lower() == "cube_nothing":
+                    turn_note(conn, info.get("key_id") or "", who["actor_id"], user_id=info.get("user_id") or "", duty=duty, duty_reason=duty_reason)
+            except Exception as exc:
+                print("[room] cube harvest close skipped: %s" % type(exc).__name__, flush=True)
         if context_state == "lost":
             pack = step_zero_package(
                 conn, who["actor_id"], info.get("key_id") or "", info.get("chain_id") or "",

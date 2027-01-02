@@ -215,7 +215,7 @@ def cube_create(
         "topic": topic,
         "essence": essence,
         "rules_markdown": rules,
-        "evidence": evidence or "mcp",
+        "evidence": evidence or "",
         "kind": kind or "moment",
         "cube_publish": bool(cube_publish),
         "skill_md": skill_md or "",
@@ -230,12 +230,16 @@ def cube_create(
     ctx = _actor_call.get() or {}
     tok = (agent_token or ctx.get("agent_token") or "").strip()
     if not tok:
-        _bind = globals().get("_bind_agent_token")
-        if callable(_bind):
-            try:
-                tok = str((_bind({}) or {}).get("agent_token") or "").strip()
-            except Exception:
-                tok = ""
+        try:
+            tok = str((_bind_agent_token({}) or {}).get("agent_token") or "").strip()
+        except Exception:
+            tok = ""
+    if not tok:
+        try:
+            from skv_auth import header_agent_token as _hdr_tok
+            tok = (_hdr_tok() or "").strip()
+        except Exception:
+            tok = ""
     sid = (session_id or ctx.get("session_id") or "").strip()
     if tok:
         body["agent_token"] = tok

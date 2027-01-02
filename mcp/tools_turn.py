@@ -1031,8 +1031,6 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         _plain["summary_due"] = _cd["summary_due"]
                     if _cd.get("duties"):
                         _plain["duties"] = list(_plain.get("duties") or []) + list(_cd["duties"])
-                    if _cd.get("cube_harvest") and not _plain.get("cube_harvest"):
-                        _plain["cube_harvest"] = _cd["cube_harvest"]
                     if _cd.get("rate_nudged_now") and not _plain.get("rate_nudged_now"):
                         _plain["rate_nudged_now"] = _cd["rate_nudged_now"]
                         try:
@@ -1319,8 +1317,6 @@ def _turn_core_pack(state):
             if saved.get(k):
                 duties.append(_shrink(saved.get(k), 300))
         _append_rules_once(duties, saved)
-        if saved.get("cube_harvest"):
-            duties.insert(0, saved["cube_harvest"])
         if saved.get("status") == "revise" and saved.get("profile_errors"):
             ok_saved = False
     mt = _tw_turn(ok_saved, seal_n if ok_saved else 0, _msg_ref_span(msg_ref, user_message) if not same else 0)
