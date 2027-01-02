@@ -1804,10 +1804,11 @@ def _finish(resp, ctx):
     _pre_defer_sd = dict(resp.get("summary_due") or {}) if isinstance(resp.get("summary_due"), dict) else {}
     _ctx_reset = bool(ctx.get("context_reset"))
     _now_ts = float(ctx.get("now")) if ctx.get("now") is not None else time.time()
-    _s1_cooldown = max(30, int(os.environ.get("SKV_STEP_ONE_COOLDOWN_SEC", "300") or "300"))
+    _s1_cooldown = max(0, int(os.environ.get("SKV_STEP_ONE_COOLDOWN_SEC", "0") or "0"))
     _eff_compressed = bool(compressed)
     if (
-        _eff_compressed
+        _s1_cooldown > 0
+        and _eff_compressed
         and not first
         and not _ctx_reset
         and not compressed_at
@@ -2422,7 +2423,7 @@ def _finish(resp, ctx):
                 pass
             try:
                 from app import l1_letter as _ll
-                if cadence_restart:
+                if cadence_restart or bool(step_one):
                     _ll.rearm_reset(
                         user,
                         str(ctx.get("actor") or ""),
@@ -2434,7 +2435,7 @@ def _finish(resp, ctx):
                     actor=str(ctx.get("actor") or ""),
                     chain=str(ctx.get("chain") or ctx.get("chain_id") or ""),
                     turn_no=int(turn_no or 0),
-                    is_step1=(not bool(_is_step2)) and (not bool(_dup_step1)) and (not bool(_is_second_turn)),
+                    is_step1=(not bool(_is_step2)) and (not bool(_is_second_turn)) and (bool(step_one) or not bool(_dup_step1)),
                     on_reset=bool(step_one),
                 )
             except Exception:

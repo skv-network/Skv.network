@@ -130,7 +130,7 @@ class SkipAndTag(unittest.TestCase):
         mark_skipped_step1(sixth, had_first=False, has_draft=True, agent="unit", session="esc")
         self.assertEqual(sixth["step1_recovery"], "full")
 
-    def test_straight_save_counts_a_missing_tag(self):
+    def test_audit_failure_recovery_attaches_step_one_and_preserves_seal(self):
         tmp = tempfile.mkdtemp()
         import app.shelves as shelves
         old = shelves.BASE_DIR
@@ -139,26 +139,16 @@ class SkipAndTag(unittest.TestCase):
         os.environ.pop("SKV_CTX_CANARY", None)
         try:
             shelves.connect("u-canary").close()
-            CC.issue("u-canary", "agent", "sess")
-            first = {"saved": True, "seal": "#1", "_no_step1": True}
-            out, detected, light = CC.note_straight_save(first, "u-canary", "agent", "sess", "")
-            self.assertTrue(light)
-            self.assertTrue(detected)
-            self.assertNotIn("_no_step1", out)
-            shown = CC.finish(out, "u-canary", "agent", "sess", step1=False, detected=detected, light=light)
-            self.assertEqual(shown.get("recovery"), "light")
-            self.assertIn("turns", shown.get("recovery_pack") or {})
-            second = {"saved": True, "seal": "#2", "_no_step1": True}
-            out2, det2, light2 = CC.note_straight_save(second, "u-canary", "agent", "sess", "")
-            self.assertTrue(det2)
-            self.assertFalse(light2)
-            self.assertTrue(out2.get("step_one"))
-            matched = {"saved": True, "_no_step1": True}
-            tag = CC.issue("u-canary", "agent", "sess")
-            out3, det3, light3 = CC.note_straight_save(matched, "u-canary", "agent", "sess", tag)
-            self.assertFalse(det3)
-            self.assertFalse(light3)
-            self.assertNotIn("step_one", out3)
+            resp = {"saved": True, "seal": "🔐 SKV | #1·ab12 | [2 STEPS ✓] [SAVED ✓]"}
+            out = CC.apply_audit_failure(resp, "u-canary", "agent", "sess")
+            self.assertTrue(out.get("step_one"))
+            self.assertTrue(out.get("compaction_detected"))
+            self.assertTrue(out.get("compaction_restart"))
+            self.assertTrue(out.get("audit_failed"))
+            self.assertEqual(out.get("seal"), "🔐 SKV | #1·ab12 | [2 STEPS ✓] [SAVED ✓]")
+            self.assertIsInstance(out.get("step_one_context"), dict)
+            shown = CC.finish(out, "u-canary", "agent", "sess", step1=False, detected=True, light=False)
+            self.assertNotIn("ctx_tag", shown)
         finally:
             shelves.BASE_DIR = old
             shelves._ready.clear()
@@ -318,11 +308,11 @@ class L1PipelineIntegration(unittest.TestCase):
             self.assertNotIn("l1_material", out_prof)
             self.assertIn("l1", out_prof.get("heavy_queued") or [])
 
-            # 3) Light recovery_pack strips l1_material and l2_material and queues them
-            CC.issue("u-heavy", "ag", "s1")
+            # 3) Light recovery_pack strips l1_material and l2_material and queues them (without dropping facts)
             light_in = {
                 "saved": True,
                 "seal": "#2",
+                "facts": [{"ev": "e1", "fact": "keep me"}],
                 "l1_material": {"turns": [{"text": "t1"}]},
                 "l2_material": {"l1_summaries": [{"text": "s1"}]},
             }
@@ -330,30 +320,19 @@ class L1PipelineIntegration(unittest.TestCase):
             self.assertEqual(light_out.get("recovery"), "light")
             self.assertNotIn("l1_material", light_out)
             self.assertNotIn("l2_material", light_out)
+            self.assertIn("facts", light_out)
             self.assertIn("l1", light_out.get("heavy_queued") or [])
             self.assertIn("l2", light_out.get("heavy_queued") or [])
 
-            # 4) Straight-save full step_one_context strips l1/l2_material, duty_now, facts, memory, cubes
-            CC.observe("u-heavy", "ag", "s1", "")  # miss 1
+            # 4) Audit failure attaches full step_one_context without withholding seal
             full_in = {
                 "saved": True,
                 "seal": "#3",
-                "_no_step1": True,
-                "l1_material": {"turns": [{"text": "t1"}]},
-                "l2_material": {"l1_summaries": [{"text": "s1"}]},
-                "duty_now": {"kind": "l1", "do": "write L1"},
-                "facts": [{"ev": "e1", "fact": "f1"}],
-                "memory": {"hits": [{"id": "e1"}]},
-                "cubes": [{"id": "c1"}],
             }
-            full_out, det, light = CC.note_straight_save(full_in, "u-heavy", "ag", "s1", "")
-            self.assertTrue(det)
-            self.assertFalse(light)
+            full_out = CC.apply_audit_failure(full_in, "u-heavy", "ag", "s1")
+            self.assertTrue(full_out.get("step_one"))
             self.assertIn("step_one_context", full_out)
-            for forbidden in ("l1_material", "l2_material", "duty_now", "facts", "memory", "cubes", "profile", "board"):
-                self.assertNotIn(forbidden, full_out)
-            self.assertIn("l1", full_out.get("heavy_queued") or [])
-            self.assertIn("l2", full_out.get("heavy_queued") or [])
+            self.assertEqual(full_out.get("seal"), "#3")
         finally:
             conn.close()
             os.remove(ev_path)
@@ -384,60 +363,37 @@ class L1PipelineIntegration(unittest.TestCase):
             conn.close()
             os.remove(ev_path)
 
-    def test_multiturn_step1_tag_miss_and_combined_skip_cadence(self):
+    def test_multiturn_step1_audit_cadence_and_canary_off(self):
         tmp = tempfile.mkdtemp()
         import app.shelves as shelves
         old_base = shelves.BASE_DIR
         shelves.BASE_DIR = tmp
         shelves._ready.clear()
         os.environ.pop("SKV_CTX_CANARY", None)
+        os.environ["SKV_CTX_AUDIT_EVERY"] = "3"
         try:
             shelves.connect("u-cad").close()
-            # 1) Step-1 ctx_tag misses 1..12: full only on 2, 7, 12 (never every turn)
-            CC.issue("u-cad", "ag1", "s1")
-            kinds = []
-            for _ in range(12):
-                k = CC.observe_pack("u-cad", "ag1", "s1", "")
-                kinds.append(k)
-                # Simulated step-1 finish with restart=False (tag-miss, not explicit compaction)
-                CC.finish({"mode": "context", "step_one": k == "full"}, "u-cad", "ag1", "s1",
-                          step1=True, detected=True, light=(k == "light"), restart=False)
-            self.assertEqual(
-                kinds,
-                ["light", "full", "light", "light", "light", "light", "full", "light", "light", "light", "light", "full"],
-            )
+            # Commit 6 turns; audit fires on turns 3 and 6 (cadence=3), always picking 2+ replies back
+            audits = []
+            for i in range(1, 7):
+                picked = CC.pick_audit("u-cad", "ag1", "s1")
+                audits.append(bool(picked))
+                if picked:
+                    self.assertLessEqual(picked["seq"], i - 2)
+                CC.record_commit(
+                    "u-cad", "ag1", "s1", seal_n=100 + i, base_ref="m%d" % i,
+                    preview="turn %d" % i, nonce="%08x" % i, audited=bool(picked),
+                )
+            self.assertEqual(audits, [False, False, True, False, False, True])
 
-            # 2) Combined skip-streak + ctx_tag-miss across 12 straight saves: no back-to-back fulls
-            reset_step1_skip_streak("ag2", "s2", uid="u-cad")
-            CC.issue("u-cad", "ag2", "s2")
-            combo = []
-            for i in range(1, 13):
-                row = {"saved": True, "seal": "#%d" % i}
-                mark_skipped_step1(row, had_first=False, has_draft=True, agent="ag2", session="s2", uid="u-cad")
-                out, det, light = CC.note_straight_save(row, "u-cad", "ag2", "s2", "")
-                combo.append("full" if out.get("step_one") else ("light" if light else ""))
-            self.assertEqual(
-                combo,
-                ["light", "full", "light", "light", "light", "light", "full", "light", "light", "light", "light", "full"],
-            )
-            for a, b in zip(combo, combo[1:]):
-                self.assertFalse(a == "full" and b == "full", "back-to-back full packs: %r" % (combo,))
-
-            # 3) SKV_CTX_CANARY=0 still attaches light recovery_pack when skip streak >= 3 withholds seal
+            # SKV_CTX_CANARY=0 disables audit and never emits ctx_tag
             os.environ["SKV_CTX_CANARY"] = "0"
-            reset_step1_skip_streak("ag3", "s3", uid="u-cad")
-            for i in range(1, 4):
-                row = {"saved": True, "seal": "#%d" % i}
-                mark_skipped_step1(row, had_first=False, has_draft=True, agent="ag3", session="s3", uid="u-cad")
-            out_off, det_off, light_off = CC.note_straight_save(row, "u-cad", "ag3", "s3", "")
-            self.assertTrue(out_off.get("seal_withheld"))
-            self.assertTrue(light_off)
-            fin_off = CC.finish(out_off, "u-cad", "ag3", "s3", step1=False, detected=det_off, light=light_off)
-            self.assertEqual(fin_off.get("recovery"), "light")
-            self.assertIn("turns", fin_off.get("recovery_pack") or {})
+            self.assertIsNone(CC.pick_audit("u-cad", "ag1", "s1"))
+            fin_off = CC.finish({"saved": True}, "u-cad", "ag1", "s1", step1=False, detected=False, light=False)
             self.assertNotIn("ctx_tag", fin_off)
         finally:
             os.environ.pop("SKV_CTX_CANARY", None)
+            os.environ.pop("SKV_CTX_AUDIT_EVERY", None)
             shelves.BASE_DIR = old_base
             shelves._ready.clear()
 

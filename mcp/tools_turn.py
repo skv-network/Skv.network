@@ -365,7 +365,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
-         map_update: str = "", letter: Union[list, str, dict] = "", ctx_tag: str = "", turn_nonce: str = "") -> str:
+         map_update: str = "", letter: Union[list, str, dict] = "", ctx_tag: str = "", turn_nonce: str = "",
+         audit_nonce: str = "") -> str:
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
     compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns.
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
@@ -462,7 +463,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     try:
         from app.turn_layer import bind_echo as _bind_echo
         _echo_tok = _bind_echo(
-            turn_nonce=turn_nonce, used_ids=used_ids, duty=duty or "",
+            turn_nonce=turn_nonce, audit_nonce=audit_nonce, used_ids=used_ids, duty=duty or "",
             l1_summary=l1_summary or "", l2_summary=l2_summary or "", duty_ack=duty_ack or "",
             ctx_tag=ctx_tag or "", l1_edit=l1_edit or "", l2_edit=l2_edit or "",
         )
@@ -531,14 +532,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
                     _cc_uid = _cc_user or ""
             except Exception:
                 _cc_chain = ""
-            if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
-                _kind = _cc.observe_pack(_cc_uid, agent_token or "", session_id or "mcp", ctx_tag)
-                if _kind == "full":
+            if _cc_step1 and _cc_uid and not compressed and not context_reset and not str(context_compressed_at or "").strip():
+                if _cc.consume_compaction(_cc_uid, chain=_cc_chain):
                     context_reset = True
                     _cc_detected = True
-                elif _kind == "light":
-                    _cc_light = True
-                    _cc_detected = True
+                    _cc_explicit_restart = True
         except Exception:
             _cc_detected = False
             _cc_light = False
@@ -547,13 +545,14 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         if not _is_worker and not _cc_step1:
             try:
                 from app import ctx_canary as _cc
-                _cc_res, _s2_det, _s2_light = _cc.note_straight_save(
-                    _cc_res, _cc_uid, agent_token or "", session_id or "mcp", ctx_tag,
-                    compressed=bool(compressed), context_reset=bool(context_reset),
-                    compressed_at=context_compressed_at or "", chain=_cc_chain,
-                )
-                _cc_detected = bool(_cc_detected or _s2_det)
-                _cc_light = bool(_cc_light or _s2_light)
+                _af_obj, _af_str = _cc._as_dict(_cc_res)
+                if isinstance(_af_obj, dict) and _af_obj.pop("_audit_failed", False):
+                    _cc_res = _cc.apply_audit_failure(
+                        _af_obj, _cc_uid or (_caller_id() or ""), agent_token or "", session_id or "mcp", chain=_cc_chain,
+                    )
+                    if _af_str and isinstance(_cc_res, dict):
+                        _cc_res = json.dumps(_cc_res, ensure_ascii=False, separators=(",", ":"))
+                    _cc_detected = True
             except Exception:
                 pass
     finally:
@@ -703,7 +702,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     except Exception:
         pass
     try:
-        _core_out = _turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset))
+        _core_out = _turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset), last_seal=last_seal)
         res = _core_out if _worker_mcp else _bl_add(_sz_auto_attach(_core_out))
         _had_first_turn = bool(_HAD_FIRST_TURN.get())
         _dup_step1 = bool(_DUP_STEP1.get())
@@ -790,9 +789,9 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
          msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
-         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False) -> str:
+         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False, last_seal: str = "") -> str:
     """turn() body; turn() adds the auto step_zero package on the first turn of a key."""
-    state = _turn_core_precheck(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=compressed, context_reset=context_reset)
+    state = _turn_core_precheck(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=compressed, context_reset=context_reset, last_seal=last_seal)
     if isinstance(state, str):
         return state
     state = _turn_core_write(state)
@@ -806,7 +805,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
          msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
-         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False):
+         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "", compressed: bool = False, context_reset: bool = False, last_seal: str = ""):
     """Gate, recap, and context. A string is the whole turn result."""
     _g = _not_installed_reply("turn")
     if _g: return _g
@@ -1096,6 +1095,38 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 _nonce_entry["l2_pending"] = _l2_of(_plain)
         except Exception:
             pass
+        if not _worker_s1 and not (compressed or context_reset or str(context_state or "").strip().lower() == "lost"):
+            try:
+                from app import ctx_canary as _cc_aud
+                _aud_uid = _u_sc or _caller_id() or ""
+                _aud_challenge = None
+                if isinstance(_nonce_entry, dict) and _nonce_entry.get("audit_seq"):
+                    _prev_seq = int(_nonce_entry["audit_seq"])
+                    _ac_c = _cc_aud._conn(_aud_uid)
+                    try:
+                        _arow = _ac_c.execute(
+                            "SELECT seq, seal_n, base_ref, preview FROM ctx_ring WHERE actor=? AND seq=?",
+                            (_cc_aud._key(_cc_aud._label(agent_token or ""), session_id or "mcp"), _prev_seq),
+                        ).fetchone()
+                    finally:
+                        _ac_c.close()
+                    if _arow:
+                        _aud_challenge = _cc_aud.format_audit_challenge({
+                            "seq": int(_arow[0]), "seal_n": int(_arow[1] or 0),
+                            "msg_ref": str(_arow[2] or ""), "preview": str(_arow[3] or ""),
+                        })
+                else:
+                    _picked = _cc_aud.pick_audit(
+                        _aud_uid, agent_token or "", session_id or "mcp", last_seal=last_seal or "",
+                    )
+                    if _picked and _picked.get("seq"):
+                        _aud_challenge = _cc_aud.format_audit_challenge(_picked)
+                        if isinstance(_nonce_entry, dict):
+                            _nonce_entry["audit_seq"] = int(_picked["seq"])
+                if _aud_challenge:
+                    _plain["ctx_audit"] = _aud_challenge
+            except Exception:
+                pass
         return json.dumps(_plain, ensure_ascii=False, separators=(",", ":"))
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
@@ -1109,7 +1140,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
         "cg_commit": None, "had_first_turn": _had_first,
         "ctx_scope": _ctx_scope, "um_h": _um_h, "base_ref": _bref_c, "matched_ctx": _matched_ctx,
-        "search_as": search_as,
+        "search_as": search_as, "last_seal": last_seal, "compressed": bool(compressed), "context_reset": bool(context_reset),
     }
     return state
 
@@ -1325,6 +1356,33 @@ def _turn_core_write(state):
             except Exception:
                 pass
     ok_saved = isinstance(saved, dict) and saved.get("ok") is not False
+    _audit_failed_mcp = False
+    if ok_saved and not _worker_seal and state.get("had_first_turn") and not same:
+        try:
+            _n_s2 = str((_open_ctx or _matched or {}).get("nonce") or "")
+            if _n_s2:
+                from app import ctx_canary as _cc_s2
+                from app.turn_layer import echo_state as _echo_s2
+                _aud_uid2, _ = _turn_user_and_chain()
+                _aud_uid2 = _aud_uid2 or _caller_id() or ""
+                _aud_seq = int((_open_ctx or _matched or {}).get("audit_seq") or 0)
+                _echoed_audit = str((_echo_s2() or {}).get("audit_nonce") or "").strip()
+                _aud_v = "skip"
+                if _aud_seq and not (state.get("compressed") or state.get("context_reset")):
+                    _aud_v = _cc_s2.verify_audit(
+                        _aud_uid2, state.get("agent_token") or "", session_id or "mcp", _aud_seq, _echoed_audit,
+                    )
+                _cc_s2.record_commit(
+                    _aud_uid2, state.get("agent_token") or "", session_id or "mcp",
+                    seal_n=int(seal_n or 0), base_ref=state.get("base_ref") or "", preview=user_message or "",
+                    nonce=_n_s2, last_seal=state.get("last_seal") or "",
+                    low_msg=_is_low(user_message), audited=(_aud_v in ("pass", "fail")),
+                )
+                if _aud_v == "fail":
+                    _audit_failed_mcp = True
+        except Exception:
+            pass
+    state["_audit_failed"] = _audit_failed_mcp
     try:
         with open("/var/log/skv_selfcheck.log", "a") as fh:
             fh.write(json.dumps({"t": int(_time.time()), "user": _caller_id(), "self_check": True, "cited": len(cited), "facts": len(facts), "cubes": len(cubes)}) + "\n")
@@ -1436,6 +1494,8 @@ def _turn_core_render(state):
             _store_rate(saved["rate_nudged_now"])
         except Exception:
             pass
+    if state.get("_audit_failed"):
+        r["_audit_failed"] = True
     _recall_into(r, user_message, l1_summary)
     try:
         from app.turn_pack import copy_l1_error

@@ -14,7 +14,7 @@ for p in (str(ROOT / "src"), str(ROOT / "mcp")):
 
 
 class SchemaTest(unittest.TestCase):
-    def test_letter_and_ctx_tag_described_in_turn_schema(self):
+    def test_letter_and_audit_nonce_described_in_turn_schema(self):
         try:
             import mcp_skv as m
         except ImportError:
@@ -22,10 +22,12 @@ class SchemaTest(unittest.TestCase):
         t = {x.name: x for x in m.mcp._tool_manager.list_tools()}["turn"]
         props = t.parameters["properties"]
         self.assertIn("future self", props["letter"].get("description", ""))
-        self.assertIn("ctx_tag", props)
-        self.assertIn("step_one", props["ctx_tag"].get("description", ""))
+        self.assertNotIn("ctx_tag", props)
+        self.assertIn("audit_nonce", props)
+        self.assertIn("ctx_audit", props["audit_nonce"].get("description", ""))
         self.assertIn("letter", t.description or "")
-        self.assertIn("ctx_tag", t.description or "")
+        self.assertIn("audit_nonce", t.description or "")
+        self.assertNotIn("ctx_tag", t.description or "")
 
 
 class CanaryUnitTest(unittest.TestCase):
@@ -37,42 +39,39 @@ class CanaryUnitTest(unittest.TestCase):
         shelves.BASE_DIR = self.tmp
         shelves._ready.clear()
         os.environ.pop("SKV_CTX_CANARY", None)
+        os.environ["SKV_CTX_AUDIT_EVERY"] = "1"
 
     def tearDown(self):
         from app import shelves
         shelves.BASE_DIR = self._old
         shelves._ready.clear()
         os.environ.pop("SKV_CTX_CANARY", None)
+        os.environ.pop("SKV_CTX_AUDIT_EVERY", None)
 
-    def test_check_and_issue(self):
+    def test_ring_commit_pick_and_verify(self):
         from app import ctx_canary as cc
-        self.assertFalse(cc.check("u1", "a", "s", ""))          # new actor: no false trigger
-        tag = cc.issue("u1", "a", "s")
-        self.assertEqual(len(tag), 4)
-        self.assertFalse(cc.check("u1", "a", "s", tag))         # matching
-        self.assertTrue(cc.check("u1", "a", "s", ""))           # missing
-        self.assertTrue(cc.check("u1", "a", "s", "zzzz"))       # stale
-        self.assertFalse(cc.check("u1", "b", "s", ""))           # other actor is new
-
-    def test_two_level_miss_resets_on_match(self):
-        from app import ctx_canary as cc
-        self.assertEqual(cc.observe("u1", "a", "s", ""), "new")
-        tag = cc.issue("u1", "a", "s")
-        self.assertEqual(cc.observe("u1", "a", "s", tag), "match")
-        self.assertEqual(cc.observe("u1", "a", "s", ""), "light")
-        tag2 = cc.issue("u1", "a", "s")
-        self.assertEqual(cc.observe("u1", "a", "s", tag2), "match")
-        self.assertEqual(cc.observe("u1", "a", "s", ""), "light")
-        self.assertEqual(cc.observe("u1", "a", "s", "zzzz"), "full")
-        self.assertEqual(cc.observe("u1", "a", "s", ""), "full")
-        self.assertFalse(cc.check("u1", "b", "s", ""))
+        self.assertIsNone(cc.pick_audit("u1", "a", "s"))
+        s1 = cc.record_commit("u1", "a", "s", seal_n=10, base_ref="m1", preview="first msg", nonce="1111aaaa")
+        self.assertEqual(s1, 1)
+        # Only 1 committed turn -> no ancestor 2+ replies back yet
+        self.assertIsNone(cc.pick_audit("u1", "a", "s"))
+        s2 = cc.record_commit("u1", "a", "s", seal_n=11, base_ref="m2", preview="second msg", nonce="2222bbbb")
+        self.assertEqual(s2, 2)
+        picked = cc.pick_audit("u1", "a", "s")
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["seq"], 1)
+        self.assertEqual(picked["seal_n"], 10)
+        self.assertEqual(cc.verify_audit("u1", "a", "s", picked["seq"], "1111aaaa"), "pass")
+        self.assertEqual(cc.verify_audit("u1", "a", "s", picked["seq"], "wrong"), "fail")
+        self.assertEqual(cc.verify_audit("u1", "a", "s", picked["seq"], ""), "fail")
+        # Legacy check() always returns False
+        self.assertFalse(cc.check("u1", "a", "s", ""))
 
     def test_disabled(self):
         from app import ctx_canary as cc
-        cc.issue("u1", "a", "s")
         os.environ["SKV_CTX_CANARY"] = "0"
-        self.assertIsNone(cc.issue("u1", "a", "s"))
-        self.assertFalse(cc.check("u1", "a", "s", ""))
+        self.assertEqual(cc.record_commit("u1", "a", "s", seal_n=1, nonce="aaaa1111"), 0)
+        self.assertIsNone(cc.pick_audit("u1", "a", "s"))
         out = cc.finish({"saved": True}, "u1", "a", "s", step1=False, detected=False)
         self.assertNotIn("ctx_tag", out)
 
@@ -138,65 +137,67 @@ class RestTurnCanaryTest(unittest.TestCase):
         return self.RT.turn("sk_test", msg, draft=draft, session_id="s1", msg_ref=ref, agent_token="grok-bot", **kw)
 
     def test_canary_flow(self):
-        r1 = self.turn("first user message about the project", ref="m1")
-        self.assertEqual(r1.get("mode"), "context")
-        self.assertNotIn("compaction_detected", r1)
-        self.assertNotEqual(r1.get("recovery"), "light")
-        r2 = self.turn("first user message about the project", draft="answer one", ref="m1")
-        tag = r2.get("ctx_tag")
-        self.assertTrue(tag and len(tag) == 4, r2)
-        r3 = self.turn("second user message about the project", ref="m2", ctx_tag=tag)
-        self.assertNotIn("compaction_detected", r3)
-        self.assertNotEqual(r3.get("recovery"), "light")
-        r4 = self.turn("second user message about the project", draft="answer two", ref="m2")
-        tag2 = r4.get("ctx_tag")
-        self.assertTrue(tag2)
-        # first missing tag: light pack, not the full step_one context
-        r5 = self.turn("third user message about the project", ref="m3")
-        self.assertTrue(r5.get("compaction_detected"), r5)
-        self.assertEqual(r5.get("recovery"), "light")
-        self.assertNotIn("step_one_context", r5)
-        self.assertNotEqual(r5.get("layer_mode"), "step_one")
-        pack = r5.get("recovery_pack") or {}
-        for key in ("letter", "board", "last_l1", "turns", "duty"):
-            self.assertIn(key, pack)
-        self.assertLess(len(json.dumps(r5, ensure_ascii=False)), 12000, sorted(r5))
-        self.assertTrue(r5.get("ctx_tag"))
-        r6 = self.turn("third user message about the project", draft="answer three", ref="m3")
-        tag3 = r6.get("ctx_tag")
-        # second miss in a row: full step_one
-        r7 = self.turn("fourth user message about the project", ref="m4", ctx_tag="0000" if tag3 != "0000" else "1111")
-        self.assertTrue(r7.get("compaction_detected"), r7)
-        self.assertTrue(r7.get("step_one") or r7.get("layer_mode") == "step_one" or "step_one_context" in r7, sorted(r7))
-        self.assertNotEqual(r7.get("recovery"), "light")
-        r8 = self.turn("fourth user message about the project", draft="answer four", ref="m4")
-        tag4 = r8.get("ctx_tag")
-        self.assertTrue(tag4)
-        r9 = self.turn("fifth user message about the project", ref="m5", ctx_tag=tag4)
-        self.assertNotIn("compaction_detected", r9)
-        r10 = self.turn("sixth user message about the project", ref="m6")
-        self.assertEqual(r10.get("recovery"), "light")
-        self.assertNotIn("step_one_context", r10)
+        os.environ["SKV_CTX_AUDIT_EVERY"] = "1"
+        try:
+            r1 = self.turn("first user message about the project", ref="m1")
+            self.assertEqual(r1.get("mode"), "context")
+            self.assertNotIn("ctx_tag", r1)
+            self.assertNotIn("ctx_audit", r1)
+            n1 = r1.get("turn_nonce")
+            self.assertTrue(n1)
+            r2 = self.turn("first user message about the project", draft="answer one", ref="m1", turn_nonce=n1)
+            self.assertNotIn("ctx_tag", r2)
+            self.assertTrue(r2.get("saved"))
+
+            r3 = self.turn("second user message about the project", ref="m2")
+            self.assertNotIn("ctx_audit", r3)
+            n2 = r3.get("turn_nonce")
+            r4 = self.turn("second user message about the project", draft="answer two", ref="m2", turn_nonce=n2)
+            self.assertTrue(r4.get("saved"))
+
+            # Turn 3: 2 committed turns exist -> ctx_audit asks for turn 1's nonce
+            r5 = self.turn("third user message about the project", ref="m3")
+            self.assertIn("ctx_audit", r5)
+            n3 = r5.get("turn_nonce")
+            # Correct audit_nonce -> context intact, no compaction recovery
+            r6 = self.turn("third user message about the project", draft="answer three", ref="m3", turn_nonce=n3, audit_nonce=n1)
+            self.assertTrue(r6.get("saved"))
+            self.assertNotIn("compaction_detected", r6)
+            self.assertNotIn("audit_failed", r6)
+
+            # Turn 4: wrong/missing audit_nonce -> non-blocking step_one recovery, real seal preserved
+            r7 = self.turn("fourth user message about the project", ref="m4")
+            self.assertIn("ctx_audit", r7)
+            n4 = r7.get("turn_nonce")
+            r8 = self.turn("fourth user message about the project", draft="answer four", ref="m4", turn_nonce=n4, audit_nonce="deadbeef")
+            self.assertTrue(r8.get("saved"))
+            self.assertTrue(r8.get("seal") and "·!!!!" not in r8.get("seal", ""), r8.get("seal"))
+            self.assertTrue(r8.get("compaction_detected"), r8)
+            self.assertTrue(r8.get("audit_failed"), r8)
+            self.assertTrue(r8.get("step_one"), r8)
+            self.assertEqual(r8.get("layer_mode"), "step_one")
+            self.assertIsInstance(r8.get("step_one_context"), dict)
+        finally:
+            os.environ.pop("SKV_CTX_AUDIT_EVERY", None)
 
     def test_lost_and_compressed_are_full_immediately(self):
-        self.turn("first user message about the project", ref="m1")
-        r2 = self.turn("first user message about the project", draft="answer one", ref="m1")
-        tag = r2.get("ctx_tag")
-        lost = self.turn("context fell out", ref="m2", ctx_tag=tag, context_state="lost")
-        self.assertTrue(lost.get("step_one") or lost.get("layer_mode") == "step_one" or "step_one_context" in lost, sorted(lost))
+        r1 = self.turn("first user message about the project", ref="m1")
+        self.turn("first user message about the project", draft="answer one", ref="m1", turn_nonce=r1.get("turn_nonce") or "")
+        lost = self.turn("context fell out", ref="m2", ctx_tag="legacy_ignored", context_state="lost")
+        self.assertTrue(lost.get("step_one") and isinstance(lost.get("step_one_context"), dict), sorted(lost))
         self.assertNotEqual(lost.get("recovery"), "light")
-        saved = self.turn("context fell out", draft="rebuilt", ref="m2")
-        tag2 = saved.get("ctx_tag")
-        comp = self.turn("after a compaction", ref="m3", ctx_tag=tag2, compressed=True)
-        self.assertTrue(comp.get("step_one") or comp.get("layer_mode") == "step_one" or "step_one_context" in comp, sorted(comp))
+        self.turn("context fell out", draft="rebuilt", ref="m2", turn_nonce=lost.get("turn_nonce") or "")
+        comp = self.turn("after a compaction", ref="m3", ctx_tag="legacy_ignored", compressed=True)
+        self.assertTrue(comp.get("step_one") and isinstance(comp.get("step_one_context"), dict), sorted(comp))
         self.assertNotEqual(comp.get("recovery"), "light")
 
     def test_canary_off(self):
         os.environ["SKV_CTX_CANARY"] = "0"
-        self.turn("first user message about the project", ref="m1")
-        r2 = self.turn("first user message about the project", draft="answer one", ref="m1")
+        r1 = self.turn("first user message about the project", ref="m1")
+        r2 = self.turn("first user message about the project", draft="answer one", ref="m1", turn_nonce=r1.get("turn_nonce") or "")
         self.assertNotIn("ctx_tag", r2)
         r3 = self.turn("second user message about the project", ref="m2")
+        self.assertNotIn("ctx_audit", r3)
         self.assertNotIn("compaction_detected", r3)
 
 

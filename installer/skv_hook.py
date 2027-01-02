@@ -5,11 +5,14 @@ and returns the server seal. Installed by https://skv.network/install.sh. Never 
 Modes (argv[1]):
   claude-prompt   Claude Code / Grok Build UserPromptSubmit: remember prompt, preload memory + inbox, remind turn
   claude-stop     Claude Code / Grok Build Stop: stop guard or save turn (user msg + last_assistant_message), show seal
+  claude-compact  Claude Code / Grok Build PreCompact: pre-arm server compaction_pending for next step 1
   gemini-prompt   Gemini CLI BeforeAgent: remember prompt, preload memory + inbox, remind turn
   gemini-stop     Gemini CLI AfterAgent: stop guard (decision=deny) or save turn (prompt_response), show seal
+  gemini-compact  Gemini CLI PreCompress: pre-arm server compaction_pending for next step 1
   cursor-prompt   Cursor beforeSubmitPrompt: remember the user message
   cursor-response Cursor afterAgentResponse: save turn
   cursor-stop     Cursor stop: with the stop guard on, one follow-up message when no SKV turn was called
+  cursor-compact  Cursor preCompact: pre-arm server compaction_pending for next step 1
   test            send a test turn, print the seal
 Key: ~/.skv/key (0600) or SKV_API_KEY. Off switch: touch ~/.skv/off (or uninstall).
 Disable prompt memory preload: touch ~/.skv/no-preload (or SKV_HOOK_PRELOAD=0).
@@ -39,6 +42,8 @@ GUARD_REASON = ("SKV: no turn was called for the current user message. Call the 
                 "returns. turn is called in the same first step as the first reply to every user message, however short; "
                 "the seal at the end is the user's visible check.")
 TURN_TOOL_RE = re.compile(r"(?:^|__|\.|/)turn$")
+COMPACT_TYPES = frozenset({"summary", "compact_boundary", "compaction"})
+COMPACT_NOTE = "[SKV: host compaction observed; step_one recovery armed on your next turn call]"
 _NOISE_RE = re.compile(
     r"^\s*(ok|okay|yes|yeah|yep|no|nope|thx|thanks|thank you|got it|sure|done|cool|great|nice|hi|hello|"
     r"ок|окей|да|нет|ага|угу|спасибо|понял|понятно|ладно|хорошо|привет|готово)[.!?\s]*$",
@@ -344,9 +349,121 @@ def consume_inbox(sid):
     return "SKV inbox: " + "; ".join(str(x) for x in notes[:4])
 
 
-def build_prompt_context(prompt, source, sid):
-    """Assemble additionalContext: turn reminder + pending inbox + preloaded memory."""
-    parts = [REMIND]
+def arm_server_compaction(sid, seq, source, timeout=PRELOAD_TIMEOUT):
+    """Out-of-band signal to SKV server to arm compaction_pending for the next step 1 (fail-open)."""
+    if os.path.exists(os.path.join(D, "off")):
+        return False
+    k = key()
+    if not k:
+        return False
+    payload = {
+        "seq": int(seq or 0),
+        "source": str(source or "")[:80],
+        "session_id": ("hook-" + (sid or ""))[:64],
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        BASE + "/api/v7/agent/compaction_arm",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": "Bearer " + k,
+            "Content-Type": "application/json",
+            "User-Agent": "skv-hook/2.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+            return bool(isinstance(d, dict) and d.get("armed"))
+    except Exception as e:
+        log(str(source) + " compaction_arm error: " + type(e).__name__)
+        return False
+
+
+def mark_compaction(sid, source):
+    """Record a host compaction event in local state and pre-arm the SKV server."""
+    st = load_state(sid)
+    seq = int(st.get("compaction_seq") or 0) + 1
+    armed = arm_server_compaction(sid, seq, source)
+    fields = {
+        "compaction_seq": seq,
+        "compaction_armed": True,
+        "compaction_at": time.time(),
+    }
+    if armed:
+        fields["compaction_sent_seq"] = seq
+    update_state(sid, **fields)
+    log("%s compaction observed seq=%d armed=%s" % (source, seq, armed))
+    return seq
+
+
+def check_transcript_compaction(sid, path, source):
+    """Inspect a host JSONL transcript for new compaction boundaries or size contraction."""
+    if not path:
+        return False
+    expanded = os.path.expanduser(path)
+    if not os.path.isfile(expanded):
+        return False
+    try:
+        cur_size = os.path.getsize(expanded)
+    except OSError:
+        return False
+    st = load_state(sid)
+    prev_size = int(st.get("transcript_size") or 0)
+    prev_lines = int(st.get("transcript_lines") or 0)
+    shrunk = prev_size > 0 and cur_size < prev_size
+    detected = shrunk
+    total_lines = 0
+    try:
+        with open(expanded, encoding="utf-8", errors="replace") as f:
+            for idx, line in enumerate(f):
+                total_lines = idx + 1
+                if not shrunk and idx < prev_lines:
+                    continue
+                try:
+                    o = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(o, dict):
+                    t = str(o.get("type") or "").strip().lower()
+                    sub = str(o.get("subtype") or "").strip().lower()
+                    ev_t = str(o.get("event") or "").strip().lower()
+                    if t in COMPACT_TYPES or sub in COMPACT_TYPES or ev_t in COMPACT_TYPES:
+                        detected = True
+    except Exception:
+        return False
+    update_state(sid, transcript_size=cur_size, transcript_lines=total_lines)
+    if detected:
+        mark_compaction(sid, source + ":transcript")
+        return True
+    return False
+
+
+def consume_compaction_note(sid, source):
+    """Ensure server arming succeeded and return a one-shot context note if compaction was observed."""
+    st = load_state(sid)
+    if not st.get("compaction_armed"):
+        return ""
+    seq = int(st.get("compaction_seq") or 0)
+    sent = int(st.get("compaction_sent_seq") or 0)
+    fields = {"compaction_armed": False}
+    if seq > sent:
+        if arm_server_compaction(sid, seq, source):
+            fields["compaction_sent_seq"] = seq
+    update_state(sid, **fields)
+    return COMPACT_NOTE
+
+
+def build_prompt_context(prompt, source, sid, transcript_path=""):
+    """Assemble additionalContext: compaction notice (if any) + turn reminder + pending inbox + preloaded memory."""
+    if transcript_path:
+        check_transcript_compaction(sid, transcript_path, source)
+    parts = []
+    cnote = consume_compaction_note(sid, source)
+    if cnote:
+        parts.append(cnote)
+    parts.append(REMIND)
     inbox = consume_inbox(sid)
     if inbox:
         parts.append(inbox)
@@ -388,11 +505,19 @@ def main():
         if os.environ.get("CURSOR_VERSION"):   # Cursor also runs Claude Code hooks: Cursor has its own
             return
         sid = ev_get(ev, "session_id", "sessionId")
+        tp = ev_get(ev, "transcript_path", "transcriptPath")
         prompt = ev.get("prompt") or ""
         remember_prompt(sid, prompt)
         if not os.path.exists(os.path.join(D, "off")):   # per-prompt reminder + inbox + memory preload
-            ctx = build_prompt_context(prompt, "hook:claude_code", sid)
+            ctx = build_prompt_context(prompt, "hook:claude_code", sid, transcript_path=tp)
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}, ensure_ascii=False))
+    elif mode == "claude-compact":
+        if os.environ.get("CURSOR_VERSION"):
+            return
+        sid = ev_get(ev, "session_id", "sessionId")
+        if not os.path.exists(os.path.join(D, "off")):
+            mark_compaction(sid, "hook:claude_compact")
+        print("{}")
     elif mode == "claude-stop":
         if os.environ.get("CURSOR_VERSION"):
             return
@@ -411,11 +536,17 @@ def main():
             print(json.dumps({"systemMessage": seal}, ensure_ascii=False))
     elif mode == "gemini-prompt":
         sid = ev_get(ev, "session_id", "sessionId")
+        tp = ev_get(ev, "transcript_path", "transcriptPath")
         prompt = ev.get("prompt") or ""
         remember_prompt(sid, prompt)
         if not os.path.exists(os.path.join(D, "off")):
-            ctx = build_prompt_context(prompt, "hook:gemini_cli", sid)
+            ctx = build_prompt_context(prompt, "hook:gemini_cli", sid, transcript_path=tp)
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "BeforeAgent", "additionalContext": ctx}}, ensure_ascii=False))
+    elif mode == "gemini-compact":
+        sid = ev_get(ev, "session_id", "sessionId")
+        if not os.path.exists(os.path.join(D, "off")):
+            mark_compaction(sid, "hook:gemini_compact")
+        print("{}")
     elif mode == "gemini-stop":
         sid = ev_get(ev, "session_id", "sessionId")
         tp = ev_get(ev, "transcript_path", "transcriptPath")
@@ -429,7 +560,18 @@ def main():
         if seal:
             print(json.dumps({"systemMessage": seal}, ensure_ascii=False))
     elif mode == "cursor-prompt":
-        remember_prompt(ev.get("conversation_id"), ev.get("prompt") or "")
+        sid = ev_get(ev, "conversation_id", "conversationId", "session_id", "sessionId")
+        tp = ev_get(ev, "transcript_path", "transcriptPath")
+        remember_prompt(sid, ev.get("prompt") or "")
+        if not os.path.exists(os.path.join(D, "off")):
+            if tp:
+                check_transcript_compaction(sid, tp, "hook:cursor")
+            consume_compaction_note(sid, "hook:cursor")
+        print(json.dumps({"continue": True}))
+    elif mode == "cursor-compact":
+        sid = ev_get(ev, "conversation_id", "conversationId", "session_id", "sessionId")
+        if not os.path.exists(os.path.join(D, "off")):
+            mark_compaction(sid, "hook:cursor_compact")
         print(json.dumps({"continue": True}))
     elif mode == "cursor-response":
         sid = ev.get("conversation_id") or ""

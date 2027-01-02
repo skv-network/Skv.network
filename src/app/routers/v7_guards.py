@@ -116,8 +116,9 @@ class TurnRequest(BaseModel):
     critical: str = ""
     l1_summary: str = ""
     letter: Any = None
-    ctx_tag: str = ""
+    ctx_tag: str = ""                      # legacy, accepted and ignored
     turn_nonce: str = ""                   # echo the one-time nonce from step 1; missing nonce is a half seal
+    audit_nonce: str = ""                  # Design 1: echo the earlier turn's step-1 turn_nonce when step 1 included ctx_audit
     l2_summary: str = ""
     source_event_ids: Any = []
     user_id: str = ""
@@ -191,17 +192,45 @@ def _with_pin(r):
 def agent_turn_post(req: TurnRequest, request: Request):
     """REST twin of the MCP tool turn: self-check context, [ev:] id check, save, server seal #NNN·code."""
     from app.rest_turn import turn as _t
-    return _with_pin(_t(_turn_key(request), req.user_message, req.draft, req.query, req.session_id, req.duty, req.duty_reason, req.task_done, req.critical, req.l1_summary, req.l2_summary, req.source_event_ids, req.sensitive, req.compact, req.answer, req.draft_summary, req.profile, req.profile_review, source=req.source, second_look=req.second_look, search_as=req.search_as, note=req.note, agent_token=req.agent_token, context_state=req.context_state, kind=req.kind, msg_ref=req.msg_ref, recap=req.recap, const_ack=req.const_ack, ack=req.ack, context_reset=req.context_reset, context_compressed_at=req.context_compressed_at, compressed=req.compressed, used_fact_ids=req.used_fact_ids, context_compacted=req.context_compacted, last_seal=req.last_seal, when=req.when, used_ids=req.used_ids, reminder_status=req.reminder_status, associations=req.associations, duty_ack=req.duty_ack, unsealed_ack=req.unsealed_ack, urgent_context=req.urgent_context, l1_edit=req.l1_edit, l2_edit=req.l2_edit, letter=req.letter, ctx_tag=req.ctx_tag, turn_nonce=req.turn_nonce))
+    return _with_pin(_t(_turn_key(request), req.user_message, req.draft, req.query, req.session_id, req.duty, req.duty_reason, req.task_done, req.critical, req.l1_summary, req.l2_summary, req.source_event_ids, req.sensitive, req.compact, req.answer, req.draft_summary, req.profile, req.profile_review, source=req.source, second_look=req.second_look, search_as=req.search_as, note=req.note, agent_token=req.agent_token, context_state=req.context_state, kind=req.kind, msg_ref=req.msg_ref, recap=req.recap, const_ack=req.const_ack, ack=req.ack, context_reset=req.context_reset, context_compressed_at=req.context_compressed_at, compressed=req.compressed, used_fact_ids=req.used_fact_ids, context_compacted=req.context_compacted, last_seal=req.last_seal, when=req.when, used_ids=req.used_ids, reminder_status=req.reminder_status, associations=req.associations, duty_ack=req.duty_ack, unsealed_ack=req.unsealed_ack, urgent_context=req.urgent_context, l1_edit=req.l1_edit, l2_edit=req.l2_edit, letter=req.letter, ctx_tag=req.ctx_tag, turn_nonce=req.turn_nonce, audit_nonce=req.audit_nonce))
 
 
 @router.get("/agent/turn")
-def agent_turn_get(request: Request, q: str = "", draft: str = "", k: str = "", duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "", compact: bool = False, answer: str = "", draft_summary: str = "", profile: str = "", profile_review: str = "", second_look: str = "", note: str = "-", agent_token: str = "", context_state: str = "normal", kind: str = "turn", msg_ref: str = "", recap: str = "", const_ack: bool = False, ack: str = "", context_reset: bool = False, context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "", context_compacted: bool = False, last_seal: str = "", when: str = "", used_ids: Optional[str] = None, reminder_status: str = "", associations: str = "", duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "", l1_edit: str = "", l2_edit: str = "", turn_nonce: str = ""):
+def agent_turn_get(request: Request, q: str = "", draft: str = "", k: str = "", duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "", compact: bool = False, answer: str = "", draft_summary: str = "", profile: str = "", profile_review: str = "", second_look: str = "", note: str = "-", agent_token: str = "", context_state: str = "normal", kind: str = "turn", msg_ref: str = "", recap: str = "", const_ack: bool = False, ack: str = "", context_reset: bool = False, context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "", context_compacted: bool = False, last_seal: str = "", when: str = "", used_ids: Optional[str] = None, reminder_status: str = "", associations: str = "", duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "", l1_edit: str = "", l2_edit: str = "", turn_nonce: str = "", audit_nonce: str = ""):
     """Same as POST /agent/turn for chats that can only open URLs: ?k=KEY&q=USER_MESSAGE&draft=DRAFT."""
     from app.rest_turn import turn as _t
-    return _with_pin(_t(_turn_key(request, k), q, draft, "", "rest-get", duty, duty_reason, task_done, critical, l1_summary, l2_summary, [x.strip() for x in source_event_ids.split(",") if x.strip()], [x.strip() for x in sensitive.split("|") if x.strip()], compact, answer, draft_summary, profile or None, profile_review or None, second_look=second_look, note=note, agent_token=agent_token, context_state=context_state, kind=kind, msg_ref=msg_ref, recap=recap or None, const_ack=const_ack, ack=ack, context_reset=context_reset, context_compressed_at=context_compressed_at, compressed=compressed, used_fact_ids=used_fact_ids, context_compacted=context_compacted, last_seal=last_seal, when=when or None, used_ids=used_ids, reminder_status=reminder_status, associations=associations, duty_ack=duty_ack, unsealed_ack=unsealed_ack, urgent_context=urgent_context, l1_edit=l1_edit, l2_edit=l2_edit, turn_nonce=turn_nonce))
+    return _with_pin(_t(_turn_key(request, k), q, draft, "", "rest-get", duty, duty_reason, task_done, critical, l1_summary, l2_summary, [x.strip() for x in source_event_ids.split(",") if x.strip()], [x.strip() for x in sensitive.split("|") if x.strip()], compact, answer, draft_summary, profile or None, profile_review or None, second_look=second_look, note=note, agent_token=agent_token, context_state=context_state, kind=kind, msg_ref=msg_ref, recap=recap or None, const_ack=const_ack, ack=ack, context_reset=context_reset, context_compressed_at=context_compressed_at, compressed=compressed, used_fact_ids=used_fact_ids, context_compacted=context_compacted, last_seal=last_seal, when=when or None, used_ids=used_ids, reminder_status=reminder_status, associations=associations, duty_ack=duty_ack, unsealed_ack=unsealed_ack, urgent_context=urgent_context, l1_edit=l1_edit, l2_edit=l2_edit, turn_nonce=turn_nonce, audit_nonce=audit_nonce))
 
 
 from pydantic import BaseModel as _BM
+
+
+class CompactionArmReq(_BM):
+    seq: int = 0
+    source: str = ""
+    session_id: str = ""
+
+
+@router.post("/agent/compaction_arm")
+def agent_compaction_arm(request: Request, req: CompactionArmReq = None):
+    """Design 3: out-of-band host-hook endpoint to pre-arm compaction_pending for the next step 1."""
+    from app.rest_turn import _lookup_ro
+    from app import ctx_canary as _cc
+    k = _turn_key(request)
+    info = (_lookup_ro(k) or {}) if k else {}
+    uid = str(info.get("user_id") or "").strip()
+    if not uid:
+        return {"ok": False, "error": "unauthorized"}
+    chain = str(info.get("chain_id") or "").strip()
+    armed = _cc.arm_compaction(
+        uid,
+        chain=chain,
+        seq=int(getattr(req, "seq", 0) or 0) if req else 0,
+        source=str(getattr(req, "source", "") or "") if req else "",
+    )
+    return {"ok": bool(armed), "armed": bool(armed)}
+
+
 class SealNextReq(_BM):
     same: bool = False
 

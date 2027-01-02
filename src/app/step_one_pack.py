@@ -554,14 +554,16 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
         except Exception:
             board_view = None
 
-    # 6: Profile (cleaned/compact list of user rules & facts)
-    raw_profile = resp.get("profile")
+    # 6: Profile (cleaned/compact list of user rules & facts — always full on step_one)
+    raw_profile = resp.get("profile") if resp.get("profile_full") is True else None
     if not raw_profile and user:
         try:
             from app import profile as _pf
             raw_profile = _pf.all_active_lines(user, proj, chain_id=chain_id)
         except Exception:
             raw_profile = []
+    if not raw_profile:
+        raw_profile = resp.get("profile")
     cleaned_profile = clean_profile_lines(raw_profile if isinstance(raw_profile, list) else [])
 
     # 7: Active project summary / map

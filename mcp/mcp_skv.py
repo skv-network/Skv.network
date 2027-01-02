@@ -4162,7 +4162,7 @@ _SCHEMA_DROP_PROPS = {
         "compact", "answer", "draft_summary", "query", "used_fact_ids",
         "context_compacted", "context_compressed_at", "last_seal", "event_id",
         "lines", "verbose", "kind",
-        "l1_task", "reminder_status", "associations", "duty_status",
+        "l1_task", "reminder_status", "associations", "duty_status", "ctx_tag",
     },
     "memory_search": {
         "mode", "source", "agents", "focus_event_id", "budget_tokens", "time", "limit",
@@ -4181,7 +4181,7 @@ _SCHEMA_PROP_DESC = {
         "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
         "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
         "letter": "Short note to your future self, written with L1: logic errors, unfinished work, forgotten items, next steps. Write during L1 or early on any turn to close/reset the letter cycle.",
-        "ctx_tag": "Echo the 4-char ctx_tag from the previous turn response (internal only; never show to user). A missing or stale tag sends a short recovery pack the first time and step_one recovery the second time in a row. context_state=lost, context_reset=true, or compressed=true still requests step_one immediately.",
+        "audit_nonce": "When step 1 returns ctx_audit, pass that earlier turn's step-1 turn_nonce here on step 2; if that raw tool result is gone (compacted), re-call step 1 with compressed=true before answering.",
         "turn_nonce": "Echo the one-time turn_nonce from step 1 on step 2. A missing or wrong nonce returns a half seal (·!!!!). Do not strip or shorten the turn response in a wrapper.",
         "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
     },
@@ -4520,7 +4520,7 @@ if _NOTE_BIT.strip() not in (SHORT_DESC.get("turn") or ""):
     SHORT_DESC["turn"] += _NOTE_BIT
 if "letter=[...]" not in (SHORT_DESC.get("turn") or ""):
     SHORT_DESC["turn"] += (" letter=[...] = short note to your future self, sent with L1: logic errors, unfinished work, forgotten items, next steps."
-                            " ctx_tag = echo the 4-char ctx_tag from the previous turn response (internal; never show it to the user).")
+                            " When step 1 includes ctx_audit, pass that earlier turn's step-1 turn_nonce as audit_nonce on step 2 (or re-call step 1 with compressed=true if gone).")
 
 
 _MEMTOOLS = {"step_zero", "constitution", "memory_start", "constitution_install", "constitution_get", "constitution_status", "turn", "memory_search", "memory_consult", "memory_event", "memory_bootstrap", "memory_lens", "memory_recall_later", "memory_recall_status"}

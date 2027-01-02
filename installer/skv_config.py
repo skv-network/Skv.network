@@ -91,7 +91,7 @@ def main():
         p = os.path.expanduser("~/.claude/settings.json")  # hooks
         d = load(p)
         hk = d.setdefault("hooks", {})
-        for ev, mode in (("UserPromptSubmit", "claude-prompt"), ("Stop", "claude-stop")):
+        for ev, mode in (("UserPromptSubmit", "claude-prompt"), ("Stop", "claude-stop"), ("PreCompact", "claude-compact")):
             hk[ev] = strip_hooks(hk.get(ev))
             if act == "install" and HOOKS_ON:
                 hk[ev].append({"hooks": [{"type": "command", "command": hook_cmd(home, mode), "timeout": 30}]})
@@ -114,7 +114,7 @@ def main():
         d = load(p)
         d.setdefault("version", 1)
         hk = d.setdefault("hooks", {})
-        for ev, mode in (("beforeSubmitPrompt", "cursor-prompt"), ("afterAgentResponse", "cursor-response"), ("stop", "cursor-stop")):
+        for ev, mode in (("beforeSubmitPrompt", "cursor-prompt"), ("afterAgentResponse", "cursor-response"), ("stop", "cursor-stop"), ("preCompact", "cursor-compact")):
             hk[ev] = [h for h in hk.get(ev, []) if MARK not in str(h.get("command", ""))]
             if act == "install" and HOOKS_ON:
                 entry = {"command": hook_cmd(home, mode, "powershell"), "timeout": 30}
@@ -131,7 +131,7 @@ def main():
         p = os.path.expanduser("~/.grok/hooks/skv.json")
         d = load(p)
         hk = d.setdefault("hooks", {})
-        for ev, mode in (("UserPromptSubmit", "claude-prompt"), ("Stop", "claude-stop")):
+        for ev, mode in (("UserPromptSubmit", "claude-prompt"), ("Stop", "claude-stop"), ("PreCompact", "claude-compact")):
             hk[ev] = strip_hooks(hk.get(ev))
             if act == "install" and HOOKS_ON:
                 hk[ev].append({"hooks": [{"type": "command", "command": hook_cmd(home, mode), "timeout": 30}]})
@@ -157,7 +157,7 @@ def main():
             d.pop("mcpServers", None)
         hk = d.setdefault("hooks", {})
         # Gemini CLI hook timeouts are in milliseconds (30000 = 30s).
-        for ev, mode in (("BeforeAgent", "gemini-prompt"), ("AfterAgent", "gemini-stop")):
+        for ev, mode in (("BeforeAgent", "gemini-prompt"), ("AfterAgent", "gemini-stop"), ("PreCompress", "gemini-compact")):
             hk[ev] = strip_hooks(hk.get(ev))
             if act == "install" and HOOKS_ON:
                 hk[ev].append({"hooks": [{"type": "command", "command": hook_cmd(home, mode), "timeout": 30000}]})

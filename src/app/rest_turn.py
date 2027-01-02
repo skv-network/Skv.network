@@ -78,7 +78,17 @@ def _db():
         c.execute("alter table first_turn_ctx add column l1_pending int default 0")
     if "l2_pending" not in cols:
         c.execute("alter table first_turn_ctx add column l2_pending int default 0")
+    if "audit_seq" not in cols:
+        c.execute("alter table first_turn_ctx add column audit_seq int default 0")
     return c
+
+
+def _ft_audit_seq(c, rowid) -> int:
+    try:
+        row = c.execute("select audit_seq from first_turn_ctx where rowid=?", (rowid,)).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
 
 
 def _ft_extra(c, rowid):
@@ -1063,7 +1073,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids=None, reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None, ctx_tag="", turn_nonce=""):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids=None, reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update="", letter=None, ctx_tag="", turn_nonce="", audit_nonce=""):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
@@ -1100,7 +1110,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     try:
         from app.turn_layer import bind_echo as _bind_echo
         _echo_tok = _bind_echo(
-            turn_nonce=turn_nonce, used_ids=used_ids, duty=duty or "",
+            turn_nonce=turn_nonce, audit_nonce=audit_nonce, used_ids=used_ids, duty=duty or "",
             l1_summary=l1_summary or "", l2_summary=l2_summary or "", duty_ack=duty_ack or "",
             ctx_tag=ctx_tag or "", l1_edit=l1_edit or "", l2_edit=l2_edit or "",
         )
@@ -1162,31 +1172,23 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         if not _is_worker and _cc_step1 and str(context_state or "").strip().lower() == "lost" and not context_reset:
             context_reset = True
         _cc_explicit_restart = bool((not _is_worker) and _cc_step1 and (compressed or context_reset))
-        if not _is_worker:
+        if not _is_worker and _cc_step1 and _cc_uid and not compressed and not context_reset and not str(context_compressed_at or "").strip():
             try:
                 from app import ctx_canary as _cc
-                if _cc_step1 and not compressed and not context_reset and not str(context_compressed_at or "").strip():
-                    _kind = _cc.observe_pack(_cc_uid, agent_token or "", session_id or "rest", ctx_tag)
-                    if _kind == "full":
-                        context_reset = True
-                        _cc_detected = True
-                    elif _kind == "light":
-                        _cc_light = True
-                        _cc_detected = True
+                if _cc.consume_compaction(_cc_uid, chain=_cc_chain):
+                    context_reset = True
+                    _cc_detected = True
+                    _cc_explicit_restart = True
             except Exception:
-                _cc_detected = False
-                _cc_light = False
+                pass
         _cc_res = _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note, map_update=map_update)
-        if not _is_worker and not _cc_step1:
+        if not _is_worker and not _cc_step1 and isinstance(_cc_res, dict) and _cc_res.pop("_audit_failed", False):
             try:
                 from app import ctx_canary as _cc
-                _cc_res, _s2_det, _s2_light = _cc.note_straight_save(
-                    _cc_res, _cc_uid, agent_token or "", session_id or "rest", ctx_tag,
-                    compressed=bool(compressed), context_reset=bool(context_reset),
-                    compressed_at=context_compressed_at or "", chain=_cc_chain,
+                _cc_res = _cc.apply_audit_failure(
+                    _cc_res, _cc_uid, agent_token or "", session_id or "rest", chain=_cc_chain,
                 )
-                _cc_detected = bool(_cc_detected or _s2_det)
-                _cc_light = bool(_cc_light or _s2_light)
+                _cc_detected = True
             except Exception:
                 pass
     finally:
@@ -1838,6 +1840,52 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                         body["rate_nudged_now"] = _cd["rate_nudged_now"]
             except Exception:
                 pass
+        _audit_challenge = None
+        if not _worker_ctx_on and not (compressed or context_reset or str(context_state or "").strip().lower() == "lost"):
+            try:
+                from app import ctx_canary as _cc_aud
+                _prev_aud_seq = 0
+                if _dup_row and _dup_row.get("id") is not None:
+                    _ac_db = _db()
+                    try:
+                        _prev_aud_seq = _ft_audit_seq(_ac_db, _dup_row["id"])
+                    finally:
+                        _ac_db.close()
+                if _prev_aud_seq:
+                    # Keep the pinned ancestor challenge on duplicate step 1
+                    _ac_c = _cc_aud._conn(user)
+                    try:
+                        _arow = _ac_c.execute(
+                            "SELECT seq, seal_n, base_ref, preview FROM ctx_ring WHERE actor=? AND seq=?",
+                            (_cc_aud._key(_cc_aud._label(agent_token or ""), session_id or "rest"), _prev_aud_seq),
+                        ).fetchone()
+                    finally:
+                        _ac_c.close()
+                    if _arow:
+                        _audit_challenge = _cc_aud.format_audit_challenge({
+                            "seq": int(_arow[0]), "seal_n": int(_arow[1] or 0),
+                            "msg_ref": str(_arow[2] or ""), "preview": str(_arow[3] or ""),
+                        })
+                else:
+                    _picked = _cc_aud.pick_audit(
+                        user, agent_token or "", session_id or "rest", last_seal=last_seal or "",
+                    )
+                    if _picked and _picked.get("seq"):
+                        _audit_challenge = _cc_aud.format_audit_challenge(_picked)
+                        if _nonce_row:
+                            _ac_db = _db()
+                            try:
+                                _ac_db.execute(
+                                    "update first_turn_ctx set audit_seq=? where rowid=?",
+                                    (int(_picked["seq"]), _nonce_row),
+                                )
+                                _ac_db.commit()
+                            finally:
+                                _ac_db.close()
+            except Exception:
+                _audit_challenge = None
+        if _audit_challenge:
+            body["ctx_audit"] = _audit_challenge
         body["_dup_step1"] = _dup_step1
         try:
             from app.turn_layer import has_mandatory as _has_mand, l1_pending_of as _l1_of, l2_pending_of as _l2_of
@@ -2079,10 +2127,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     except Exception:
         pass
     _note_board_task(user, eid, user_message, clean, duty, task_done)
+    _audit_failed_s2 = False
     if ok:
         c.execute("insert or replace into st values(?,?,?,?,?,?,?)", (user, _um_h, now, eid, seal_n, final, "pass"))
+        _ft_aud_seq = 0
         try:
             if _matched_ft and _matched_ft.get("id") is not None:
+                _ft_aud_seq = _ft_audit_seq(c, _matched_ft["id"])
                 c.execute("update first_turn_ctx set consumed=1 where rowid=?", (_matched_ft["id"],))
             elif _bref_pre:
                 c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 28800))
@@ -2093,6 +2144,26 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         except Exception:
             pass
         c.commit()
+        if not _worker_seal and not ext_src and _had_first_turn and _nonce_s and not same:
+            try:
+                from app import ctx_canary as _cc_s2
+                from app.turn_layer import echo_state as _echo_s2
+                _echoed_audit = str((_echo_s2() or {}).get("audit_nonce") or "").strip()
+                _aud_v = "skip"
+                if _ft_aud_seq and not (compressed or context_reset):
+                    _aud_v = _cc_s2.verify_audit(
+                        user, agent_token or "", session_id or "rest", _ft_aud_seq, _echoed_audit,
+                    )
+                _cc_s2.record_commit(
+                    user, agent_token or "", session_id or "rest",
+                    seal_n=int(seal_n or 0), base_ref=_bref_pre or "", preview=user_message or "",
+                    nonce=_nonce_s, last_seal=last_seal or "",
+                    low_msg=_is_low(user_message), audited=(_aud_v in ("pass", "fail")),
+                )
+                if _aud_v == "fail":
+                    _audit_failed_s2 = True
+            except Exception:
+                pass
         try:
             from app import seal_gap as _sg
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
@@ -2126,6 +2197,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                         (("SKV memory was not given to the model before this answer (%d matching facts exist). Use Insert SKV memory before sending." % len(facts)) if no_read else None),
         "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,
         "error": None if ok else saved, **({"second_look_stats": _sls} if _slq and _sls else {})}
+    if _audit_failed_s2:
+        r["_audit_failed"] = True
     if ext:
         r["summary_mode"] = "server"
     if isinstance(saved, dict) and saved.get("vaulted"):

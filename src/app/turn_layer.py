@@ -577,7 +577,7 @@ EMPTY_USED_AFTER = 3
 _EMPTY_USED = {}
 
 
-def bind_echo(*, turn_nonce="", used_ids=None, duty="", l1_summary="", l2_summary="", duty_ack="", ctx_tag="", l1_edit="", l2_edit=""):
+def bind_echo(*, turn_nonce="", audit_nonce="", used_ids=None, duty="", l1_summary="", l2_summary="", duty_ack="", ctx_tag="", l1_edit="", l2_edit=""):
     """Remember what step 2 claimed, for the seal flags. Reset with reset_echo."""
     used_ids_passed = used_ids is not None
     if used_ids is None:
@@ -588,6 +588,7 @@ def bind_echo(*, turn_nonce="", used_ids=None, duty="", l1_summary="", l2_summar
         used_str = ",".join(str(x) for x in (used_ids or []) if str(x).strip())
     return _ECHO.set({
         "nonce": str(turn_nonce or "").strip(),
+        "audit_nonce": str(audit_nonce or "").strip(),
         "used_ids": used_str,
         "used_ids_passed": used_ids_passed,
         "duty": str(duty or "").strip(),
@@ -791,12 +792,12 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
 
     This is the single verdict for both the [2 STEPS ✓/✗] badge and the seal code
     (4-hex vs '!!!!'): ``half`` is True whenever ``steps != "✓"``.
-    - Full mode (worker=False): 2 STEPS is ✓ when step 1 ran, the echoed ctx_tag
-      matches (if a tag is stored), and any echoed turn_nonce does not mismatch.
-      Clients that echo ctx_tag without turn_nonce (e.g. grok-bot) pass cleanly.
+    - Full mode (worker=False): 2 STEPS is ✓ when step 1 ran and any echoed
+      turn_nonce does not mismatch. Historical ancestor audit (audit_nonce) is
+      non-blocking and never penalizes [2 STEPS] or withholds a seal.
     - Worker mode (worker=True): 2 STEPS is verified strictly via step1 + cryptographic
-      turn_nonce (no ctx_canary check across headless CLI runs), L1/L2 debt flags are
-      never stamped, and paint_seal emits the explicit [WORKER] badge.
+      turn_nonce, L1/L2 debt flags are never stamped, and paint_seal emits the
+      explicit [WORKER] badge.
     SAVED is ✓ when the user message and the draft are both present to store.
     [L1+LETTER] and [L2] follow one linear lifecycle: ✓ when written this turn,
     ✗ ONLY when the server actually issued that duty (with material) and it is
@@ -817,16 +818,9 @@ def judge_seal(*, step1, uid="", actor="", session="", issued="", had_mandatory=
         _n_ok = True if nonce_ok is None else bool(nonce_ok)
         steps = "✓" if (step1 and _n_ok) else "✗"
     else:
-        ctx_bad = False
-        if uid:
-            try:
-                from app import ctx_canary as _cc
-                ctx_bad = bool(_cc.check(uid, actor, session, st.get("ctx_tag") or ""))
-            except Exception:
-                ctx_bad = False
         echoed_nonce = str(st.get("nonce") or "").strip()
         nonce_bad = bool(echoed_nonce and nonce_ok is False)
-        steps = "✓" if (step1 and not ctx_bad and not nonce_bad) else "✗"
+        steps = "✓" if (step1 and not nonce_bad) else "✗"
     saved = "✓" if str(user_message or "").strip() and has_draft else "✗"
     issued_ids = parse_used_ids(issued)
     used_ids_passed = bool(st.get("used_ids_passed"))
@@ -1727,8 +1721,8 @@ def apply_payload(resp, ctx=None):
         try:
             from app import step_one_pack as _s1p
             _s1p.attach_step_one(resp, ctx, copy_top=not restart)
-        except Exception:
-            pass
+        except Exception as _exc:
+            print("[turn_layer] attach_step_one failed: %s: %s" % (type(_exc).__name__, _exc), flush=True)
         _has_s1_const = bool(
             isinstance(resp.get("step_one_context"), dict)
             and isinstance(resp["step_one_context"].get("constitution"), dict)

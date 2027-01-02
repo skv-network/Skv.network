@@ -90,27 +90,25 @@ class SealVerdictUnitTests(unittest.TestCase):
         self.assertIn("·!!!!", seal)
         self.assertIn("[2 STEPS ✗]", seal)
 
-    def test_full_mode_bad_ctx_tag_fails_both_even_with_valid_nonce(self):
+    def test_full_mode_stale_ctx_tag_is_ignored_with_valid_nonce(self):
         tok = bind_echo(ctx_tag="stale", turn_nonce="a1b2c3d4")
         try:
-            with mock.patch.object(CC, "check", return_value=True):
-                judged = judge_seal(
-                    step1=True,
-                    uid="u1",
-                    actor="grok-bot",
-                    session="rest",
-                    user_message="check status",
-                    has_draft=True,
-                    worker=False,
-                    nonce_ok=True,
-                )
+            judged = judge_seal(
+                step1=True,
+                uid="u1",
+                actor="grok-bot",
+                session="rest",
+                user_message="check status",
+                has_draft=True,
+                worker=False,
+                nonce_ok=True,
+            )
         finally:
             reset_echo(tok)
-        self.assertEqual(judged["steps"], "✗")
-        self.assertTrue(judged["half"])
+        self.assertEqual(judged["steps"], "✓")
+        self.assertFalse(judged["half"])
         seal = paint_seal(3627, "9f4c", judged)
-        self.assertIn("·!!!!", seal)
-        self.assertIn("[2 STEPS ✗]", seal)
+        self.assertEqual(seal, "🔐 SKV | #3627·9f4c | [2 STEPS ✓] [SAVED ✓]")
 
     def test_worker_mode_requires_nonce(self):
         tok = bind_echo(turn_nonce="")
@@ -229,9 +227,7 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
         session = "tg-main"
         reset_empty_used(actor, session, uid)
         reset_step1_skip_streak(actor, session, uid)
-        # Seed a stored ctx_tag as if a prior turn completed
-        stored_tag = CC.issue(uid, actor, session)
-        self.assertTrue(stored_tag)
+        stored_tag = "ab12"  # legacy ctx_tag: accepted and ignored
 
         patches = self._patches()
         for p in patches:
@@ -302,14 +298,13 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
             for p in reversed(patches):
                 p.stop()
 
-    def test_full_mode_wrong_ctx_tag_or_wrong_nonce_gets_bangs_and_cross(self):
+    def test_full_mode_wrong_nonce_gets_bangs_and_stale_ctx_tag_is_ignored(self):
         uid = "u_grok"
         actor = "grok-bot"
         session = "tg-neg"
         reset_empty_used(actor, session, uid)
         reset_step1_skip_streak(actor, session, uid)
-        stored_tag = CC.issue(uid, actor, session)
-        self.assertTrue(stored_tag)
+        stored_tag = "ab12"
 
         patches = self._patches()
         for p in patches:
@@ -327,6 +322,7 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
                 ctx_tag=stored_tag,
             )
             self.assertTrue(s1.get("turn_nonce"))
+            self.assertNotIn("ctx_tag", s1)
             s2_bad_nonce = RT.turn(
                 "sk_grok",
                 "Check nginx config",
@@ -335,7 +331,7 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
                 search_as="nginx config",
                 agent_token=actor,
                 msg_ref="t-neg-1",
-                ctx_tag=s1.get("ctx_tag") or stored_tag,
+                ctx_tag=stored_tag,
                 turn_nonce="00000000",
             )
             seal_a = s2_bad_nonce.get("seal") or ""
@@ -343,8 +339,7 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
             self.assertIn("[2 STEPS ✗]", seal_a)
             self.assertNotIn("[2 STEPS ✓]", seal_a)
 
-            # Case B: valid step 1, then step 2 with STALE ctx_tag even with matching turn_nonce -> ·!!!! + [2 STEPS ✗]
-            fresh_tag = s2_bad_nonce.get("ctx_tag") or CC.issue(uid, actor, session)
+            # Case B: valid step 1, then step 2 with legacy ctx_tag + matching turn_nonce -> real hex + [2 STEPS ✓]
             s1b = RT.turn(
                 "sk_grok",
                 "Check redis config",
@@ -353,9 +348,9 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
                 search_as="redis config",
                 agent_token=actor,
                 msg_ref="t-neg-2",
-                ctx_tag=fresh_tag,
+                ctx_tag="xxxx",
             )
-            s2_bad_tag = RT.turn(
+            s2_ok = RT.turn(
                 "sk_grok",
                 "Check redis config",
                 draft="Redis is listening locally.",
@@ -363,13 +358,13 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
                 search_as="redis config",
                 agent_token=actor,
                 msg_ref="t-neg-2",
-                ctx_tag="xxxx",
+                ctx_tag="yyyy",
                 turn_nonce=s1b.get("turn_nonce") or "",
             )
-            seal_b = s2_bad_tag.get("seal") or ""
-            self.assertIn("·!!!!", seal_b)
-            self.assertIn("[2 STEPS ✗]", seal_b)
-            self.assertNotIn("[2 STEPS ✓]", seal_b)
+            seal_b = s2_ok.get("seal") or ""
+            self.assertIn("[2 STEPS ✓]", seal_b)
+            self.assertNotIn("·!!!!", seal_b)
+            self.assertRegex(seal_b, HEX_CODE_RE)
         finally:
             for p in reversed(patches):
                 p.stop()
@@ -380,7 +375,7 @@ class RestFullModeSealRegressionTests(unittest.TestCase):
         session = "tg-skip"
         reset_empty_used(actor, session, uid)
         reset_step1_skip_streak(actor, session, uid)
-        stored_tag = CC.issue(uid, actor, session)
+        stored_tag = ""
 
         patches = self._patches()
         for p in patches:
