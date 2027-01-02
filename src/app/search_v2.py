@@ -489,6 +489,12 @@ def name_and_meaning(uid, query, top_k=20):
     except Exception:
         return hybrid(uid, query, top_k)
     sem.sort(key=lambda x:-x[1])
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_name_meaning(sem, kw, kw_ids=kw_ids)
+    except Exception:
+        pass
     return sem[:top_k], True
 
 def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
@@ -522,6 +528,7 @@ def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
             note_retrieval(sem, words)
     except Exception:
         pass
+    both = None
     if rrf2:
         cw = WEIGHTS.get() or {}
         ww = float(cw.get("w_fts") or os.environ.get("SKV_CORE_RRF2_WW") or 1.25)
@@ -533,9 +540,18 @@ def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
         if both:
             fused = sorted(((e, s + 0.005 if e in both else s) for e, s in fused), key=lambda x: -x[1])
     else:
-        fused = wrrf(sem, words, c["w_vec"], word_weight(c, rare))
+        wv = c["w_vec"]
+        ww = word_weight(c, rare)
+        fused = wrrf(sem, words, wv, ww)
+    pre_impute = fused
     if not c.get("chunks"):
         fused = _impute_pending(uid, fused, sem, words, c["w_vec"])
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_hybrid(sem, words, rare=rare, w_vec=wv, w_fts=ww, fused=fused, pre_impute=pre_impute, both_ids=both)
+    except Exception:
+        pass
     fused = _ln.take(fused, top_k)
     if with_cos:
         return fused, rare, (sem[0][1] if sem else 0.0), bool(words)

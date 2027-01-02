@@ -143,6 +143,11 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
             ctx = list(plan.get("context") or [])
         if not (q or "").strip() and not search_as:
             return q, []
+        try:
+            from app import search_stats as _ss
+            _ss.set_turn_query(query=q, search_as=search_as)
+        except Exception:
+            pass
         hits = _hits(q, 8, lines, turn_context=True, search_as=search_as, context=ctx)
         try:
             if not skip_merge:
@@ -680,6 +685,23 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         _worker_mcp = False
     _hft_tok = _HAD_FIRST_TURN.set(False)
     _dup_tok = _DUP_STEP1.set(False)
+    _ss_started = False
+    try:
+        if not str(draft or "").strip() and not str(answer or "").strip():
+            from app import search_stats as _ss
+            if _ss.enabled():
+                _ss_actor = str(_caller_id() or "")
+                _ss.begin_turn(
+                    agent_id=_ss_actor,
+                    session=session_id or "mcp",
+                    msg_ref=msg_ref or "",
+                    user_message=user_message or "",
+                    search_as=search_as,
+                    query=query or user_message or "",
+                )
+                _ss_started = True
+    except Exception:
+        pass
     try:
         _core_out = _turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task, compressed=bool(compressed), context_reset=bool(context_reset))
         res = _core_out if _worker_mcp else _bl_add(_sz_auto_attach(_core_out))
@@ -734,6 +756,30 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         if _ok_turn and not _is_step2:
             from app import funnel_metrics as _fm
             _fm.record_mcp_turn(_caller_id())
+    except Exception:
+        pass
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss_actor2 = str(_caller_id() or "")
+            if _ans_txt:
+                _ss.record_turn2(
+                    session=session_id or "mcp",
+                    agent_id=_ss_actor2,
+                    msg_ref=msg_ref or "",
+                    used_ids=used_ids,
+                )
+            elif _ss_started:
+                _ss.finalize_turn1(
+                    resp=_res_t93,
+                    query=query or "",
+                    search_as=search_as,
+                    agent_id=_ss_actor2,
+                    session=session_id or "mcp",
+                    msg_ref=msg_ref or "",
+                    user_message=user_message or "",
+                )
+            _ss.reset_turn()
     except Exception:
         pass
     return _res_t93

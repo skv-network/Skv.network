@@ -161,6 +161,12 @@ def link_rrf_list(lists):
         extra = [(str(eid), float(w)) for eid, w in (rows or []) if eid]
         if extra:
             lists.append((_f("SKV_CA_W_LINK"), extra))
+            try:
+                from app import search_stats as _ss
+                if _ss.enabled():
+                    _ss.note_assembler(link_ranks={eid: r + 1 for r, (eid, _w) in enumerate(extra)})
+            except Exception:
+                pass
     except Exception:
         return lists
     return lists
@@ -244,13 +250,22 @@ def utility_weight_fused(uid, fused, used_conn=None, now=None):
         db_immune = _account_immune_bare_ids(uid, hit_eids)
         scaled = []
         changed = False
+        u_obs = {}
         for idx, (eid, sc) in enumerate(fused):
             bid = _bare(eid)
             imm = (bid in db_immune) or is_immune_item(eid)
             fac = item_utility_factor(eid, stats=stats, immune=imm)
             if abs(fac - 1.0) > 1e-6:
                 changed = True
+                u_obs[eid] = fac
             scaled.append((eid, float(sc) * fac, -idx))
+        if u_obs:
+            try:
+                from app import search_stats as _ss
+                if _ss.enabled():
+                    _ss.note_assembler(utility_factors=u_obs)
+            except Exception:
+                pass
         if not changed:
             return fused
         scaled.sort(key=lambda t: (t[1], t[2]), reverse=True)

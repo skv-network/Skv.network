@@ -1824,6 +1824,7 @@ def _finish(resp, ctx):
             cadence_slot,
             defer_summary_on_heavy_slot,
             idle_delta_due,
+            long_absence_due,
             suppress_same_turn_summary_due,
         )
         if _is_step2:
@@ -1843,10 +1844,20 @@ def _finish(resp, ctx):
             _idle_due, _idle_since = idle_delta_due(
                 st, first=first, existed=existed, now=_now_ts,
             )
-            # T154: recovery fires on a new session, compressed=true, or context_reset.
+            _long_absent, _long_absent_reason = long_absence_due(
+                _idle_since,
+                user=user,
+                chain_id=str(ctx.get("chain") or ""),
+                events_db=str(ctx.get("events_db") or ""),
+                first=first,
+                existed=existed,
+                now=_now_ts,
+            )
+            # T154: recovery fires on a new session, compressed=true, context_reset, or long absence.
             # Addendum 0116: only the first unseen session sends every layer.
-            # Compaction restarts the 8/9/10 counter and carries the recovery pack alone.
-            step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
+            # Compaction / long absence restarts the 8/9/10 counter and carries the recovery pack alone
+            # without touching L1/L2 counters.
+            step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset or _long_absent
             cadence_restart = bool(step_one) and not first
             if step_one:
                 st["layer_base"] = turn_no

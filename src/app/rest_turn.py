@@ -114,8 +114,17 @@ def _clip_duty(d, cap=300):
 
 
 def _req(key, method, path, body=None, params=None, base=BASE):
+    headers = {"Authorization": "Bearer " + key, "User-Agent": "skv-rest-turn"}
+    if path == "/search":
+        try:
+            from app import search_stats as _ss
+            _oid = _ss.current_obs_id()
+            if _oid:
+                headers["X-SKV-Obs-Id"] = _oid
+        except Exception:
+            pass
     with httpx.Client(timeout=90.0) as c:
-        r = c.request(method, base + path, headers={"Authorization": "Bearer " + key, "User-Agent": "skv-rest-turn"}, json=body, params=params)
+        r = c.request(method, base + path, headers=headers, json=body, params=params)
         try:
             d = r.json()
         except Exception:
@@ -319,6 +328,11 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
             ctx = list(plan.get("context") or [])
         if not (q or "").strip() and not search_as:
             return q, []
+        try:
+            from app import search_stats as _ss
+            _ss.set_turn_query(query=q, search_as=search_as)
+        except Exception:
+            pass
         from app import context_assembler as _ca
         if _ca.mode() == "new":   # GB-33 tier-1 assembler (SKV_ASSEMBLER=new); old = /search path below
             hits = _ca.turn_hits(user, _scrub((user_message or q or "")[:500], sensitive), agent_sa, recent)
@@ -1221,6 +1235,27 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     except Exception:
         pass
     try:
+        if not str(draft or "").strip() and not str(answer or "").strip():
+            from app import search_stats as _ss
+            if _ss.enabled():
+                _ss_actor = ""
+                try:
+                    _ss_actor = str((_lookup_ro(key) or {}).get("actor_id") or (_lookup_ro(key) or {}).get("user_id") or "") if key else ""
+                except Exception:
+                    _ss_actor = ""
+                if not _ss_actor and agent_token:
+                    _ss_actor = "tok_" + hashlib.sha256(str(agent_token).encode()).hexdigest()[:10]
+                _ss.begin_turn(
+                    agent_id=_ss_actor,
+                    session=session_id or "rest",
+                    msg_ref=msg_ref or "",
+                    user_message=user_message or "",
+                    search_as=search_as,
+                    query=query or user_message or "",
+                )
+    except Exception:
+        pass
+    try:
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
@@ -1319,6 +1354,36 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 _mark_s1(res, had_first=False, has_draft=True, agent=agent_token, session=session_id, uid=_skip_uid or gu or "")
             return res
         finally:
+            try:
+                from app import search_stats as _ss
+                if _ss.enabled():
+                    _ss_actor2 = ""
+                    try:
+                        _ss_actor2 = str((_lookup_ro(key) or {}).get("actor_id") or (_lookup_ro(key) or {}).get("user_id") or "") if key else ""
+                    except Exception:
+                        _ss_actor2 = ""
+                    if not _ss_actor2 and agent_token:
+                        _ss_actor2 = "tok_" + hashlib.sha256(str(agent_token).encode()).hexdigest()[:10]
+                    if str(answer or draft or "").strip():
+                        _ss.record_turn2(
+                            session=session_id or "rest",
+                            agent_id=_ss_actor2,
+                            msg_ref=msg_ref or "",
+                            used_ids=used_ids,
+                        )
+                    else:
+                        _ss.finalize_turn1(
+                            resp=res,
+                            query=query or "",
+                            search_as=search_as,
+                            agent_id=_ss_actor2,
+                            session=session_id or "rest",
+                            msg_ref=msg_ref or "",
+                            user_message=user_message or "",
+                        )
+                    _ss.reset_turn()
+            except Exception:
+                pass
             try:
                 if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
                     from app.signal_log import flush as _sig_flush

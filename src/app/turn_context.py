@@ -567,6 +567,7 @@ def rerank_recency(hits, query, half_life=36.0, now=None):
     moment = now or datetime.now(timezone.utc)
     qwords = content_words(query)
     ranked = []
+    obs_entries = []
     for h in hits or []:
         if not isinstance(h, dict):
             continue
@@ -587,7 +588,14 @@ def rerank_recency(hits, query, half_life=36.0, now=None):
         row = dict(h)
         row["score"] = score
         ranked.append(row)
+        obs_entries.append((h.get("event_id"), rel, cov, age, score))
     ranked.sort(key=lambda x: -float(x.get("score") or 0))
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_recency_rerank(obs_entries)
+    except Exception:
+        pass
     return ranked
 
 
@@ -1235,7 +1243,10 @@ def rank(hits, topic, echo_ids, multi, limit=5):
         _u_stats = _load_u_stats()
     except Exception:
         _u_stats = {}
+    _rank_obs_meta = {}
     for h in rest:
+        _l_bonus = 0.0
+        _u_applied = None
         if h["layer"] in _DURABLE:
             if h["layer"] == "critical":
                 rel = _critical_match_score(topic, h.get("summary") or "") if qt_crit else 0.0
@@ -1245,6 +1256,7 @@ def rank(hits, topic, echo_ids, multi, limit=5):
                 rel = 0.5
             is_auto = bool(h.get("auto") or (h.get("metadata") or {}).get("auto") or h.get("source") == "critical_auto")
             bonus = _AUTO_CRITICAL_BONUS if (h["layer"] == "critical" and is_auto) else _LAYER_BONUS.get(h["layer"], 0.0)
+            _l_bonus = bonus
             h["_key"] = rel + bonus
         else:
             h["_key"] = (float(h.get("score") or 0) / ev_mx) if ev_mx else 0.0
@@ -1253,12 +1265,33 @@ def rank(hits, topic, echo_ids, multi, limit=5):
                 _imm = h["layer"] in ("critical", "decision", "profile", "board")
                 _fac = _u_fac(h, stats=_u_stats, immune=_imm, layer=h["layer"], source=str(h.get("source") or ""))
                 if abs(_fac - 1.0) > 1e-6:
+                    _u_applied = _fac
                     h["_key"] *= _fac
                     if h["layer"] not in _DURABLE and h.get("score") is not None:
                         h["score"] = float(h.get("score") or 0.0) * _fac
             except Exception:
                 pass
+        _rank_obs_meta[id(h)] = (_l_bonus, _u_applied)
     rest.sort(key=lambda h: (-h["_key"], -_yyyymmdd(h.get("time"))))
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _obs_rows = []
+            for h in rest:
+                _lb, _uf = _rank_obs_meta.get(id(h), (0.0, None))
+                _obs_rows.append({
+                    "event_id": h.get("event_id"),
+                    "layer": h.get("layer"),
+                    "layer_bonus": _lb if _lb else None,
+                    "star_pin": h.get("layer") in ("critical", "decision"),
+                    "utility_factor": _uf,
+                    "rank_key": h.get("_key"),
+                    "score": h.get("score"),
+                    "source": h.get("source"),
+                })
+            _ss.note_turn_rank(_obs_rows)
+    except Exception:
+        pass
     if multi:
         rest = _diversify(rest, limit)
         for h in rest:

@@ -90,9 +90,18 @@ def rerank(uid, query, out, cfg):
     head = out[:n]
     tx = _texts(uid, [o.get("event_id") for o in head if o.get("event_id")])
     sc = []
+    obs = []
     for r, o in enumerate(head):
         w = toks(tx.get(o.get("event_id"), "")); best = 0.0
         for i in range(0, max(1, len(w) - 40 + 1), 20):
             best = max(best, len(qt & set(w[i:i + 60])) / len(qt))
-        sc.append((1.0 / (r + 5) + lam * best, -r, o))
+        rr_s = 1.0 / (r + 5) + lam * best
+        sc.append((rr_s, -r, o))
+        obs.append((o.get("event_id"), r, best, rr_s))
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_passage_rr(obs)
+    except Exception:
+        pass
     return [o for _s, _r, o in sorted(sc, key=lambda x: (-x[0], -x[1]))] + list(out[n:])

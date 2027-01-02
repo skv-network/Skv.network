@@ -422,7 +422,19 @@ def search(uid, query, top_k=20, search_as=None, context=None):
     STATS[kind] = STATS.get(kind, 0) + 1
     res = _fuse(lists, pool, mode=mode)
     strong = any(_CTX_TOKEN.search(line) for line in lines)
-    res = _attach_context(res, ranked, _context_weight(v), strong=strong)
+    _ctx_added = None
+    if ranked:
+        _pre_ctx = {e: s for e, s in res}
+        res = _attach_context(res, ranked, _context_weight(v), strong=strong)
+        _ctx_added = {e: s - _pre_ctx.get(e, 0.0) for e, s in res if (s - _pre_ctx.get(e, 0.0)) > 1e-9}
+    else:
+        res = _attach_context(res, ranked, _context_weight(v), strong=strong)
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_q2s(kind, res, context_added=_ctx_added)
+    except Exception:
+        pass
     if v.get("q2s_pron") and is_question(query):   # 2026-11-02 Q2S-PRON: names exact + short pronoun form by meaning inside them
         try:
             from app import q2s_pron as _pr

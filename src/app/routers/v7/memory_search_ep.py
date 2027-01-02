@@ -2,7 +2,7 @@
 from app.routers import v7_core as _core
 globals().update({k: v for k, v in vars(_core).items() if not k.startswith("__")})
 
-async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultimate = Depends(get_memory_buffer), authorization: str = Header(None)):
+async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultimate = Depends(get_memory_buffer), authorization: str = Header(None), x_skv_obs_id: Optional[str] = Header(None, alias="X-SKV-Obs-Id")):
     if authorization and authorization.startswith("Bearer "):
         try:
             import sqlite3 as _sq
@@ -84,6 +84,13 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
         _ctx = _q2s.CONTEXT.set(getattr(req, "context", None))
         from app import search_v2 as _v2s
         _sig = _v2s.SIGNALS.set({})
+        _obs_tok = None
+        if x_skv_obs_id:
+            try:
+                from app import search_stats as _ss
+                _obs_tok = _ss.begin_search(x_skv_obs_id)
+            except Exception:
+                _obs_tok = None
         try:
             if getattr(req, "pack", False) or getattr(req, "focus_event_id", None) or _has_window:
                 from app import search_pack as _sp
@@ -142,6 +149,12 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
             except _WindowError as _we:
                 raise HTTPException(status_code=_we.status, detail=_we.body())
         finally:
+            if _obs_tok is not None:
+                try:
+                    from app import search_stats as _ss
+                    _ss.flush_search(_obs_tok)
+                except Exception:
+                    pass
             _v2s.SIGNALS.reset(_sig)
             _q2s.SEARCH_AS.reset(_tok)
             _q2s.CONTEXT.reset(_ctx)

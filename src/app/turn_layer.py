@@ -12,6 +12,12 @@ from datetime import date
 
 STEP_ONE_GAP_SEC = max(60, int(os.environ.get("SKV_STEP_ONE_GAP_SEC", "3600") or "3600"))
 IDLE_DELTA_GAP_SEC = max(60, int(os.environ.get("SKV_IDLE_DELTA_GAP_SEC", "43200") or "43200"))
+LONG_ABSENCE_DAYS = 3
+LONG_ABSENCE_GAP_SEC = max(
+    3600,
+    int(os.environ.get("SKV_LONG_ABSENCE_GAP_SEC", str(LONG_ABSENCE_DAYS * 86400)) or str(LONG_ABSENCE_DAYS * 86400)),
+)
+LONG_ABSENCE_MIN_NEW_L1 = max(1, int(os.environ.get("SKV_LONG_ABSENCE_MIN_NEW_L1", "2") or "2"))
 
 LAYER_EVERY = 10
 CADENCE_PROFILE_TURN = 8
@@ -90,6 +96,86 @@ def idle_delta_due(st, first=False, existed=False, now=None, gap_sec=None):
     due = bool((not first) and existed and prev_last > 0 and (now_ts - prev_last) >= gap)
     st["last_at"] = now_ts
     return due, prev_last
+
+
+def count_new_l1_since(user, since_ts, chain_id="", events_db=""):
+    """Count L1 summaries created on this line strictly after `since_ts` (UTC epoch)."""
+    from datetime import datetime, timezone
+    if (not user and not events_db) or not since_ts:
+        return 0
+    since_str = datetime.fromtimestamp(float(since_ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    ch = str(chain_id or "").strip()
+    try:
+        from app import step_one_pack as _s1p
+        conn = _s1p._open_events_conn(user, events_db=events_db)
+        if conn is None:
+            return 0
+        try:
+            cols = _s1p._table_cols(conn, "summary_l1")
+            if not cols or "created_at" not in cols:
+                return 0
+            if "chain_id" in cols:
+                if ch in ("", "session"):
+                    rows = conn.execute(
+                        "SELECT created_at FROM summary_l1 "
+                        "WHERE chain_id IS NULL OR chain_id = '' OR chain_id = 'session'"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT created_at FROM summary_l1 WHERE chain_id = ?",
+                        (ch,),
+                    ).fetchall()
+            else:
+                rows = conn.execute("SELECT created_at FROM summary_l1").fetchall()
+            cnt = 0
+            for (cr,) in rows:
+                norm_t = _norm_ts_str(cr)
+                if norm_t and norm_t > since_str:
+                    cnt += 1
+            return cnt
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+
+
+def long_absence_due(
+    prev_last_at,
+    user="",
+    chain_id="",
+    events_db="",
+    first=False,
+    existed=False,
+    now=None,
+    gap_sec=None,
+    min_new_l1=None,
+):
+    """Returning-agent long-absence check for a multi-agent line.
+
+    Small gap (a few events, no new L1 summaries) -> returns (False, "") so the short
+    since-last-visit `idle_delta` catch-up suffices.
+    Long absence (>= LONG_ABSENCE_GAP_SEC, default 3 days, OR >= LONG_ABSENCE_MIN_NEW_L1,
+    default 2 new L1 summaries on the line since `prev_last_at`) -> returns (True, reason)
+    so the caller sends a full step-one pack and restarts the agent's layer cycle
+    without resetting L1/L2 counters.
+    """
+    if first or not existed:
+        return False, ""
+    try:
+        prev_ts = float(prev_last_at or 0)
+    except (TypeError, ValueError):
+        return False, ""
+    if prev_ts <= 0:
+        return False, ""
+    now_ts = time.time() if now is None else float(now)
+    max_gap = LONG_ABSENCE_GAP_SEC if gap_sec is None else int(gap_sec)
+    if (now_ts - prev_ts) >= max_gap:
+        return True, "days"
+    req_l1 = LONG_ABSENCE_MIN_NEW_L1 if min_new_l1 is None else int(min_new_l1)
+    if req_l1 > 0 and (user or events_db):
+        if count_new_l1_since(user, prev_ts, chain_id=chain_id, events_db=events_db) >= req_l1:
+            return True, "l1_summaries"
+    return False, ""
 
 
 def _norm_ts_str(ts):

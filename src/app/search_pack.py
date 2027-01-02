@@ -178,7 +178,14 @@ def retrieve_wide(uid, query, top_k=50, since=None, until=None, exclude_imports=
         add = _fmt(uid, extra)
         out = out + [x for x in add if x.get("event_id") not in have]
     out = [o for o in out if _ln.visible(o.get("event_id"))]
-    return derank_quotes(out[:k])
+    res = derank_quotes(out[:k])
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_candidates(res)
+    except Exception:
+        pass
+    return res
 
 
 def _rowid_map(uid, eids):
@@ -262,6 +269,7 @@ def derank_quotes(hits, id_key="event_id"):
             order.remove(qi)
             order.insert(order.index(oi) + 1, qi)
     out = []
+    deranked_obs = {}
     for i in order:
         h = hits[i]
         if not isinstance(h, dict):
@@ -277,7 +285,15 @@ def derank_quotes(hits, id_key="event_id"):
             if base:
                 item["score"] = round(base * 0.5, 5)
             item["echo_of"] = orig.get(id_key) or orig.get("ev") or orig.get("id")
+            deranked_obs[item.get(id_key) or item.get("ev") or item.get("id") or ""] = item["echo_of"]
         out.append(item)
+    if deranked_obs:
+        try:
+            from app import search_stats as _ss
+            if _ss.enabled():
+                _ss.note_quote_derank(deranked_obs)
+        except Exception:
+            pass
     return out
 
 

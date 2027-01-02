@@ -169,13 +169,24 @@ def _blend_fused(uid, query, fused, top_k, times=None):
         rows = {}
     times = times or {}
     ranked = []
+    obs_entries = []
     for eid, sc in pairs:
         row = rows.get(eid) or {}
         text = row.get("raw") or ""
         ts = row.get("time_str") or times.get(eid) or ""
         cover = topic_cover(query, text) if text else 1.0
-        ranked.append((eid, blend_score(sc, _age_h(ts), cover)))
+        age_h = _age_h(ts)
+        b_sc = blend_score(sc, age_h, cover)
+        ranked.append((eid, b_sc))
+        obs_entries.append((eid, sc, cover, age_h, 0.45 + 0.55 * _math.exp(-max(0.0, age_h) / 168.0), b_sc))
     ranked.sort(key=lambda x: -x[1])
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            obs_entries.sort(key=lambda x: -x[5])
+            _ss.note_blend(obs_entries)
+    except Exception:
+        pass
     return ranked[:max(1, int(top_k or 20))]
 
 
@@ -481,6 +492,12 @@ def text_search(uid, query, top_k=20, since=None, until=None, exclude_imports=Fa
     out = _q2s.text_core(uid, query, top_k, since, until, exclude_imports, source)
     if ctx:
         out = [o for o in out if _visible(ctx, o.get("event_id"))]
+    try:
+        from app import search_stats as _ss
+        if _ss.enabled():
+            _ss.note_candidates(out)
+    except Exception:
+        pass
     out = out[:top_k]
     src = (source or "events").lower()
     if src in ("events", "all") and not (since or until):

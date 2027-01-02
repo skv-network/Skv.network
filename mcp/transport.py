@@ -57,6 +57,14 @@ def _req(method: str, path: str, body: Any = None, params: Optional[dict] = None
         read_retries = 1 if idem else 0
     if True:
         h = dict(_headers())
+        if path == "/search":
+            try:
+                from app import search_stats as _ss
+                _oid = _ss.current_obs_id()
+                if _oid:
+                    h["X-SKV-Obs-Id"] = _oid
+            except Exception:
+                pass
         if step_zero_post:
             # Plain pages stay under the HTTPS stall. Gzip pages are sized by the
             # compressed body and come back uncompressed at 30 KB or more.

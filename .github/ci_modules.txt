@@ -96,3 +96,5 @@ test_cube_search_idf
 test_cube_search_no_fallback
 test_seal_flags_lifecycle
 test_cube_l2_letter_fixes
+test_search_stats
+test_returning_agent_step_one
