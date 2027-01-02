@@ -243,7 +243,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "/evolver", "/services",
         }:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com cdnjs.cloudflare.com; media-src 'self'"
+        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com cdnjs.cloudflare.com; img-src 'self' data: https://glama.ai; media-src 'self'"
         return response
 
 app = FastAPI(

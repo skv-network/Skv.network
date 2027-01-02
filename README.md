@@ -4,7 +4,7 @@
 
 Hit a usage limit in Claude or Gemini mid-task? Switch models in 1 second — your next agent calls `turn()` and continues from the exact same line with full context, shared task board, file locks, and answer verification (`draft → check → seal`).
 
-[Website](https://skv.network) · [Get Free Key](https://skv.network/profile) · [Security & Data](https://skv.network/security) · [OpenAPI](https://skv.network/api/v7/agent/openapi.json) · [llms.txt](https://skv.network/llms.txt) · License: **MIT**
+[Website](https://skv.network) · [![SKV Network MCP connector](https://glama.ai/mcp/connectors/network.skv/skv/badges/score.svg)](https://glama.ai/mcp/connectors/network.skv/skv) · [Get Free Key](https://skv.network/profile) · [Security & Data](https://skv.network/security) · [OpenAPI](https://skv.network/api/v7/agent/openapi.json) · [llms.txt](https://skv.network/llms.txt) · License: **MIT**
 
 ---
 

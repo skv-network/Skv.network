@@ -169,7 +169,7 @@ def test_profile_signup_and_auth_ux():
 def test_footer_links_glama_card(page):
     html = _read(page)
     assert 'href="https://glama.ai/mcp/connectors/network.skv/skv"' in html
-    assert ">Glama</a>" in html
+    assert 'src="https://glama.ai/mcp/connectors/network.skv/skv/badges/score.svg"' in html
 
 
 @pytest.mark.parametrize("page", PUBLIC_PAGES)

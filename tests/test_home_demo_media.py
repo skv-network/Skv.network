@@ -96,4 +96,5 @@ def test_homepage_contains_demo_video():
     assert "See SKV Network in 45 seconds" in resp.text
     csp = resp.headers.get("content-security-policy", "")
     assert "default-src 'self'" in csp
+    assert "img-src 'self' data: https://glama.ai" in csp
     assert "media-src 'self'" in csp
