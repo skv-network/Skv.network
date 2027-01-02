@@ -198,7 +198,10 @@ def resolve_worker(
             conn = open_account(info)
             own_conn = True
 
-        ensure_room_schema(conn)
+        try:
+            ensure_room_schema(conn)
+        except sqlite3.OperationalError:
+            pass
         th = token_hash(tok)
         row = find_by_token(conn, base["key_id"], base["chain_id"], th)
         if not row:

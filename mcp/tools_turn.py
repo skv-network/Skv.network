@@ -373,6 +373,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     _worker_tok = None
     _is_worker = False
     try:
+        if callable(globals().get("_room_src")):
+            _room_src()
         from app import worker_turn as _wt
         _wctx = None
         if str(agent_token or "").strip():
@@ -383,21 +385,25 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
                 except Exception:
                     _w_uid, _w_ch = _caller_id() or "", ""
                 _w_info = None
-                try:
-                    _k_fn = globals().get("_api_key")
-                    _raw_k = _k_fn() if callable(_k_fn) else ""
-                    if _raw_k:
-                        from app.room.bridge import lookup_key as _lk
-                        _w_info = _lk(_raw_k)
-                except Exception:
-                    _w_info = None
-                if not isinstance(_w_info, dict):
-                    _w_info = {"user_id": _w_uid, "chain_id": _w_ch, "key_id": ""}
                 _w_conn = None
                 try:
-                    _w_conn = _udb()
+                    _k_fn = globals().get("_active_key") or globals().get("_api_key")
+                    _raw_k = _k_fn() if callable(_k_fn) else ""
+                    if _raw_k:
+                        from app.room.bridge import lookup_key as _lk, open_account as _oa
+                        _w_info = _lk(_raw_k)
+                        if isinstance(_w_info, dict) and _w_info.get("user_id"):
+                            _w_conn = _oa(_w_info)
                 except Exception:
+                    _w_info = None
                     _w_conn = None
+                if not isinstance(_w_info, dict):
+                    _w_info = {"user_id": _w_uid, "chain_id": _w_ch, "key_id": ""}
+                if _w_conn is None:
+                    try:
+                        _w_conn = _udb()
+                    except Exception:
+                        _w_conn = None
                 try:
                     _wctx = _wt.resolve_worker(
                         agent_token=agent_token or "",
@@ -559,6 +565,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         try:
             from app.turn_layer import reset_echo as _reset_echo
             _reset_echo(_echo_tok)
+        except Exception:
+            pass
+        try:
+            from app.shown_recent import end_step as _end_shown
+            _end_shown()
         except Exception:
             pass
     if _is_worker:
