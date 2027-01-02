@@ -530,13 +530,78 @@ class TestPart2HousekeepingAndBatchCleanup(_IsolatedShelfTestCase):
         hk22 = [d for d in (r22.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
         self.assertEqual(len(hk22), 1)
 
-        # Turn 23: fast exit alias duty="clean_ok" counts only after another drop.
-        BD.act(self.uid, note_ids[-2], action="done", result="closed a second stale note")
+        # Turn 23: fast exit alias duty="clean_ok" is accepted without a drop too.
         r23 = {"verdict": "pass", "saved": True, "facts": [], "active_project": "skv"}
         TP.finish(r23, dict(base_ctx, duty="clean_ok", duty_reason="still relevant"))
         self.assertTrue(r23.get("housekeeping_ack"))
         hk23 = [d for d in (r23.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
         self.assertEqual(hk23, [])
+
+    def test_cleanup_ok_without_drop_clears_clean_badge_and_enforces_cooldown(self):
+        BD.act(self.uid, action="add", kind="folder", project="skv", title="SKV")
+        now = _dt.datetime(2026, 12, 21, 12, 0, 0, tzinfo=_dt.timezone.utc)
+        topics = [
+            "Billing webhook retry backlog",
+            "Frontend bundle size audit",
+            "Keycloak session timeout policy",
+            "Prometheus alert routing rules",
+            "Terraform state lock cleanup",
+            "Kafka consumer lag investigation",
+            "Cloudflare WAF rate limiting",
+            "Sentry sourcemap upload hook",
+        ]
+        for i, title in enumerate(topics):
+            r = BD.act(self.uid, action="add", kind="note", project="skv", title=title)
+            self._set_item_updated_at(r["id"], _iso_days_ago(20 - i, base_dt=now))
+
+        base_ctx = {
+            "db": self.pack_db,
+            "user": self.uid,
+            "session": "s_hk_nodrop",
+            "active_project": "skv",
+            "message": "check board status",
+            "now": now.timestamp(),
+            "recent_ids": [],
+            "seen_fact_ids": [],
+            "commits": [],
+        }
+        base_seal = "🔐 SKV | #10·ab12 | [2 STEPS ✓] [SAVED ✓]"
+
+        # Turns 1..3: housekeeping fires and becomes overdue with [CLEAN ✗]
+        r1 = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+        TP.finish(r1, dict(base_ctx))
+        r2 = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+        TP.finish(r2, dict(base_ctx))
+        r_over = r2
+        if "[CLEAN ✗]" not in (r_over.get("seal") or ""):
+            r_over = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+            TP.finish(r_over, dict(base_ctx))
+            ack_turn = 4
+        else:
+            ack_turn = 3
+        self.assertIn("[CLEAN ✗]", r_over.get("seal") or "")
+
+        # Ack turn: cleanup_ok with NO count drop is accepted, clears [CLEAN ✗] and duty
+        r_ack = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+        TP.finish(r_ack, dict(base_ctx, duty="cleanup_ok", duty_reason="reviewed, all still relevant"))
+        self.assertTrue(r_ack.get("housekeeping_ack"))
+        self.assertNotIn("[CLEAN ✗]", r_ack.get("seal") or "")
+        hk_ack = [d for d in (r_ack.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
+        self.assertEqual(hk_ack, [])
+
+        # Within COOLDOWN_TURNS=20 from ack_turn -> cooldown_until = ack_turn + 20: silent!
+        for step in range(ack_turn + 1, ack_turn + 20):
+            ri = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+            TP.finish(ri, dict(base_ctx))
+            hki = [d for d in (ri.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
+            self.assertEqual(hki, [], f"turn {step} must stay silent during cooldown")
+            self.assertNotIn("[CLEAN ✗]", ri.get("seal") or "")
+
+        # Cooldown expired -> fires again
+        r_exp = {"verdict": "pass", "saved": True, "seal": base_seal, "facts": [], "active_project": "skv"}
+        TP.finish(r_exp, dict(base_ctx))
+        hk_exp = [d for d in (r_exp.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
+        self.assertEqual(len(hk_exp), 1)
 
 
 if __name__ == "__main__":

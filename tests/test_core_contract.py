@@ -330,33 +330,36 @@ class TestCoreContract(unittest.TestCase):
             os.remove(path)
 
     def test_f_housekeeping_ack_without_drop_is_not_counted(self):
+        """Legacy test name preserved; verifies cleanup_ok without drop is accepted."""
         state = {"housekeeping_counts": {"profile": 3, "board": 4, "notes": 4}}
         verdict = HK.handle_ack(
             "cleanup_ok", state, turn_no=2,
             before={"profile": 3, "board": 4, "notes": 4},
             after={"profile": 3, "board": 4, "notes": 4},
         )
-        self.assertEqual(verdict, "rejected")
-        self.assertNotIn("housekeeping_cooldown_until", state)
-        self.assertEqual(state.get("housekeeping_rejected"), "не засчитано")
+        self.assertEqual(verdict, "ok")
+        self.assertEqual(state.get("housekeeping_cooldown_until"), 2 + HK.COOLDOWN_TURNS)
+        self.assertNotIn("housekeeping_rejected", state)
         for duty in ("clean_ok", "housekeeping_ok"):
+            st_i = {}
             self.assertEqual(
-                HK.handle_ack(duty, {}, before={"notes": 2}, after={"notes": 2}),
-                "rejected",
+                HK.handle_ack(duty, st_i, turn_no=5, before={"notes": 2}, after={"notes": 2}),
+                "ok",
             )
+            self.assertEqual(st_i.get("housekeeping_cooldown_until"), 5 + HK.COOLDOWN_TURNS)
         ok = {}
         self.assertEqual(
             HK.handle_ack("cleanup_ok", ok, turn_no=4, before={"notes": 5}, after={"notes": 4}),
             "ok",
         )
-        self.assertIn("housekeeping_cooldown_until", ok)
+        self.assertEqual(ok.get("housekeeping_cooldown_until"), 4 + HK.COOLDOWN_TURNS)
         fd, path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
         try:
             resp = {
                 "verdict": "pass",
                 "saved": True,
-                "seal": BASE_SEAL,
+                "seal": BASE_SEAL + " [CLEAN ✗]",
                 "facts": [],
                 "duties": [{"id": "housekeeping", "kind": "housekeeping", "do": "clean"}],
             }
@@ -372,9 +375,11 @@ class TestCoreContract(unittest.TestCase):
                 "seen_fact_ids": [],
                 "commits": [],
             })
-            self.assertIn("не засчитано", json.dumps(resp, ensure_ascii=False))
-            self.assertIn("[CLEAN ✗]", resp.get("seal") or "")
-            self.assertFalse(resp.get("housekeeping_ack"))
+            self.assertNotIn("не засчитано", json.dumps(resp, ensure_ascii=False))
+            self.assertNotIn("[CLEAN ✗]", resp.get("seal") or "")
+            self.assertTrue(resp.get("housekeeping_ack"))
+            hk_left = [d for d in (resp.get("duties") or []) if isinstance(d, dict) and d.get("id") == "housekeeping"]
+            self.assertEqual(hk_left, [])
         finally:
             os.remove(path)
 

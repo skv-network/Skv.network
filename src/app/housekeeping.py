@@ -262,18 +262,13 @@ def strip_accepted_badge(resp):
 def handle_ack(duty, state, turn_no=0, cooldown_turns=COOLDOWN_TURNS, now=None, before=None, after=None):
     """Ack cleanup_ok / clean_ok / housekeeping_ok.
 
-    Cooldown is set only when profile, board, or note counts dropped.
-    Otherwise the ack is not counted and no cooldown is written.
-    Returns 'ok', 'rejected', or 'ignore'.
+    Accepted whenever sent (with or without a count drop); snoozes the
+    housekeeping duty for COOLDOWN_TURNS before it may appear again.
+    Returns 'ok' or 'ignore'.
     """
     if not is_ack_duty(duty):
         return "ignore"
-    if before is None and isinstance(state, dict):
-        before = state.get("housekeeping_counts")
-    if not counts_dropped(before, after):
-        if isinstance(state, dict):
-            state["housekeeping_rejected"] = "не засчитано"
-        return "rejected"
+    del before
     if isinstance(state, dict):
         state.pop("housekeeping_rejected", None)
         state["housekeeping_cooldown_until"] = int(turn_no or 0) + int(cooldown_turns or COOLDOWN_TURNS)
