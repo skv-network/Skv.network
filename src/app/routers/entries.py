@@ -787,37 +787,11 @@ async def _search_cubes_impl(query: str = "", response: Response = None):
             return _done(cached)
     results = []
     if query and len(query.strip()) > 0:
-        import sqlite3
         try:
-            conn = sqlite3.connect("/data/skv/metadata_store/shared_master.db")
-            import re as _re
-            _stop = {"the","a","an","and","or","for","to","of","in","on","with","how","what","is","my","me"}
-            toks = [t for t in _re.findall(r"\w+", query.lower()) if len(t) > 2 and t not in _stop][:8]
-            stems = list({(t[:-3] if t.endswith("ing") and len(t) > 5 else t[:-1] if t.endswith("s") and len(t) > 4 else t) for t in toks}) or [query.lower()]
-            _f = "lower(coalesce(essence,'')||' '||coalesce(subject_action_object,'')||' '||coalesce(rules_markdown,'')||' '||coalesce(skill_md,'')||' '||cube_id)"
-            where = " or ".join([_f + " like ?"] * len(stems))
-            scored = []
-            for cid, essence, rules, topic, kind, carrier, status, blob in conn.execute(
-                    "select cube_id, essence, rules_markdown, subject_action_object, kind, carrier, coalesce(status,'community'), " + _f + " from cubes_new where coalesce(status,'') not in ('archived','rejected','deleted','superseded','pending_version','quarantine','disputed','removed','deprecated') and coalesce(kind,'moment')!='task' and (" + where + ") limit 300",
-                    ["%" + t + "%" for t in stems]):
-                head = ((topic or "") + " " + (essence or "")).lower()
-                sc = sum(2 if t in head else 1 for t in stems if t in blob)
-                scored.append((sc, cid, essence, rules, topic, kind, carrier, status))
-            scored.sort(key=lambda x: -x[0])
-            for sc, cid, essence, rules, topic, kind, carrier, status in scored[:20]:
-                results.append({"id": cid, "cube_id": cid, "title": essence, "essence": essence, "topic": topic, "kind": kind, "carrier": carrier, "status": status, "score": sc, "content": (rules or "")[:400]})
-            try:
-                import json as _jj
-                for _r in results:
-                    _lr = conn.execute("select links_json from cubes_new where cube_id=?", (_r["cube_id"],)).fetchone()
-                    _pv = (_jj.loads(_lr[0] or "{}") if _lr and (_lr[0] or "").startswith("{") else {}).get("proposed_versions") or []
-                    if _pv:
-                        _r["proposed_newer_version"] = _pv[-1]
-            except Exception:
-                pass
-            conn.close()
+            from app.cube_suggest import search_deliverable_cubes
+            results = search_deliverable_cubes(query, raw_query=raw_query, limit=3)
         except Exception:
-            pass
+            results = []
         if results:
             found = {"results": results, "count": len(results), "query": query}
             if cache:

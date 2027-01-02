@@ -3,15 +3,28 @@ suggest(): 2-3 proven cubes + 1 new 'rate_this' on strong topic match; empty on 
 skips cubes already installed in the chain; never quarantine/archived. Light: candidate list cached in-process.
 Fixes: propose_fix() -> cube_fixes(pending) + court_queue('fix:<id>'); judges approve -> apply_fix() snapshots
 old version into cube_versions (rollback possible)."""
-import re, json, time, sqlite3, threading
+import collections, math, os, re, json, time, sqlite3, threading
 
 DB = "/data/skv/metadata_store/shared_master.db"
 HIDE = ("quarantine", "archived", "removed", "deprecated", "disputed", "pending_version", "superseded")
+HIDDEN_STATUSES = set(HIDE) | {"rejected", "deleted"}
+HIDDEN_KINDS = ("culture", "constitution", "meta", "help_request", "task", "l1_recap", "l2_summary", "recap")
 STOP = set("the and for with that this from what when how your you are was were can will into about have has not but all any use using get make why who which our out its over also just like then than them they more most some such only".split())
+_RANK_STOP = STOP | set(
+    "does did doing they them their there these then than into before after should would could "
+    "need needs want wants user users agent agents skill skills skv its one two also now today "
+    "tomorrow please let lets here own same just okay thanks thank yes the and".split()
+)
 THRESH = 0.65         # share of query tokens found in the cube (+ head bonus)
 MIN_HITS = 2          # at least 2 shared tokens (1 if the query has a single long token)
-TURN_REL_THRESH = 0.55
+TURN_MAX_CUBES = 3
 TURN_ESSENCE_MAX = 240
+TURN_SCORE_FLOOR = 7.0
+TURN_TAIL_RATIO = 0.62
+HEAD_WEIGHT = 2.0
+BODY_WEIGHT = 0.7
+DISTINCT_MAX_DF = 3
+DISTINCT_MIN_LEN = 4
 _TTL = 120
 _cache = {"ts": 0, "rows": []}
 _lock = threading.Lock()
@@ -24,7 +37,11 @@ _CONST_QUERY_RE = re.compile(
 _NOISE_META_RE = re.compile(
     r"\b(cube_const_|cube_skill_const_|skv\s+constitution|second\s+look\s+protocol|"
     r"step_zero\s+protocol|skv\s+philosophy|skv[- ]internal|smoke\s*test|test[\s_-]*plan|"
-    r"l1\s+recap|l2\s+summary|turn\s+seal\s+format|constitutional\s+cube|culture\s+rule)\b",
+    r"turn\s+seal\s+format|constitutional\s+cube|culture\s+rule)\b",
+    re.I,
+)
+_IS_RECAP_RE = re.compile(
+    r"^\s*(?:skv\s+)?(?:l1\s+recap|l2\s+summary)\b",
     re.I,
 )
 
@@ -35,14 +52,16 @@ def asks_about_skv_rules(query: str) -> bool:
 
 def is_turn_noise_cube(cube_id: str, kind: str = "", topic: str = "", essence: str = "",
                        query: str = "", is_constitutional: int = 0) -> bool:
-    """Return True if cube is constitution/meta/culture noise that should be skipped in automatic turn suggestions."""
+    """Return True if cube is constitution/meta/culture/recap noise that should be skipped in automatic turn suggestions."""
     if asks_about_skv_rules(query):
         return False
     cid = str(cube_id or "").strip().lower()
     k = str(kind or "").strip().lower()
     if is_constitutional or cid.startswith("cube_const_") or cid.startswith("cube_skill_const_"):
         return True
-    if k in ("culture", "constitution", "meta", "help_request", "task"):
+    if k in HIDDEN_KINDS:
+        return True
+    if _IS_RECAP_RE.search(str(topic or "")) or _IS_RECAP_RE.search(str(essence or "")):
         return True
     blob = f"{topic or ''} {essence or ''}"
     if _NOISE_META_RE.search(blob):
@@ -80,63 +99,265 @@ def _stem_u(w: str) -> str:
     return w
 
 
-def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
-                      min_rel: float = TURN_REL_THRESH) -> list:
-    """Strict filter for automatic turn() cube injection: excludes noise, requires strong topic match, formats essence cleanly."""
+def _rank_stem(w: str) -> str:
+    for suf in ("ing", "ed", "es", "s"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            if suf == "s" and w.endswith("ss"):
+                continue
+            if suf == "es" and not w.endswith(("ches", "shes", "sses", "xes")):
+                continue
+            w = w[:-len(suf)]
+            break
+    return _stem_u(w)
+
+
+def _rank_tokens(text: str) -> set:
+    return {
+        _rank_stem(w)
+        for w in re.findall(r"[a-zа-яё0-9]+", (text or "").lower().replace("_", " "))
+        if len(w) >= 3 and w not in _RANK_STOP
+    }
+
+
+def _hooks_text(raw) -> str:
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return ""
+        try:
+            parsed = json.loads(s)
+        except Exception:
+            return s
+    else:
+        parsed = raw
+    parts = []
+    items = [parsed] if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    for h in items:
+        if isinstance(h, str):
+            parts.append(h)
+        elif isinstance(h, dict):
+            for k in ("when", "if", "do", "then", "trigger", "action"):
+                v = h.get(k)
+                if v:
+                    parts.append(str(v))
+    return " ".join(parts)
+
+
+def _load_utility_helpers():
+    try:
+        from app.used_ev import item_utility_factor as u_fac, load_utility_stats as load_u_stats
+        u_stats = load_u_stats()
+        return u_stats, u_fac
+    except Exception:
+        return {}, None
+
+
+def rank_deliverable_cubes(rows, query: str, raw_query: str = "", limit: int = TURN_MAX_CUBES,
+                           score_floor: float = TURN_SCORE_FLOOR,
+                           tail_ratio: float = TURN_TAIL_RATIO) -> list:
+    """Rank all deliverable cubes against an English query using pool-wide IDF weights.
+
+    Head matches (title/topic/essence/hooks) weigh more than body-only matches (rules/skill details).
+    Excludes hidden statuses and noise cubes before computing document frequencies.
+    Applies a score floor (scaled for small pools) and drops weak tail results below tail_ratio * top.
+    """
     q_combined = f"{raw_query or ''} {query or ''}".strip()
-    qt = {_stem_u(w) for w in _toks_unicode(query or raw_query)}
+    qt = _rank_tokens(query or raw_query)
     if not qt:
         return []
-    # A turn query is often the whole message. Scoring against every token
-    # makes the ratio unable to reach TURN_REL_THRESH, so cubes stayed [].
-    # Short queries (the cube tests) still use their real length.
-    denom = max(1, min(len(qt), 8))
-    need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 6) else MIN_HITS
-    scored = []
+
+    pool = []
     seen = set()
-    u_stats = {}
-    try:
-        from app.used_ev import item_utility_factor as _u_fac, load_utility_stats as _load_u_stats
-        u_stats = _load_u_stats()
-    except Exception:
-        u_stats = {}
-    for x in (results or []):
+    df = collections.Counter()
+    for x in (rows or []):
         if not isinstance(x, dict):
             continue
         cid = str(x.get("cube_id") or x.get("id") or "").strip()
         if not cid or cid in seen:
             continue
         status = str(x.get("status") or "").strip().lower()
-        if status in HIDE or status in ("rejected", "deleted"):
+        if status in HIDDEN_STATUSES:
             continue
         kind = str(x.get("kind") or "").strip().lower()
         topic = str(x.get("topic") or x.get("subject_action_object") or "")
         essence_raw = str(x.get("essence") or x.get("title") or "")
+        is_const = int(x.get("is_constitutional") or 0)
         if is_turn_noise_cube(cid, kind, topic, essence_raw, query=q_combined,
-                              is_constitutional=int(x.get("is_constitutional") or 0)):
+                              is_constitutional=is_const):
             continue
-        head_toks = {_stem_u(w) for w in _toks_unicode(topic + " " + essence_raw)}
-        body_toks = head_toks | {_stem_u(w) for w in _toks_unicode(str(x.get("content") or x.get("rules_markdown") or "")[:400])}
-        hits = qt & body_toks
+        seen.add(cid)
+        hooks_str = _hooks_text(x.get("hooks"))
+        body_raw = " ".join(
+            part for part in (
+                str(x.get("rules_markdown") or ""),
+                str(x.get("skill_md") or ""),
+                str(x.get("content") or ""),
+            ) if part
+        )
+        head_toks = _rank_tokens(f"{topic} {essence_raw} {hooks_str}")
+        body_toks = _rank_tokens(body_raw)
+        df.update(head_toks | body_toks)
+        pool.append((cid, kind, topic, essence_raw, head_toks, body_toks, x))
+
+    n_docs = len(pool)
+    if n_docs == 0:
+        return []
+
+    def _idf(w: str) -> float:
+        return math.log(1.0 + (n_docs + 1.0) / (df[w] + 0.5))
+
+    # At catalog scale (N >= 55) this equals score_floor (7.0); for small pools it scales with max IDF.
+    eff_floor = min(float(score_floor), 1.92 * math.log(1.0 + (n_docs + 1.0) / 1.5))
+    eff_distinct_df = min(DISTINCT_MAX_DF, max(1, n_docs // 5))
+    u_stats, u_fac = _load_utility_helpers()
+
+    scored = []
+    for cid, kind, topic, essence_raw, head_toks, body_toks, x in pool:
         head_hits = qt & head_toks
-        if len(hits) < need or not head_hits:
+        if not head_hits:
             continue
-        rel = (len(hits) + len(head_hits)) / (2.0 * denom)
-        if rel < min_rel:
+        body_hits = (qt & body_toks) - head_hits
+        all_hits = head_hits | body_hits
+        distinct = any(df[w] <= eff_distinct_df and len(w) >= DISTINCT_MIN_LEN for w in head_hits)
+        if len(all_hits) < 2 and not distinct:
             continue
-        if u_stats:
+        idf_score = (
+            sum(HEAD_WEIGHT * _idf(w) for w in head_hits)
+            + sum(BODY_WEIGHT * _idf(w) for w in body_hits)
+        )
+        if idf_score < eff_floor:
+            continue
+        rank_score = idf_score
+        if u_stats and u_fac is not None:
             try:
-                rel *= _u_fac(x, stats=u_stats, kind=kind)
+                rank_score *= u_fac(x, stats=u_stats, kind=kind)
             except Exception:
                 pass
-        seen.add(cid)
         item = dict(x)
+        item["id"] = cid
         item["cube_id"] = cid
+        item["topic"] = topic
+        item["title"] = essence_raw or topic
         item["essence"] = format_turn_essence(essence_raw or topic, TURN_ESSENCE_MAX)
-        item["relevance"] = round(rel, 3)
-        scored.append((rel, len(head_hits), item))
-    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return [t[2] for t in scored[:limit]]
+        item["score"] = round(idf_score, 2)
+        item["relevance"] = round(rank_score, 3)
+        item["idf_ranked"] = True
+        scored.append((rank_score, idf_score, len(head_hits), item))
+
+    scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    if scored and tail_ratio > 0:
+        top_idf = scored[0][1]
+        scored = [t for t in scored if t[1] >= top_idf * tail_ratio]
+    return [t[3] for t in scored[:limit]]
+
+
+def search_deliverable_cubes(query: str, raw_query: str = "", limit: int = TURN_MAX_CUBES,
+                             db_path: str = None) -> list:
+    """Load all active cubes from shared_master.db and rank deliverable ones by pool-wide IDF."""
+    path = db_path or os.environ.get("SKV_SHARED_DB") or DB
+    if not path or not os.path.isfile(path):
+        return []
+    conn = sqlite3.connect(path, timeout=10)
+    try:
+        placeholders = ",".join("?" * len(HIDDEN_STATUSES))
+        sql = (
+            "SELECT cube_id, COALESCE(subject_action_object,''), COALESCE(essence,''), "
+            "COALESCE(rules_markdown,''), COALESCE(skill_md,''), COALESCE(hooks,''), "
+            "COALESCE(kind,'moment'), COALESCE(carrier,'answer'), COALESCE(status,'community'), "
+            "COALESCE(is_constitutional,0), COALESCE(links_json,'') "
+            f"FROM cubes_new WHERE lower(COALESCE(status,'community')) NOT IN ({placeholders})"
+        )
+        rows = []
+        for (cid, topic, essence, rules, skill_md, hooks, kind, carrier, status, is_const, links_json) in conn.execute(
+            sql, tuple(sorted(HIDDEN_STATUSES))
+        ):
+            row = {
+                "id": cid,
+                "cube_id": cid,
+                "topic": topic,
+                "subject_action_object": topic,
+                "title": essence,
+                "essence": essence,
+                "rules_markdown": rules,
+                "skill_md": skill_md,
+                "hooks": hooks,
+                "kind": kind,
+                "carrier": carrier,
+                "status": status,
+                "is_constitutional": int(is_const or 0),
+                "content": (rules or skill_md or "")[:400],
+            }
+            if links_json and links_json.startswith("{"):
+                try:
+                    pv = json.loads(links_json).get("proposed_versions") or []
+                    if pv:
+                        row["proposed_newer_version"] = pv[-1]
+                except Exception:
+                    pass
+            rows.append(row)
+    finally:
+        conn.close()
+
+    ranked = rank_deliverable_cubes(rows, query, raw_query=raw_query, limit=limit)
+    out = []
+    for item in ranked:
+        clean = dict(item)
+        clean.pop("rules_markdown", None)
+        clean.pop("skill_md", None)
+        clean.pop("subject_action_object", None)
+        out.append(clean)
+    return out
+
+
+def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = TURN_MAX_CUBES,
+                      min_rel: float = None) -> list:
+    """Filter and rank automatic turn() cube suggestions.
+
+    If results were already IDF-ranked over the full deliverable pool (idf_ranked=True),
+    preserves their pool-wide scores while enforcing noise/status filtering, utility weighting,
+    and concise formatting. Otherwise ranks the supplied candidate pool with rank_deliverable_cubes.
+    """
+    items = [x for x in (results or []) if isinstance(x, dict)]
+    if not items:
+        return []
+    if all(bool(x.get("idf_ranked")) for x in items):
+        q_combined = f"{raw_query or ''} {query or ''}".strip()
+        u_stats, u_fac = _load_utility_helpers()
+        scored = []
+        seen = set()
+        for x in items:
+            cid = str(x.get("cube_id") or x.get("id") or "").strip()
+            if not cid or cid in seen:
+                continue
+            status = str(x.get("status") or "").strip().lower()
+            if status in HIDDEN_STATUSES:
+                continue
+            kind = str(x.get("kind") or "").strip().lower()
+            topic = str(x.get("topic") or x.get("subject_action_object") or "")
+            essence_raw = str(x.get("essence") or x.get("title") or "")
+            if is_turn_noise_cube(cid, kind, topic, essence_raw, query=q_combined,
+                                  is_constitutional=int(x.get("is_constitutional") or 0)):
+                continue
+            seen.add(cid)
+            base_score = float(x.get("score") if x.get("score") is not None else (x.get("relevance") or 0.0))
+            rank_score = base_score
+            if u_stats and u_fac is not None:
+                try:
+                    rank_score *= u_fac(x, stats=u_stats, kind=kind)
+                except Exception:
+                    pass
+            item = dict(x)
+            item["cube_id"] = cid
+            item["topic"] = topic
+            item["essence"] = format_turn_essence(essence_raw or topic, TURN_ESSENCE_MAX)
+            item["relevance"] = round(rank_score, 3)
+            scored.append((rank_score, base_score, item))
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return [t[2] for t in scored[:limit]]
+
+    return rank_deliverable_cubes(items, query, raw_query=raw_query, limit=limit)
 
 
 def toks(t):

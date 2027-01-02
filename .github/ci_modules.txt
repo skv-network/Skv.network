@@ -92,3 +92,4 @@ test_vault_reveal_isolation
 test_access_delivery_and_nudges
 test_secret_scrub_and_mcp_vault
 test_cube_creation_quality
+test_cube_search_idf

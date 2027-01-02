@@ -907,7 +907,10 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                         cid = c.get("cube_id") or c.get("id")
                         if cid:
                             ess = c.get("essence") or _fmt_ess(str(c.get("title") or c.get("topic") or ""), 240)
-                            cubes.append({"cube_id": cid, "essence": ess, **({"own": True} if c.get("own") else {})})
+                            item = {"cube_id": cid, "essence": ess, **({"own": True} if c.get("own") else {})}
+                            if c.get("topic"):
+                                item["topic"] = str(c["topic"])[:120]
+                            cubes.append(item)
                 _have = {c["cube_id"] for c in cubes}
                 for hit in _trigger_cubes(user_message or ""):
                     cid = hit.get("cube_id")

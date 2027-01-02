@@ -1681,15 +1681,18 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 from app.cube_suggest import filter_turn_cubes as _filter_turn_cubes
                 raw_results = ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []
                 cube_q = (cd.get("cube_query") if isinstance(cd, dict) else None) or q
-                for x in _filter_turn_cubes(raw_results, cube_q, raw_query=user_message or "", limit=5):
-                    cubes.append({"cube_id": x["cube_id"], "essence": x["essence"],
-                                  "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
-                                  "note": x.get("note") or "", "kind": x.get("kind") or ""})
+                for x in _filter_turn_cubes(raw_results, cube_q, raw_query=user_message or "", limit=3):
+                    item = {"cube_id": x["cube_id"], "essence": x["essence"],
+                            "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
+                            "note": x.get("note") or "", "kind": x.get("kind") or ""}
+                    if x.get("topic"):
+                        item["topic"] = str(x["topic"])[:120]
+                    cubes.append(item)
                 try:
                     from app.turn_layer import pick_cubes as _pick_cubes
-                    cubes = _pick_cubes(cubes)
+                    cubes = _pick_cubes(cubes, cap=3)
                 except Exception:
-                    cubes = cubes[:5]
+                    cubes = cubes[:3]
                 try:
                     from app import cubes_v2 as _cv2
                     _cpath = os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db"

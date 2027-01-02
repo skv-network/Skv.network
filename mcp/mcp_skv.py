@@ -3411,16 +3411,21 @@ def _rank_cubes(q: str, d: dict) -> dict:
     ]
     ranked = []
     for c in best.values():
+        if c.get("idf_ranked"):
+            c["relevance"] = round(float(c.get("relevance") if c.get("relevance") is not None else (c.get("score") or 0)), 2)
+            ranked.append(c)
+            continue
         r = rel(c)
         c["relevance"] = round(r, 2)
         ranked.append(c)
     ranked.sort(key=lambda c: (c["relevance"], float(c.get("score") or 0)), reverse=True)
     top = ranked[0]["relevance"] if ranked else 0
-    # Lexical match (threshold 0.34, >=1 stem) OR strong cross-language vector match (vector_score >= 0.65)
+    # Preserve pool-wide IDF-ranked results; fallback to legacy lexical/vector cutoff for unranked callers
     keep = [
         c for c in ranked
         if (
-            (c["relevance"] >= 0.34 and c["relevance"] >= 0.7 * top and c.get("_hits", 0) >= 1)
+            bool(c.get("idf_ranked"))
+            or (c["relevance"] >= 0.34 and c["relevance"] >= 0.7 * top and c.get("_hits", 0) >= 1)
             or (top < 0.34 and 0.65 <= float(c.get("vector_score") or 0) <= 1.0)
         )
     ][:5]
