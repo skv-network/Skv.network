@@ -152,7 +152,7 @@ class FeatureStatusTests(unittest.TestCase):
         self.assertIn('id="import-chat"', profile)
         self.assertIn('id="importFile"', profile)
         self.assertIn('id="my-features"', profile)
-        self.assertIn("/downloads/skv-guard2-chrome.zip", profile)
+        self.assertIn("/downloads/skv-guard2-chrome.zip", page)
         self.assertIn("/downloads/skv-guard2-chrome.zip", connect)
         self.assertIn("Load unpacked", connect)
         self.assertNotIn("Chrome Web Store listing.", page.split("Honest limits")[0][-1:])  # page may mention it in the honest section
@@ -174,6 +174,22 @@ class FeatureStatusTests(unittest.TestCase):
         self.assertEqual(set(ns["VISIBLE"]), names)
         self.assertIn("memory_import_text", names)
         self.assertEqual(len(names), 16)
+
+    def test_well_known_mcptry_verify(self):
+        import asyncio
+        src = open(os.path.join(SRC, "app", "main.py"), encoding="utf-8").read()
+        self.assertIn('"/.well-known/mcptry-verify.txt"', src)
+        tree = ast.parse(src)
+        fn_node = next(
+            n for n in tree.body
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "mcptry_verify"
+        )
+        fn_node.decorator_list = []
+        ns = {}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "main.py", "exec"), ns)
+        resp = asyncio.run(ns["mcptry_verify"]())
+        self.assertEqual(resp.media_type, "text/plain")
+        self.assertEqual(resp.body.decode("utf-8"), "mcptry-verify=3RBiwoPQHInh0fJqEjVrHY17iAKsKA8F")
 
 
 if __name__ == "__main__":

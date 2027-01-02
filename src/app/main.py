@@ -314,7 +314,7 @@ _rate_limits = defaultdict(list)
 @app.middleware("http")
 async def rate_limit_middleware(request, call_next):
     # Skip discovery and health
-    if request.url.path in ["/.well-known/skv", "/.well-known/glama.json", "/api/time", "/api/v4/graph/health", "/api/v7/health"]:
+    if request.url.path in ["/.well-known/skv", "/.well-known/glama.json", "/.well-known/mcptry-verify.txt", "/api/time", "/api/v4/graph/health", "/api/v7/health"]:
         return await call_next(request)
     
     client_ip = request.client.host if request.client else "unknown"
@@ -589,6 +589,13 @@ async def api_info():
 async def glama_claim():
     """Glama connector ownership claim (public)."""
     return {"$schema": "https://glama.ai/mcp/schemas/connector.json", "claim": "glama_claim_4MSjxE8R05oKaaWNhGGM5EjQrbUxlA-S"}
+
+
+@app.get("/.well-known/mcptry-verify.txt", include_in_schema=False)
+async def mcptry_verify():
+    """MCPtry domain ownership verification (public)."""
+    from starlette.responses import PlainTextResponse
+    return PlainTextResponse("mcptry-verify=3RBiwoPQHInh0fJqEjVrHY17iAKsKA8F", media_type="text/plain")
 
 
 @app.get("/.well-known/skv")
